@@ -11,6 +11,7 @@ use Exporter qw(import);
 our @EXPORT_OK = qw(
     alloc_run_id create_run seal_status reseal read_tsv write_atomic
     table_get table_upsert state_get state_set facts_rows facts_upsert series_store
+    claims_rows claims_append
     utc_now utc_from_epoch
 );
 
@@ -131,7 +132,7 @@ sub create_run { # <home> <question> <ticker> -> the run id; writes run.id, ques
     mkdir $run or die "ledger: cannot create $run: $!\n";
     write_atomic("$run/run.id", "$id\n");
     write_atomic("$run/question.txt", "$question\n");
-    write_atomic("$run/state.tsv", "scope\ttodo\nmarket\ttodo\n");
+    write_atomic("$run/state.tsv", "scope\ttodo\nmarket\ttodo\nfundamentals\ttodo\n");
     write_atomic("$run/scope.tsv", "ticker\t$ticker\tinit --asset $ticker\n");
     reseal($run);
     return $id;
@@ -175,6 +176,33 @@ sub facts_rows { # <run dir> -> every facts.tsv row
 sub facts_upsert { # <run dir> [row of 8 fields, ...]: keyed by the first field
     my ($run, @new) = @_;
     return table_upsert($run, 'facts.tsv', @new);
+}
+
+sub claims_rows { # <run dir> -> every claims.tsv row
+    my ($run) = @_;
+    return read_tsv("$run/claims.tsv");
+}
+
+sub claims_append { # <run dir> [row of 5 fields (topic, text, source, date, status), ...] -> the allocated
+    # ids: one row per entry, each with the next two-digit id (c01...) after the highest one present. The
+    # id never repeats while rows stay, so claims are append-only by design; the caller reseals once.
+    my ($run, @new) = @_;
+    my @rows = read_tsv("$run/claims.tsv");
+    my $max = 0;
+    for my $r (@rows) {
+        $max = $1 if defined $r->[0] && $r->[0] =~ /\Ac([0-9]{2})\z/ && $1 > $max;
+    }
+    my @ids;
+    for my $r (@new) {
+        my $n = $max + 1;
+        die "ledger: claims.tsv cannot hold more than 99 claims (the id is two digits)\n" if $n > 99;
+        $max = $n;
+        my $id = sprintf('c%02d', $n);
+        push @rows, [$id, @$r];
+        push @ids, $id;
+    }
+    write_atomic("$run/claims.tsv", join('', map { join("\t", @$_) . "\n" } @rows));
+    return @ids;
 }
 
 sub series_store { # <run dir> <name> [date, close, ...]: the daily table series/<name>.tsv

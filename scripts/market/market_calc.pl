@@ -75,13 +75,16 @@ sub klines_rows { # a Binance klines array -> [date, close] rows, undef when one
 }
 
 sub chart_rows { # a CoinGecko market_chart -> the 00:00 UTC points of every day but the last, plus the
-    # request-time point; matches the oracle's reading of the endpoint
+    # request-time point; matches the oracle's reading of the endpoint. The live chart carries the running
+    # day's 00:00 point as well; the request-time point supersedes it, and one close a day is the invariant.
     my ($doc) = @_;
     my $prices = ref($doc) eq 'HASH' ? $doc->{prices} : undef;
     return undef unless $prices && ref($prices) eq 'ARRAY' && @$prices;
+    my $last_day = day_of_ms($prices->[-1][0]);
     my @rows;
     for my $i (0 .. $#$prices - 1) {
-        push @rows, [day_of_ms($prices->[$i][0]), $prices->[$i][1] + 0] if ($prices->[$i][0] % 86_400_000) == 0;
+        my $d = day_of_ms($prices->[$i][0]);
+        push @rows, [$d, $prices->[$i][1] + 0] if ($prices->[$i][0] % 86_400_000) == 0 && $d ne $last_day;
     }
     push @rows, [day_of_ms($prices->[-1][0]), $prices->[-1][1] + 0];
     return \@rows;
@@ -251,9 +254,21 @@ else {
 # ---------------------------------------------------------------- the series
 
 my ($cl_rows, $cl_src, $cl_ep) = pick_series(klines_rows($f_kl->{doc}), chart_rows($f_chart->{doc}),
-                                             '/api/v3/coins/{id}/market_chart');
+                                             "/api/v3/coins/$cg_id/market_chart");
 my ($bc_rows, $bc_src, $bc_ep) = pick_series(klines_rows($f_klb->{doc}), chart_rows($f_chartb->{doc}),
                                              "/api/v3/coins/$BTC_CG_ID/market_chart");
+
+# a repeated date would silently overwrite a day in the series file: one close a day, or no booking
+sub dup_date { # [date, close, ...] -> the first date that appears twice, '' when none
+    my ($rows) = @_;
+    my %seen;
+    for my $r (@$rows) { return $r->[0] if $seen{ $r->[0] }++ }
+    return '';
+}
+my $dup_cl = $cl_rows ? dup_date($cl_rows) : '';
+my $dup_bc = $bc_rows ? dup_date($bc_rows) : '';
+gate_fail("日线序列出现重复日期 $dup_cl（closes）：一天一行，重复说明响应有问题，不入账") if $dup_cl ne '';
+gate_fail("日线序列出现重复日期 $dup_bc（btc_closes）：一天一行，重复说明响应有问题，不入账") if $dup_bc ne '';
 
 my $cl_reason;
 if ($cl_rows) { push @rows, row('closes', scalar @$cl_rows, '点', $cl_src, $cl_ep, $NOW) }

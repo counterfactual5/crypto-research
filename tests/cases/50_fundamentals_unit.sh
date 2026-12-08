@@ -1,0 +1,210 @@
+# 50_fundamentals_unit.sh — the fundamentals stage on a hand-made fetch stub and hand-seeded supply rows:
+# the sums on a tiny 35-day chart with the window that does not fit, non_circulating from planted rows,
+# the slug rules (missing, 404, a non-numeric 2xx body, no response), the routing of the two-step stage
+# for a state.tsv without a fundamentals row, and the gate's 检索范围内未发现 rows. Offline: a stub fetch
+# command, a temp research home; the sums are computed by hand here (AGENTS.md "Verify before done").
+ctl="$(cr_root)/scripts/crypto_research_ctl.sh"
+tmp="$(cr_tmp)"
+home="$tmp/home"
+export CRYPTO_RESEARCH_HOME="$home"
+
+fx="$tmp/fx"
+mkdir -p "$fx"
+perl -MTime::Local -MJSON::PP -e '
+    my ($fx) = @ARGV;
+    my $d_last = Time::Local::timegm(0, 0, 0, 7, 11, 2026); # the last completed UTC day
+    my $mk = sub { my ($base, $step) = @_; [map { [$d_last - (34 - $_) * 86400, $base + $step * $_] } 0 .. 34] };
+    sub put { my ($n, $c) = @_; open my $h, ">", "$ARGV[0]/$n" or die; print {$h} $c; close $h }
+    put("tvl_hyperliquid.json", "1234567.5\n");
+    # 35 points; the last 30 sum to 30000 + (5+..+34) = 30585 (fees) and 60000 + 2*(5+..+34) = 61170 (revenue)
+    put("fees_hyperliquid.json", JSON::PP->new->canonical->encode({ slug => "hyperliquid", totalDataChart => $mk->(1000, 1) }) . "\n");
+    put("revenue_hyperliquid.json", JSON::PP->new->canonical->encode({ slug => "hyperliquid", totalDataChart => $mk->(2000, 2) }) . "\n");
+' "$fx"
+
+stub="$tmp/fstub.sh"
+cat > "$stub" <<'EOF'
+#!/usr/bin/env bash
+# serves the hand-made fundamentals fixtures; FSTUB_MODE selects the failure class
+# (ok | down = no response | nonnumber = a 2xx body that is not a number | tvl404)
+set -u
+url="$1"; out="$2"
+case "${FSTUB_MODE:-ok}" in
+    down) exit 1 ;;
+    nonnumber) printf '%s\n' 200; printf '%s' 'definitely not a number' > "$out"; exit 0 ;;
+    tvl404) case "$url" in *api.llama.fi/tvl/*) printf '%s\n' 404; printf '%s' '{"error":1}' > "$out"; exit 0 ;; esac ;;
+esac
+case "$url" in
+    *api.llama.fi/tvl/hyperliquid) printf '%s\n' 200; cat "$FSTUB_FX/tvl_hyperliquid.json" > "$out"; exit 0 ;;
+    *"summary/fees/hyperliquid?dataType=dailyFees") printf '%s\n' 200; cat "$FSTUB_FX/fees_hyperliquid.json" > "$out"; exit 0 ;;
+    *"summary/fees/hyperliquid?dataType=dailyRevenue") printf '%s\n' 200; cat "$FSTUB_FX/revenue_hyperliquid.json" > "$out"; exit 0 ;;
+esac
+printf '%s\n' 404
+printf '%s' '{}' > "$out"
+exit 0
+EOF
+export CRYPTO_RESEARCH_FETCH="bash $stub" FSTUB_FX="$fx" FSTUB_MODE="ok"
+
+seed_supply() { # <run dir>: plants the supply rows and the market-done state the stage would run after
+    perl -I"$CR_ROOT/scripts/ledger" -e '
+        use Ledger qw(facts_upsert state_set reseal);
+        my ($run) = @ARGV;
+        facts_upsert($run,
+            ["circ_supply", 3000000, "枚", "CoinGecko", "/api/v3/coins/{id}", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z", ""],
+            ["total_supply", 10000000, "枚", "CoinGecko", "/api/v3/coins/{id}", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z", ""],
+            ["max_supply", 10000000, "枚", "CoinGecko", "/api/v3/coins/{id}", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z", ""]);
+        state_set($run, "scope", "done");
+        state_set($run, "market", "done");
+        reseal($run);
+    ' "$1"
+}
+col() { # <run dir> <key> <column>: the first facts row with that key, that column
+    awk -F'\t' -v k="$2" -v c="$3" '$1 == k { print $c; exit }' "$1/facts.tsv"
+}
+
+# ---- without a slug: exit 3, nothing registered or booked
+cr_run bash "$ctl" init "基本面单测" --asset HYPE
+cr_rc "init exits 0" 0
+RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+RUN_DIR="$home/$RUN_ID"
+seed_supply "$RUN_DIR"
+cr_run bash "$ctl" fundamentals "$RUN_ID"
+cr_rc "fundamentals without a slug exits 3" 3
+cr_out "the refusal says how to give the slug (--llama)" '--llama'
+cr_eq "no slug registered after the refusal" "" "$(awk -F'\t' '$1 == "llama_slug" { print $2 }' "$RUN_DIR/scope.tsv")"
+cr_eq "no tvl row after the refusal" "" "$(col "$RUN_DIR" tvl 2)"
+
+# ---- happy path: the slug registers and the six rows are booked as computed by hand
+cr_run bash "$ctl" fundamentals "$RUN_ID" --llama hyperliquid --basis "defillama 协议页"
+cr_rc "fundamentals with a slug exits 0" 0
+cr_eq "the slug is registered" "hyperliquid" "$(awk -F'\t' '$1 == "llama_slug" { print $2 }' "$RUN_DIR/scope.tsv")"
+cr_eq "the slug row carries the basis" "defillama 协议页" "$(awk -F'\t' '$1 == "llama_slug" { print $3 }' "$RUN_DIR/scope.tsv")"
+cr_eq "tvl is the stub's number" "1234567.5" "$(col "$RUN_DIR" tvl 2)"
+cr_eq "tvl unit is USD" "USD" "$(col "$RUN_DIR" tvl 3)"
+cr_eq "tvl names the provider" "DefiLlama" "$(col "$RUN_DIR" tvl 4)"
+cr_eq "tvl endpoint is the requested path" "/tvl/hyperliquid" "$(col "$RUN_DIR" tvl 5)"
+cr_eq "fees_30d is the hand-computed sum of the last 30 points" "30585" "$(col "$RUN_DIR" fees_30d 2)"
+cr_eq "revenue_30d is the hand-computed sum of the last 30 points" "61170" "$(col "$RUN_DIR" revenue_30d 2)"
+cr_eq "fees_1y does not fit the 35-day chart" "n.d." "$(col "$RUN_DIR" fees_1y 2)"
+cr_eq "revenue_1y does not fit the 35-day chart" "n.d." "$(col "$RUN_DIR" revenue_1y 2)"
+cr_eq "the 现有/需要 numbers are counted in days" "历史不足（现有 35 天，需要 365 天）" "$(col "$RUN_DIR" fees_1y 8)"
+cr_eq "fees_30d notes the 口径 毛费用" "协议费用（毛费用）" "$(col "$RUN_DIR" fees_30d 8 | grep -o '协议费用（毛费用）')"
+cr_eq "revenue_30d notes the 口径 协议收入" "协议收入" "$(col "$RUN_DIR" revenue_30d 8 | grep -o '协议收入')"
+cr_eq "fees_30d as_of is the last chart point's date" "2026-12-07T00:00:00Z" "$(col "$RUN_DIR" fees_30d 6)"
+cr_eq "fees_30d endpoint names the dataType" "/summary/fees/hyperliquid?dataType=dailyFees" "$(col "$RUN_DIR" fees_30d 5)"
+cr_eq "non_circulating is total minus circ" "7000000" "$(col "$RUN_DIR" non_circulating 2)"
+cr_eq "non_circulating is a 测算 row" "测算" "$(col "$RUN_DIR" non_circulating 4)"
+cr_eq "non_circulating endpoint is -" "-" "$(col "$RUN_DIR" non_circulating 5)"
+cr_eq "non_circulating unit is 枚" "枚" "$(col "$RUN_DIR" non_circulating 3)"
+cr_eq "non_circulating's note names both inputs" "both" \
+    "$(awk -F'\t' '$1 == "non_circulating" { print ($8 ~ /3000000/ && $8 ~ /10000000/ && $8 ~ /流通量/ && $8 ~ /总量/) ? "both" : "missing" }' "$RUN_DIR/facts.tsv")"
+cr_eq "non_circulating's note carries both as_of values" "both" \
+    "$(awk -F'\t' '$1 == "non_circulating" { n = gsub(/2026-12-01T00:00:00Z/, ""); print (n == 2) ? "both" : "missing" }' "$RUN_DIR/facts.tsv")"
+cr_eq "all six rows have eight tab-separated columns" "" \
+    "$(awk -F'\t' '$1 ~ /^(tvl|fees_30d|fees_1y|revenue_30d|revenue_1y|non_circulating)$/ && NF != 8 { print $1 }' "$RUN_DIR/facts.tsv" | paste -sd, -)"
+cr_eq "the state moves to script" "script" "$(awk -F'\t' '$1 == "fundamentals" { print $2 }' "$RUN_DIR/state.tsv")"
+
+cr_run bash "$ctl" next "$RUN_ID"
+cr_out "after the script part next offers the done gate" '^NEXT: bash scripts/crypto_research_ctl.sh fundamentals .* --done$'
+
+# ---- the gate: the three topics without claims get 检索范围内未发现 rows, then DONE
+cr_run bash "$ctl" fundamentals "$RUN_ID" --done
+cr_rc "the gate exits 0" 0
+cr_out "the gate prints 基本面完成" '基本面完成'
+cr_eq "the gate wrote exactly one row per topic" "3" "$(awk -F'\t' 'END { print NR + 0 }' "$RUN_DIR/claims.tsv")"
+cr_eq "every gate row is a 检索范围内未发现 row" "" \
+    "$(awk -F'\t' '$3 != "检索范围内未发现" || $6 != "检索范围内未发现" { print $1 }' "$RUN_DIR/claims.tsv" | paste -sd, -)"
+cr_eq "the gate rows carry the three topics in order" "inflation,unlocks,value_capture" \
+    "$(awk -F'\t' '{ print $2 }' "$RUN_DIR/claims.tsv" | paste -sd, -)"
+cr_run bash "$ctl" next "$RUN_ID"
+cr_out "after the gate next is DONE" '^DONE: .*基本面完成'
+
+# ---- routing: a state.tsv without a fundamentals row counts as todo (a pre-stage run)
+cr_run bash "$ctl" init "没有基本面行的旧运行" --asset HYPE
+cr_rc "second init exits 0" 0
+RUN2="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+seed_supply "$home/$RUN2" # the market stage is done, only the fundamentals row is missing
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(read_tsv write_atomic reseal);
+    my ($run) = @ARGV;
+    my @rows = grep { $_->[0] ne "fundamentals" } read_tsv("$run/state.tsv");
+    write_atomic("$run/state.tsv", join("", map { join("\t", @$_) . "\n" } @rows));
+    reseal($run);
+' "$home/$RUN2"
+cr_run bash "$ctl" next "$RUN2"
+cr_out "a run without a fundamentals row is offered the script part" '^NEXT: bash scripts/crypto_research_ctl.sh fundamentals '
+cr_no_out "the script part is offered without --done" '\-\-done'
+
+# ---- the slug rules: 404, a non-numeric 2xx body, no response
+cr_run bash "$ctl" init "标识不对" --asset HYPE
+RUN3="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+seed_supply "$home/$RUN3"
+cr_run bash "$ctl" fundamentals "$RUN3" --llama nosuchprotocol --basis "随手写的"
+cr_rc "a 404 TVL rejects the slug with exit 3" 3
+cr_out "the refusal names the rejected slug" 'nosuchprotocol'
+cr_eq "a rejected slug is not registered" "" "$(awk -F'\t' '$1 == "llama_slug" { print $2 }' "$home/$RUN3/scope.tsv")"
+cr_eq "a rejected slug books no tvl row" "" "$(col "$home/$RUN3" tvl 2)"
+
+cr_run bash "$ctl" init "响应不是数字" --asset HYPE
+RUN4="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+seed_supply "$home/$RUN4"
+export FSTUB_MODE="nonnumber"
+cr_run bash "$ctl" fundamentals "$RUN4" --llama hyperliquid --basis "defillama 协议页"
+cr_rc "a 2xx body that is not a number rejects the slug with exit 3" 3
+cr_eq "no slug registered on a non-number body" "" "$(awk -F'\t' '$1 == "llama_slug" { print $2 }' "$home/$RUN4/scope.tsv")"
+export FSTUB_MODE="ok"
+
+cr_run bash "$ctl" init "源不可用" --asset HYPE
+RUN5="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+seed_supply "$home/$RUN5"
+export FSTUB_MODE="down"
+cr_run bash "$ctl" fundamentals "$RUN5" --llama hyperliquid --basis "defillama 协议页"
+cr_rc "no response still exits 0 and registers the slug" 0
+cr_eq "the slug is registered even when DefiLlama is down" "hyperliquid" "$(awk -F'\t' '$1 == "llama_slug" { print $2 }' "$home/$RUN5/scope.tsv")"
+cr_eq "tvl is n.d. when DefiLlama is down" "n.d." "$(col "$home/$RUN5" tvl 2)"
+cr_eq "tvl reasons 源不可用" "源不可用" "$(col "$home/$RUN5" tvl 8 | grep -o '源不可用')"
+cr_eq "fees_30d is n.d. too" "n.d." "$(col "$home/$RUN5" fees_30d 2)"
+cr_eq "non_circulating still computes from the planted rows" "7000000" "$(col "$home/$RUN5" non_circulating 2)"
+cr_run bash "$ctl" fundamentals "$RUN5" --done
+cr_rc "the gate lets a fully n.d. stage complete" 0
+cr_out "the gate names the 源不可用 items" '源不可用: .*tvl'
+cr_run bash "$ctl" next "$RUN5"
+cr_out "a down DefiLlama still reaches DONE" '^DONE: .*基本面完成'
+export FSTUB_MODE="ok"
+
+# ---- a registered slug without --llama: the request books rows instead of refusing
+cr_run bash "$ctl" init "已登记标识复跑" --asset HYPE
+RUN6="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+seed_supply "$home/$RUN6"
+cr_run bash "$ctl" fundamentals "$RUN6" --llama hyperliquid --basis "defillama 协议页"
+cr_rc "the first run registers and books" 0
+export FSTUB_MODE="tvl404"
+cr_run bash "$ctl" fundamentals "$RUN6"
+cr_rc "a re-run without --llama books rows instead of refusing" 0
+cr_eq "the tvl row turns n.d. with 检索范围内未发现" "检索范围内未发现" "$(col "$home/$RUN6" tvl 8 | grep -o '检索范围内未发现')"
+cr_eq "the fees rows are rebooked" "30585" "$(col "$home/$RUN6" fees_30d 2)"
+export FSTUB_MODE="ok"
+cr_run bash "$ctl" next "$RUN6"
+cr_out "the re-run stays on the done gate" '^NEXT: bash scripts/crypto_research_ctl.sh fundamentals .* --done$'
+
+# ---- a registered slug re-run on a 2xx body that is not a number: the n.d. row still carries its reason
+cr_run bash "$ctl" init "已登记标识复跑遇非数字响应" --asset HYPE
+RUN7="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+seed_supply "$home/$RUN7"
+cr_run bash "$ctl" fundamentals "$RUN7" --llama hyperliquid --basis "defillama 协议页"
+cr_rc "the first run with a slug registers and books" 0
+export FSTUB_MODE="nonnumber"
+cr_run bash "$ctl" fundamentals "$RUN7"
+cr_rc "a re-run on a non-number body exits 0 instead of refusing" 0
+cr_eq "tvl turns n.d. on the non-number re-run" "n.d." "$(col "$home/$RUN7" tvl 2)"
+cr_eq "the n.d. tvl row names 检索范围内未发现" "检索范围内未发现" "$(col "$home/$RUN7" tvl 8 | grep -o '检索范围内未发现')"
+cr_eq "the n.d. tvl note is not empty" 1 "$(col "$home/$RUN7" tvl 8 | grep -c .)"
+cr_eq "the slug stays registered" "hyperliquid" "$(awk -F'\t' '$1 == "llama_slug" { print $2 }' "$home/$RUN7/scope.tsv")"
+export FSTUB_MODE="ok"
+cr_run bash "$ctl" fundamentals "$RUN7" --done
+cr_rc "the gate lets the stage complete after that" 0
+
+# ---- help lists the new subcommands
+cr_run bash "$ctl" help
+cr_rc "help exits 0" 0
+cr_out "help lists fundamentals" 'crypto_research_ctl\.sh fundamentals '
+cr_out "help lists claim" 'crypto_research_ctl\.sh claim '
