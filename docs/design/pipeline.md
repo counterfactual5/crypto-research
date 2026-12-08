@@ -16,8 +16,9 @@
 | `scope.tsv` | 资产身份与研究口径（键、值、依据） | 范围阶段 |
 | `facts.tsv` | 数字：原始与测算，逐行带来源 | 取数脚本、计算脚本 |
 | `series/` | 日线序列（日期、收盘），一行一天 | 取数脚本 |
-| `claims.tsv` | 主张、出处、核验状态 | 模型，经命令登记（基本面与论点阶段）；论点阶段导入核验结果 |
+| `claims.tsv` | 主张、出处、核验状态 | 模型，经命令登记（基本面与论点阶段都调 `scripts/claims/` 的 `claim` 命令）；论点阶段导入核验结果 |
 | `judgments.tsv` | 模型的判断与它引用的编号 | 模型，经命令 |
+| `research/` | research 轻档的子运行（它自己的账本与封条） | research 的入口命令，由 `verify` 开；本账本的封条不盖它，本 skill 只读它的 `export-refs` 输出 |
 | `risks.tsv` | 风险发现与三态覆盖 | 风险阶段 |
 | `sources.tsv` | 来源表，编号就是报告里的 `[n]` | 账本，登记事实或主张时 |
 | `state.tsv` | 阶段状态 | `next`、各阶段的完成命令 |
@@ -32,10 +33,14 @@
 | `scope.tsv` | 键、值、依据（范围阶段登记 `ticker`、`name`、`coingecko_id`、`currency`、`as_of`；基本面阶段登记 `llama_slug`） |
 | `facts.tsv` | key、value、unit、source、endpoint、as_of、fetched_at、note |
 | `series/` 下的序列表 | date、close |
-| `claims.tsv` | 编号、主题、主张、来源、日期、核验状态（论点阶段往右加列） |
+| `claims.tsv` | 编号、主题、主张、来源、日期、核验状态、核验引用、引句核对、独立性、标注（后四列由论点阶段的 `verify` 第一次写下核验结果时给整表补齐，在那之前是六列；此后登记的主张自带） |
+| `judgments.tsv` | 编号、类型、论点、内容、观测量、阈值、时点、日期、来源、影响、引用、状态、登记时间 |
+| `state.tsv` | 阶段、状态 |
 | `seal` | 一行 `v2:<sha256>` |
 
 其余表的列由各自阶段定。`facts.tsv` 的 `value` 是数字本身：百分比类的项（`ret_*`、`btc_ret_*`、`excess_*`、`dd_from_ath`、`change_24h`、`vol_30d`）单位写 `%`、值是百分数；`pos_90d`、`beta_90d`、`corr_90d`、`z_1d` 没有单位，写 `-`。测算行的 `source` 写 `测算`，`endpoint` 写 `-`，`note` 写 `inputs:` 加用到的 key。`n.d.` 行的 `source` 与 `endpoint` 写试过的来源与端点，理由写在 `note`。时刻都是 `YYYY-MM-DDTHH:MM:SSZ`。
+
+`judgments.tsv` 三种行：论点（`thesis`）的「论点」列是 `-`，「引用」列是它引用的主张编号与事实 key（如 `c02;c01;fees_30d`，按命令行给的顺序），其余列是 `-`；路标（`signpost`）的「论点」列与「引用」列是所属论点的编号，「观测量」「阈值」「时点」三列齐全；催化（`catalyst`）带「日期」「来源」「影响」（`high` 是 🔴 须行动、`medium` 是 🟡 跟踪、`low` 是 ⚪ 知悉）。「状态」列平时是 `-`，撤回的论点写 `已撤回（<原因>）`，行留在账本里，闸门与报告不再看它。
 
 ## 2. 取数的约定
 
@@ -68,6 +73,18 @@
 - `claim add`：主题不在三个之内是用法错误（退出 2）；缺来源、解锁主张缺月份（`--date YYYY-MM`）、主张里带制表符或换行、文本为空，都是拒绝（退出 1），什么都不写。登记成功打印编号。`--note` 有值时并进主张一格，写成 `主张（备注：…）`；备注里带制表符或换行也是拒绝。
 - `fundamentals --done`：三个主题（通胀、解锁、价值捕获）里一条主张都没有的，各代写一行 `检索范围内未发现`；第 5 节的每一项要么有值、要么有 `n.d.` 与理由、要么有主张，缺了退出 3 并点名；都齐了把阶段状态置为完成，打印 `基本面完成`，并点名 `源不可用` 的项。脚本部分还没做就 `--done`，退出 3。
 - `next` 在行情之后给基本面：脚本部分没做时给 `fundamentals <运行编号>`，做完后给 `fundamentals <运行编号> --done`。
+
+第三个功能的命令面：`verify <运行编号>`（核验的脚本部分）、`thesis <运行编号> add --text "<论点>" --claims <c 编号,…> [--facts <事实 key,…>]`、`thesis <运行编号> drop --thesis <t 编号> --reason "<原因>"`、`signpost <运行编号> add --thesis <t 编号> --observe "<观测量>" --threshold "<阈值>" --at "<时点>"`、`catalyst <运行编号> add --date <YYYY-MM-DD> --source "<URL 或文档名>" --text "<事件>" --impact <high|medium|low>`、`thesis <运行编号> list`（打印 `judgments.tsv`）、`thesis <运行编号> --done`（闸门）。
+
+- research 的入口命令由环境变量 `CRYPTO_RESEARCH_RESEARCH` 指定（一条命令，按空白切开），没设时是 `~/.agents/skills/research/scripts/research_ctl.sh`；只在入口读一次。测试用替身替换它。
+- `verify`：账本里没有核验状态是 `未核验` 的主张时退出 3，什么都不写。入口命令不存在时把 `state.tsv` 的 `thesis_verify` 行写成 `源不可用（未装 research：<命令>）`，退出 0。否则在本运行目录的 `research/` 子目录里开一个 research 轻档运行（目录先建好；没有活动的运行才 `init <目录> "<问题>" light`，问题逐条列出待核验的主张），再执行它的 `export-refs <目录>`：
+  - 退出非 0：`thesis_verify` 写成 `源不可用（导出失败：退出码 <N>：<标准输出或标准错误的首行>）`，退出 0；
+  - 退出 0 而一行都没有：`thesis_verify` 写成 `无已确认主张（research 导出成功但没有已确认的主张）`，退出 3；
+  - 有行：按主张原文逐字匹配账本里 `未核验` 的行（导出的第 8 列等于主张列），匹配上的核验状态改成 `已确认`，核验引用写 `research:<运行编号>/c<序号>`，引句核对与独立性照抄导出的第 6、7 列，标注列写 `引句未核对`（引句核对不是 `ok`）与 `非独立核验（<独立性>）`（独立性不是 `attested`），两样都有时用 `；` 连起来，都没有时写 `-`；整表补齐到十列；`thesis_verify` 写 `ok`，退出 0，并列出没匹配上的导出行。重复执行时后一次的结果覆盖前一次。
+- `thesis add`：`--claims` 与 `--facts` 至少给一个，都没有是用法错误（退出 2）；引用不存在的编号、文本为空或带制表符或换行，都是拒绝（退出 1），什么都不写。登记成功打印编号 `tNN`。`thesis drop`：缺原因、引用不存在的论点，都是拒绝。
+- `signpost add`：观测量、阈值、时点缺一个或为空，引用不存在的论点，都是拒绝，什么都不写。`catalyst add`：缺日期、缺来源、缺文本，都是拒绝；日期不是 `YYYY-MM-DD`、`--impact` 不在三档之内，是用法错误（退出 2）。
+- `thesis --done`：还没核验（`state.tsv` 里没有 `thesis_verify`）、`thesis_verify` 是 `无已确认主张`、一条有效论点都没有、有论点缺路标、核验成功（`thesis_verify` 是 `ok`）而有论点引用的主张里没有一条 `已确认`，都退出 3，只点名有问题的论点，什么都不写。`thesis_verify` 是 `源不可用（…）` 时论点可以引用未核验的主张。一条催化都没有时代写一行 `检索范围内未发现`。都过了把论点阶段置为完成，打印 `论点完成`；核验源不可用时连同原因再打印一遍。
+- `next` 在基本面之后给论点：`thesis_verify` 还没有、或是 `无已确认主张` 时给 `verify <运行编号>`；否则给 `thesis <运行编号> --done`。
 
 ## 4. 行情阶段的数据项
 
