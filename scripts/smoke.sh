@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # smoke.sh — the live smoke command, outside the verification chain (docs/SPEC.md "Full Verify" is only
 # `make verify`). A temporary research home, the real network: init -> next until the fundamentals stage
-# completes, then the facts table. bash scripts/smoke.sh [ticker] [--llama <slug>] [--basis "<依据>"]
+# completes; the thesis stage's verify needs a model driving research, so the smoke stops when next offers
+# it, then prints the facts table. bash scripts/smoke.sh [ticker] [--llama <slug>] [--basis "<依据>"]
 # (default HYPE; for HYPE the DefiLlama slug defaults to hyperliquid). The fundamentals script step takes
 # the slug from these options; no claim is registered, so the gate writes the three 检索范围内未发现 rows.
 set -u
@@ -58,9 +59,16 @@ while [[ "$step" -lt 8 ]]; do
     case "$last" in
         DONE:*) done_reached=1; break ;;
         NEXT:*)
+            rest="${last#NEXT: }"
+            # the thesis stage's verify needs a model to drive research (angles, sources, claims with
+            # quotes, votes cast by independent subagents) — not something a script can smoke-test
+            if [[ "$rest" == *" verify "* ]]; then
+                echo "论点阶段需要模型驱动 research 核验主张（verify），冒烟不覆盖，到此为止。"
+                # the facts table is the point of the smoke: it is printed after this stop as after DONE
+                done_reached=1; break
+            fi
             # the NEXT line is the command next gives; it may carry options (fundamentals --done), so the
             # whole line is split into words and run as-is instead of a fixed five-word split
-            rest="${last#NEXT: }"
             read -r -a words <<< "$rest"
             if [[ "${words[2]:-}" == fundamentals && "${words[4]:-}" != "--done" && -n "$slug" ]]; then
                 words+=("--llama" "$slug" "--basis" "$basis")
@@ -70,6 +78,6 @@ while [[ "$step" -lt 8 ]]; do
         *) echo "smoke: unexpected last line: $last" >&2; exit 1 ;;
     esac
 done
-[[ "$done_reached" -eq 1 ]] || { echo "smoke: 8 步内没有走到 DONE" >&2; exit 1; }
+[[ "$done_reached" -eq 1 ]] || { echo "smoke: 8 步内没有走到停点" >&2; exit 1; }
 
 bash scripts/crypto_research_ctl.sh facts "$run_id"

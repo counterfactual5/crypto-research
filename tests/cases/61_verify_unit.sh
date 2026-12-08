@@ -1,0 +1,189 @@
+# 61_verify_unit.sh — the verify command against a local stand-in for research_ctl.sh (STUB_VMODE picks
+# what export-refs does): the byte-for-byte import with quote check and independence kept as exported, the
+# 标注 flags, the ten-column widening, the unmatched listing, the repeat that must not init again, claims
+# added after the verdict joining the ten-column shape, the 源不可用 forms (absent entry, refusing export,
+# crashing export), the 无已确认主张 exit 3, the no-unverified-claims short circuit, and the gate under an
+# ok verdict. Expected values are hand-copied from the fixture rows below. Offline: a temp research home,
+# no fetches, no real research skill.
+ctl="$(cr_root)/scripts/crypto_research_ctl.sh"
+tmp="$(cr_tmp)"
+home="$tmp/home"
+export CRYPTO_RESEARCH_HOME="$home"
+export CRYPTO_RESEARCH_FETCH="$tmp/no-such-fetch.sh" # verify never fetches
+
+RID='r9346897fdc46391b'
+# three export rows, nine columns each: run id, claim id, source id, URL, quality, quote check,
+# independence, claim, quote — the shapes research_ctl.sh export-refs prints
+cat > "$tmp/export-refs.tsv" <<'FIXTURE'
+r9346897fdc46391b	c01	s01	https://docs.example/hip	primary	ok	attested	HIP 是供应量有上限的标准	HIP is a capped supply standard.
+r9346897fdc46391b	c02	s02	https://docs.example/okx	secondary	unchecked	attested	OKX 称 97% 的手续费用于回购	OKX: 97% of fees go to buybacks.
+r9346897fdc46391b	c03	s02	https://docs.example/okx	secondary	ok	self	没有任何主张匹配这一行	No registered claim matches this row.
+FIXTURE
+cat > "$tmp/stub.sh" <<'STUB'
+#!/usr/bin/env bash
+# the stand-in for research_ctl.sh: STUB_VMODE picks what export-refs does
+# (ok = replay the fixture | empty | gate | crash); every call is logged tab separated
+set -u
+sub="${1:-}"; dir="${2:-}"
+[[ -n "$sub" && -d "$dir" ]] || { echo "error: directory not found" >&2; exit 2; }
+base="$dir/docs/.local/research"
+# the question goes on one log line: a line break inside it becomes the two characters \n
+q="${3:-}"; q="${q//$'\n'/\\n}"
+printf '%s\t%s\t%s\t%s\n' "$sub" "$dir" "$q" "${4:-}" >> "$STUB_LOG"
+case "$sub" in
+    init) mkdir -p "$base"; printf '%s\n' 'r9346897fdc46391b' > "$base/run.id"; exit 0 ;;
+    run) [[ -f "$base/run.id" ]] && { cat "$base/run.id"; exit 0; }; exit 1 ;;
+    export-refs) [[ -f "$base/run.id" ]] || exit 2
+        case "${STUB_VMODE:-ok}" in
+            ok) cat "$STUB_FIXTURE"; exit 0 ;;
+            empty) exit 0 ;;
+            gate) echo "VERIFY GATE: 1 claim(s) on the verify list lack a verdict" >&2; exit 3 ;;
+            crash) echo "stub: export exploded" >&2; exit 2 ;;
+            signal) kill -TERM $$ ;;
+        esac ;;
+    *) exit 2 ;;
+esac
+STUB
+export CRYPTO_RESEARCH_RESEARCH="bash $tmp/stub.sh" STUB_LOG="$tmp/stub.log" STUB_FIXTURE="$tmp/export-refs.tsv"
+
+new_run() { # <question>: a run with scope/market/fundamentals done; prints the run id
+    local out id
+    out="$(bash "$ctl" init "$1" --asset HYPE)" || { echo "init failed" >&2; exit 1; }
+    id="$(printf '%s\n' "$out" | tail -n 1)"
+    perl -I"$CR_ROOT/scripts/ledger" -e '
+        use Ledger qw(facts_upsert state_set reseal);
+        my ($run) = @ARGV;
+        facts_upsert($run, ["fees_30d", 123000000, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""]);
+        state_set($run, $_, "done") for qw(scope market fundamentals);
+        reseal($run);
+    ' "$home/$id"
+    printf '%s\n' "$id"
+}
+claim_col() { awk -F'\t' -v k="$1" -v c="$2" '$1 == k { print $c; exit }' "$home/$RUN_ID/claims.tsv"; }
+
+# ---- the happy path: two matches, one claim that matches nothing, one export row that matches nothing
+RUN_ID="$(new_run "核验单测 A")"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "HIP 是供应量有上限的标准" --source "https://docs.example/hip"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic value_capture --text "OKX 称 97% 的手续费用于回购" --source "https://docs.example/okx"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic unlocks --text "2027 年 3 月解锁 400 万枚" --source "https://docs.example/unlock" --date 2027-03
+: > "$STUB_LOG"
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_rc "verify exits 0" 0
+cr_eq "c01 confirmed with the research reference" "已确认|research:$RID/c01" "$(claim_col c01 6)|$(claim_col c01 7)"
+cr_eq "c01 keeps the exported quote check and independence" "ok|attested" "$(claim_col c01 8)|$(claim_col c01 9)"
+cr_eq "c01 attested on both counts has no flag" "-" "$(claim_col c01 10)"
+cr_eq "c02 keeps unchecked as its quote check" "unchecked" "$(claim_col c02 8)"
+cr_eq "c02 is flagged 引句未核对" "引句未核对" "$(claim_col c02 10)"
+cr_eq "c03 unmatched stays 未核验 with dashes" "未核验|-|-|-|-" "$(claim_col c03 6)|$(claim_col c03 7)|$(claim_col c03 8)|$(claim_col c03 9)|$(claim_col c03 10)"
+cr_eq "every claims row is ten columns now" "" "$(awk -F'\t' 'NF != 10 { print $1 }' "$home/$RUN_ID/claims.tsv")"
+cr_eq "state records thesis_verify ok" "ok" "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
+cr_out "verify lists an imported claim with its reference" "已确认 c01：research:$RID/c01"
+cr_out "verify lists the unmatched export row" "未匹配 research:$RID/c03"
+cr_eq "research was inited once" "1" "$(awk -F'\t' '$1 == "init"' "$STUB_LOG" | wc -l | tr -d ' ')"
+cr_eq "the research run lives under the run directory" "$home/$RUN_ID/research" "$(awk -F'\t' '$1 == "init" { print $2; exit }' "$STUB_LOG")"
+cr_eq "the research run is the light profile" "light" "$(awk -F'\t' '$1 == "init" { print $4; exit }' "$STUB_LOG")"
+cr_has "the init question lists the first claim" "$STUB_LOG" 'HIP 是供应量有上限的标准'
+
+# ---- the repeat: export again, no second init, the verdict re-recorded, the rows unchanged
+before="$(cat "$home/$RUN_ID/claims.tsv")"
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_rc "a repeated verify exits 0" 0
+cr_eq "the repeat does not init again" "1" "$(awk -F'\t' '$1 == "init"' "$STUB_LOG" | wc -l | tr -d ' ')"
+cr_eq "the repeat exported again" "2" "$(awk -F'\t' '$1 == "export-refs"' "$STUB_LOG" | wc -l | tr -d ' ')"
+cr_eq "the repeat left the rows as the oracle expects" "$before" "$(cat "$home/$RUN_ID/claims.tsv")"
+cr_out "the repeat still lists the export row no claim carries" "未匹配 research:$RID/c03"
+cr_no_out "the repeat does not report the claims it confirmed before as unmatched" "未匹配 research:$RID/c01"
+
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "排放逐月递减" --source "https://docs.example/e"
+cr_eq "a claim added after verify joins the ten-column shape" "10" "$(awk -F'\t' '$3 == "排放逐月递减" { print NF; exit }' "$home/$RUN_ID/claims.tsv")"
+
+cr_run bash "$ctl" next "$RUN_ID"
+cr_out "after an ok verdict next offers the thesis gate" '^NEXT: bash scripts/crypto_research_ctl.sh thesis .* --done$'
+
+# ---- the gate under an ok verdict: every thesis needs one confirmed claim among its citations
+cr_run bash "$ctl" thesis "$RUN_ID" add --text "供应有上限叠加回购" --claims c01
+cr_run bash "$ctl" thesis "$RUN_ID" add --text "解锁会压价" --claims c03
+cr_run bash "$ctl" signpost "$RUN_ID" add --thesis t01 --observe "费用" --threshold "低于 1 亿" --at "月初"
+cr_run bash "$ctl" signpost "$RUN_ID" add --thesis t02 --observe "解锁量" --threshold "高于 800 万" --at "2027 年 3 月公告"
+cr_run bash "$ctl" catalyst "$RUN_ID" add --date 2027-03-15 --source "https://docs.example/unlock" --text "解锁落地" --impact high
+cr_run bash "$ctl" thesis "$RUN_ID" --done
+cr_rc "the gate refuses a thesis citing only an unconfirmed claim" 3
+cr_out "the gate names that thesis as unconfirmed-only" 't02.*已确认|已确认.*t02'
+cr_no_out "the confirmed thesis is not named" 't01'
+cr_run bash "$ctl" thesis "$RUN_ID" drop --thesis t02 --reason "c03 没有核验通过"
+cr_run bash "$ctl" thesis "$RUN_ID" --done
+cr_rc "after the drop the gate passes on the ok verdict" 0
+cr_out "the gate prints 论点完成" '论点完成'
+cr_no_out "an ok verdict is not reported as 源不可用" '源不可用'
+
+# ---- the absent entry
+RUN_ID="$(new_run "核验单测 B")"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "HIP 是供应量有上限的标准" --source "https://docs.example/hip"
+export CRYPTO_RESEARCH_RESEARCH="$tmp/absent/research_ctl.sh"
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_rc "verify with an absent entry exits 0" 0
+cr_out "verify says 源不可用 with the missing command" '源不可用（未装 research：.*/absent/research_ctl.sh）'
+cr_eq "the verdict records the absent entry" "1" "$(awk -F'\t' '$1 == "thesis_verify" && $2 ~ /^源不可用（未装 research：.+）$/' "$home/$RUN_ID/state.tsv" | wc -l | tr -d ' ')"
+cr_eq "claims stay 未核验 but ten columns wide" "1" "$(awk -F'\t' 'NF == 10 && $6 == "未核验"' "$home/$RUN_ID/claims.tsv" | wc -l | tr -d ' ')"
+cr_run bash "$ctl" next "$RUN_ID"
+cr_out "after 源不可用 next offers the thesis gate" '^NEXT: bash scripts/crypto_research_ctl.sh thesis .* --done$'
+
+# ---- a bare command name: looked up on PATH the way a shell would, not reported as not installed
+# (the copy has to be executable: a bare name is exec'd by the shell, not handed to bash)
+mkdir -p "$tmp/bin"; cp "$tmp/stub.sh" "$tmp/bin/research_ctl.sh"; chmod +x "$tmp/bin/research_ctl.sh"
+export PATH="$tmp/bin:$PATH" CRYPTO_RESEARCH_RESEARCH="research_ctl.sh" STUB_VMODE=crash
+RUN_ID="$(new_run "核验单测 裸命令名")"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "HIP 是供应量有上限的标准" --source "https://docs.example/hip"
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_eq "a bare command name found on PATH is run, not reported as not installed" \
+    "源不可用（导出失败：退出码 2：stub: export exploded）" \
+    "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
+export CRYPTO_RESEARCH_RESEARCH="bash $tmp/stub.sh" STUB_VMODE=ok
+
+# ---- the export gate (research refuses to export) and a crash
+export CRYPTO_RESEARCH_RESEARCH="bash $tmp/stub.sh"
+RUN_ID="$(new_run "核验单测 C")"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "HIP 是供应量有上限的标准" --source "https://docs.example/hip"
+export STUB_VMODE=gate
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_rc "a refusing export still exits 0" 0
+cr_eq "the verdict keeps the exit code and research's own first line" \
+    "源不可用（导出失败：退出码 3：VERIFY GATE: 1 claim(s) on the verify list lack a verdict）" \
+    "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
+export STUB_VMODE=crash
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_eq "a crashing export keeps its exit code and first line too" \
+    "源不可用（导出失败：退出码 2：stub: export exploded）" \
+    "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
+# an entry killed by a signal is a failure too, and the reason names the signal. What this pins is the
+# reason: here the shell reports the death as exit code 143, so the exit code alone already fails the
+# export; where a shell passes the signal through, run_entry maps it to the same 128 + signal
+export STUB_VMODE=signal
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_rc "an export killed by a signal still exits 0" 0
+cr_eq "a signalled export is booked as an export failure naming the signal" \
+    "源不可用（导出失败：退出码 143：被信号终止（信号 15），没有输出）" \
+    "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
+export STUB_VMODE=ok
+
+# ---- research answers but confirms nothing
+RUN_ID="$(new_run "核验单测 D")"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "HIP 是供应量有上限的标准" --source "https://docs.example/hip"
+export STUB_VMODE=empty
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_rc "an export without rows exits 3" 3
+cr_eq "the verdict says 无已确认主张 with the reason" "无已确认主张（research 导出成功但没有已确认的主张）" \
+    "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
+cr_out "the refusal says there is no confirmed claim" '已确认'
+cr_eq "claims stay unwidened (six columns)" "6" "$(awk -F'\t' 'END { print NF; exit }' "$home/$RUN_ID/claims.tsv")"
+cr_run bash "$ctl" next "$RUN_ID"
+cr_out "after 无已确认主张 next offers verify again" '^NEXT: bash scripts/crypto_research_ctl.sh verify '
+export STUB_VMODE=ok
+
+# ---- nothing to verify at all: verify refuses and never calls research
+RUN_ID="$(new_run "核验单测 E")"
+: > "$STUB_LOG"
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_rc "verify without any unverified claim exits 3" 3
+cr_eq "no claim means research is never called" "0" "$(grep -c . "$STUB_LOG")"
+cr_eq "nothing was written into state" "" "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"

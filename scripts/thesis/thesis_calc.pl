@@ -1,0 +1,189 @@
+#!/usr/bin/perl
+# thesis_calc.pl <run dir> add --text "<论点>" --claims <c…[,…]> [--facts <key[,…]>]
+#               | thesis_calc.pl <run dir> drop --thesis <tNN> --reason "<原因>"
+#               | thesis_calc.pl <run dir> list
+#               | thesis_calc.pl <run dir> gate            (the entry maps thesis --done to this)
+#               | thesis_calc.pl <run dir> signpost --thesis <tNN> --observe "<观测量>" --threshold "<阈值>" --at "<时点>"
+#               | thesis_calc.pl <run dir> catalyst --date <YYYY-MM-DD> --source "<来源>" --text "<事件>" --impact <high|medium|low>
+# Registers one judgment row (judgments.tsv, pipeline.md §1) or runs the thesis stage's gate. Every cited
+# claim or fact must already exist; a refusal writes nothing. The gate: every active thesis needs a
+# signpost (观测量、阈值、时点) and — while the verdict is ok — at least one 已确认 claim among its
+# citations; without a catalyst the gate writes one 检索范围内未发现 row; a dropped thesis (状态
+# 已撤回（…）) stays in the table but counts for nothing. One write pass, one reseal per command.
+# Exit: 0 ok | 1 refused | 2 usage | 3 gate not met.
+use strict;
+use warnings;
+use Ledger qw(claims_rows facts_rows state_get state_set judgments_rows judgments_append judgments_set_state reseal utc_now);
+
+my $usage = <<'EOF';
+usage: thesis_calc.pl <run dir> add --text "<论点>" --claims <c 编号,…> [--facts <事实 key,…>]
+       thesis_calc.pl <run dir> drop --thesis <t 编号> --reason "<原因>"
+       thesis_calc.pl <run dir> list
+       thesis_calc.pl <run dir> gate
+       thesis_calc.pl <run dir> signpost --thesis <t 编号> --observe "<观测量>" --threshold "<阈值>" --at "<时点>"
+       thesis_calc.pl <run dir> catalyst --date <YYYY-MM-DD> --source "<来源>" --text "<事件>" --impact <high|medium|low>
+EOF
+
+my $run = shift @ARGV or die $usage;
+die "thesis_calc: $run is not a run directory\n" unless -d $run;
+my $action = shift @ARGV // die $usage;
+
+sub usage_die { print STDERR "error: $_[0]" if @_; print STDERR $usage; exit 2 }
+sub refuse { print STDERR "REFUSED: $_[0]\n"; exit 1 }
+sub has_break { return $_[0] =~ /\t/ || $_[0] =~ /\n/ }
+
+sub opts_of { # <allowed names...>: the rest of @ARGV -> %opt (name -> value, '' when not given); an
+    # unknown option, a repeated one or a dangling flag is a usage error
+    my @allowed = @_;
+    my %opt = map { $_ => '' } @allowed;
+    my %seen;
+    while (@ARGV) {
+        my $a = shift @ARGV;
+        my ($name, $from_eq) = ($a, 0);
+        if ($a =~ /\A(--[A-Za-z-]+)=(.*)\z/s) { ($name, $a, $from_eq) = ($1, $2, 1) }
+        usage_die("unknown option: $name\n") unless exists $opt{$name};
+        usage_die("$name given more than once\n") if $seen{$name}++;
+        usage_die("$name needs a value\n") if !$from_eq && !@ARGV;
+        $opt{$name} = $from_eq ? $a : shift @ARGV;
+    }
+    return %opt;
+}
+
+my %exists_claim = map { $_->[0] => 1 } claims_rows($run);
+my %exists_fact  = map { $_->[0] => 1 } facts_rows($run);
+
+# ---------------------------------------------------------------- add / drop / list
+
+if ($action eq 'list') {
+    usage_die() if @ARGV;
+    for my $r (judgments_rows($run)) { print join("\t", @$r), "\n" }
+    exit 0;
+}
+
+if ($action eq 'add') {
+    my %o = opts_of(qw(--text --claims --facts));
+    my ($text, $claims, $facts) = ($o{"--text"}, $o{"--claims"}, $o{"--facts"});
+    usage_die("论点必须引用主张或事实：给 --claims、--facts 至少一个\n") if $claims eq '' && $facts eq '';
+    refuse('论点文本为空或带制表符/换行，拒绝登记') if $text eq '' || has_break($text);
+    refuse('引用的主张清单带制表符/换行，拒绝登记') if has_break($claims) || has_break($facts);
+    # a list is split on commas and every piece must name something: an empty piece (a list of separators
+    # only, a doubled or a trailing comma) is refused, never dropped — a thesis cites at least one thing
+    my @refs;
+    for my $pair (['主张', $claims, \%exists_claim], ['事实', $facts, \%exists_fact]) {
+        my ($word, $list, $known) = @$pair;
+        next if $list eq '';
+        for my $item (split /,/, $list, -1) {
+            refuse("引用的${word}清单里有空项（只有逗号、连续的逗号或收尾的逗号），拒绝登记") if $item eq '';
+            refuse("引用的${word}不存在：$item") unless $known->{$item};
+            push @refs, $item;
+        }
+    }
+    my ($id) = judgments_append($run, ['thesis', '-', $text, '-', '-', '-', '-', '-', '-',
+                                       join(';', @refs), '-', utc_now()]);
+    reseal($run);
+    print "$id\n";
+    exit 0;
+}
+
+if ($action eq 'drop') {
+    my %o = opts_of(qw(--thesis --reason));
+    my ($thesis, $reason) = ($o{"--thesis"}, $o{"--reason"});
+    usage_die("撤回要点名论点：给 --thesis <t 编号>\n") if $thesis eq '';
+    refuse('撤回缺原因：给 --reason "<原因>"') if $reason eq '' || has_break($reason);
+    my ($row) = grep { ($_->[0] // '') eq $thesis && ($_->[1] // '') eq 'thesis' } judgments_rows($run);
+    refuse("撤回的论点不存在：$thesis") unless $row;
+    judgments_set_state($run, $thesis, "已撤回（$reason）");
+    reseal($run);
+    print "$thesis 已撤回\n";
+    exit 0;
+}
+
+# ---------------------------------------------------------------- signpost / catalyst
+
+if ($action eq 'signpost') {
+    my %o = opts_of(qw(--thesis --observe --threshold --at));
+    my ($thesis, $observe, $threshold, $at) = @o{qw(--thesis --observe --threshold --at)};
+    usage_die("路标要点名论点：给 --thesis <t 编号>\n") if $thesis eq '';
+    for my $pair (['--observe', $observe], ['--threshold', $threshold], ['--at', $at]) {
+        refuse("路标的 $pair->[0]（观测量、阈值、时点）缺一不可，且不能带制表符/换行")
+            if $pair->[1] eq '' || has_break($pair->[1]);
+    }
+    my ($row) = grep { ($_->[0] // '') eq $thesis && ($_->[1] // '') eq 'thesis' } judgments_rows($run);
+    refuse("路标引用的论点不存在：$thesis") unless $row;
+    my ($id) = judgments_append($run, ['signpost', $thesis, '-', $observe, $threshold, $at,
+                                       '-', '-', '-', $thesis, '-', utc_now()]);
+    reseal($run);
+    print "$id\n";
+    exit 0;
+}
+
+if ($action eq 'catalyst') {
+    my %o = opts_of(qw(--date --source --text --impact));
+    my ($date, $source, $text, $impact) = @o{qw(--date --source --text --impact)};
+    refuse('催化缺日期或日期带制表符/换行，拒绝登记') if $date eq '' || has_break($date);
+    refuse('催化缺来源或来源带制表符/换行，拒绝登记') if $source eq '' || has_break($source);
+    refuse('催化缺事件文本或文本带制表符/换行，拒绝登记') if $text eq '' || has_break($text);
+    usage_die("impact 只能是 high、medium 或 low: $impact\n")
+        unless $impact eq 'high' || $impact eq 'medium' || $impact eq 'low';
+    usage_die("date 只能是 YYYY-MM-DD: $date\n") if $date !~ /\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z/;
+    my ($id) = judgments_append($run, ['catalyst', '-', $text, '-', '-', '-', $date, $source, $impact,
+                                       '-', '-', utc_now()]);
+    reseal($run);
+    print "$id\n";
+    exit 0;
+}
+
+# ---------------------------------------------------------------- done: the stage's gate
+
+if ($action eq 'gate') {
+    usage_die() if @ARGV;
+    my $tv = state_get($run, 'thesis_verify');
+    my @rows = judgments_rows($run);
+    # a withdrawn thesis (状态 已撤回（…）) stays in the table but the gate and the report ignore it
+    my @active = grep { ($_->[1] // '') eq 'thesis' && ($_->[11] // '') !~ /\A已撤回（/ } @rows;
+    my @problems;
+
+    if (!defined $tv) {
+        push @problems, '论点阶段还没核验：先执行 verify <运行编号>（next 会给出命令），把主张核验完再过闸门';
+    }
+    elsif ($tv =~ /\A无已确认主张/) {
+        push @problems, "核验没有产出已确认的主张（$tv）：把 research 的核验做完后重跑 verify";
+    }
+    else {
+        unless (@active) {
+            push @problems, '一条有效论点都还没有：用 thesis <运行编号> add 登记论点';
+        }
+        my %has_sp;
+        for my $r (@rows) { $has_sp{ $r->[2] } = 1 if ($r->[1] // '') eq 'signpost' }
+        my @no_sp = grep { !$has_sp{ $_->[0] } } @active;
+        push @problems, '这些论点还没有路标（观测量、阈值、时点三件套缺一不可）：' . join(', ', map { $_->[0] } @no_sp)
+            if @no_sp;
+        if ($tv eq 'ok') {
+            my %confirmed = map { $_->[0] => 1 } grep { ( $_->[5] // '' ) eq '已确认' } claims_rows($run);
+            my @unsupported;
+            for my $t (@active) {
+                my @cited = grep { /\Ac[0-9]{2}\z/ } split /;/, ( $t->[10] // '' );
+                push @unsupported, $t->[0] unless grep { $confirmed{$_} } @cited;
+            }
+            push @problems, '这些论点只引用未核验的主张，没有一条已确认的支撑：' . join(', ', @unsupported)
+                if @unsupported;
+        }
+    }
+
+    if (@problems) {
+        print STDERR "GATE: $_\n" for @problems;
+        exit 3;
+    }
+
+    # no catalyst at all: the gate writes one 检索范围内未发现 row in their place
+    unless (grep { ($_->[1] // '') eq 'catalyst' } @rows) {
+        judgments_append($run, ['catalyst', '-', '检索范围内未发现', '-', '-', '-', '-', '闸门', '-', '-', '-', utc_now()]);
+    }
+    state_set($run, 'thesis', 'done');
+    reseal($run);
+    print "论点完成\n";
+    print "核验$tv\n" if $tv =~ /\A源不可用/;
+    exit 0;
+}
+
+usage_die();
