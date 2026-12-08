@@ -92,6 +92,7 @@ STUB_FX=""; STUB_FAIL=""; S1_RUN=""; SCN=""
 use_home() { # <research home> <fixture variant> [endpoints that are down]: one scenario gets one empty home
     export CRYPTO_RESEARCH_HOME="$1" STUB_FX="$WORK/fx/$2" STUB_FAIL="${3:-}"
     mkdir -p "$1"
+    perl "$WORK/gen.pl" "$STUB_FX" "$2" || { echo "cannot run: the fixture generator failed for the $2 variant" >&2; exit 2; }
 }
 cr() { # <entry arguments...>: runs the entry from the skill directory; CR_OUT and CR_RC hold what came back
     CR_OUT="$( cd "$CR_ROOT" && bash "$CTL" "$@" 2>&1 )"; CR_RC=$?
@@ -173,7 +174,7 @@ is_derived() { case " $DERIVED_KEYS " in *" $1 "*) return 0 ;; esac; return 1; }
 pct() { perl -e 'printf "%.10g", $ARGV[0] * 100' -- "$1"; } # a fraction -> the number the ledger holds for a % item
 oracle() { # <fixture variant> [output file]: the oracle's expectations as "key<TAB>value" lines
     local out="${2:-"$WORK/exp.tsv"}"
-    perl "$WORK/oracle.pl" "$WORK/fx/$1" "$out" "$WORK/exp_closes.tsv" "$WORK/exp_btc.tsv" 2>&1 && cat "$out"
+    perl "$WORK/oracle.pl" "$WORK/fx/$1" "$out" "$WORK/exp_closes.tsv" "$WORK/exp_btc_closes.tsv" 2>&1 && cat "$out"
 }
 
 check_scope() { # <tag> <run dir>
@@ -203,7 +204,7 @@ check_facts() { # <tag> <run dir> <expected>: every row has source, endpoint, as
     bad="$(awk -F'\t' '$1 ~ /^(pos_90d|beta_90d|corr_90d|z_1d)$/ && $2 != "n.d." && $3 != "-" { print $1 }' "$f" | paste -sd, -)"
     check_eq "$tag 位置、beta、相关系数与标准分没有单位" "" "$bad"
     for k in $ALL_KEYS; do
-        want="$(awk -F'\t' -v k="$k" '$1 == k { print $2; exit }' "$exp")"
+        want="$(printf '%s\n' "$exp" | awk -F'\t' -v k="$k" '$1 == k { print $2; exit }')"
         if [[ -z "$want" ]]; then notok "$tag facts[$k] 有期望值" "the oracle gave none"; continue; fi
         got="$(ff "$dir" "$k" 2)"
         if [[ -z "$got" ]]; then notok "$tag facts 有 $k 这一行" "want: $want" "got:  no row"; continue; fi
