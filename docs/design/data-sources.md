@@ -1,0 +1,44 @@
+# 数据源与可用性记录
+
+本文件只讲数据源：每个端点取什么、响应多大、哪天实测可用。怎么换源、什么时候记 `n.d.` 在 `docs/design/pipeline.md` 第 2 节。一次实测只证明「那天这个端点对免密钥请求有响应」，不证明字段齐全或数值正确；字段靠各阶段的夹具，数值靠联网冒烟（第 4 节）。
+
+最后一次全量实测：2026-12-08，macOS，curl 8.7.1，不带任何密钥。
+
+## 1. 行情（第一个功能用）
+
+| 提供方 | 端点 | 取什么 | 状态 | 响应大小 | 备注 |
+|---|---|---|---|---|---|
+| CoinGecko | `/api/v3/coins/{id}?localization=false&tickers=false&market_data=true&community_data=false&developer_data=false&sparkline=false` | 市值、完全稀释估值、三种供应量、历史最高、24 小时成交额与涨跌 | 200 | 约 30 KB | 字段最全的单次请求 |
+| CoinGecko | `/api/v3/simple/price?ids=…&vs_currencies=usd&include_market_cap=true` | 最新价与市值 | 200 | 约 120 B | 没有时间戳，`as_of` 只能取请求时刻 |
+| CoinGecko | `/api/v3/coins/{id}/market_chart?vs_currency=usd&days=200&interval=daily` | 日线价格序列 | 200 | 约 20 KB | 200 天给 201 个点；最后一点的时间戳是请求时刻，不是 00:00 UTC |
+| CoinGecko | `/api/v3/search?query=…` | ticker 到 CoinGecko id | 200 | 约 12 KB | 一个 ticker 多个候选，见第 3 节 |
+| CoinGecko | `/api/v3/coins/markets?vs_currency=usd&ids=…` | 候选的市值排名 | 200 | 约 0.8 KB | 给代币解析做市值比较 |
+| Binance | `/api/v3/ticker/24hr?symbol=…USDT` | 最新价与 24 小时涨跌 | 200 | 约 0.5 KB | 以 USDT 计价 |
+| Binance | `/api/v3/klines?symbol=…USDT&interval=1d&limit=1000` | 日线 OHLCV | 200 | 约 37 KB（200 根） | 根数受上线时间限制，见第 3 节 |
+| DefiLlama | `coins.llama.fi/prices/current/coingecko:{id}` | 最新价 | 200 | 约 120 B | 第三价源，带时间戳与置信度 |
+| DefiLlama | `coins.llama.fi/prices/current/{chain}:{address}` | 合约地址的最新价 | 未测 | — | 基本面阶段需要时再测 |
+| Alternative.me | `/api/v3/fng/` | 恐惧贪婪指数 | 200 | 约 0.2 KB | 旧取数 skill 的领地，本 skill 不取 |
+| Hyperliquid | `POST api.hyperliquid.xyz/info`，`{"type":"metaAndAssetCtxs"}` | 各资产的资金费、未平仓合约、标记价 | 200 | 约 73 KB | 后续阶段用 |
+
+## 2. 基本面与估值（后续阶段用）
+
+| 提供方 | 端点 | 取什么 | 状态 | 响应大小 | 备注 |
+|---|---|---|---|---|---|
+| DefiLlama | `/tvl/{slug}` | 当前 TVL | 200 | 约 20 B | 最轻的一个 |
+| DefiLlama | `/protocol/{slug}` | 协议全貌（描述、链、TVL 序列） | 200 | 约 11 MB | 太重，能避则避 |
+| DefiLlama | `/protocols` | 全部协议 | 200 | 约 9.8 MB | 太重，能避则避 |
+| DefiLlama | `/summary/fees/{slug}?dataType=dailyFees` | 日费用序列 | 200 | 约 72 万 B | 加 `excludeTotalDataChart=true` 也没变小 |
+| DefiLlama | `/summary/fees/{slug}?dataType=dailyRevenue` | 日收入序列 | 200 | 约 72 万 B | 口径（费用、收入、协议收入）逐项标明 |
+| DefiLlama | `/emission/{slug}` | 排放与解锁 | 402 | 66 B | 要付费计划，不做；解锁走主张 |
+
+## 3. 实测中看到的事实
+
+- DefiLlama 的排放接口对免密钥请求返回 402「Upgrade to the paid API plan」，属于付费源。解锁数据没有免费的接口可取，按主张处理（代币经济学文档、官方公告，带来源）。
+- Binance 的日线受上线时间限制：HYPEUSDT 实测只有 76 根，不够算 90 天的 beta；CoinGecko 同一资产有 201 个点。日线序列谁够长用谁。
+- CoinGecko `/search` 对「hype」返回多个候选（HYPE、MHYPER、HYPER、XHYPE……）。符号完全一致的候选里市值第一的要远大于第二名才自动选定，否则列出候选不猜。
+- 同一时刻不同提供方的价与市值口径不同。进估值的数做双源校验，相差超过 5% 两个都记。
+- 大响应：`/protocol/{slug}` 11 MB、`/protocols` 9.8 MB、`/summary/fees/{slug}` 约 72 万字节。取数脚本要先把 JSON 解析成需要的那几列再落盘，原始响应留在 `raw/`。
+
+## 4. 联网冒烟记录
+
+每次联网冒烟追加一行：日期、资产、命令、每项数据的实际来源、没取到的项。第一个功能交付后开始记。
