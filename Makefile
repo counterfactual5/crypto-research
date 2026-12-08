@@ -1,6 +1,6 @@
 # Makefile — the verify entry of the repository. docs/SPEC.md and AGENTS.md record `make verify` only:
 # new checks go into these targets, never into a second command.
-SHELLS := scripts/crypto_research_ctl.sh tests/run.sh tests/lib.sh $(wildcard tests/cases/*.sh)
+SHELLS := scripts/crypto_research_ctl.sh tests/run.sh tests/lib.sh $(wildcard tests/cases/*.sh) $(wildcard tests/acceptance/*.sh)
 PERLS := $(wildcard scripts/*.pl scripts/*/*.pl scripts/*/*.pm)
 
 # `verify` reaches `test` through a sub-make on purpose: the recipe line is what the delivery pipeline reads to
