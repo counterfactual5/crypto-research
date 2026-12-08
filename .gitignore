@@ -1,0 +1,9 @@
+.DS_Store
+
+# research runs written by the skill at run time (the default research home); never part of the repository
+/workspace/
+
+# run state of the delivery pipeline (ledger, notes, transcripts)
+/docs/.local/
+
+*.log
