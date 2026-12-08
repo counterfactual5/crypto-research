@@ -30,12 +30,14 @@
 | DefiLlama | `/summary/fees/{slug}?dataType=dailyFees` | 日费用序列 | 200 | 约 72 万 B | 加 `excludeTotalDataChart=true` 也没变小 |
 | DefiLlama | `/summary/fees/{slug}?dataType=dailyRevenue` | 日收入序列 | 200 | 约 72 万 B | 口径（费用、收入、协议收入）逐项标明 |
 | DefiLlama | `/emission/{slug}` | 排放与解锁 | 402 | 66 B | 要付费计划，不做；解锁走主张 |
+| DefiLlama | `/search-protocol/{query}` | 按名称查协议标识 | 404 | 15 B | Route not found：没有查 slug 的小接口，slug 由范围阶段登记 |
 
 ## 3. 实测中看到的事实
 
 - DefiLlama 的排放接口对免密钥请求返回 402「Upgrade to the paid API plan」，属于付费源。解锁数据没有免费的接口可取，按主张处理（代币经济学文档、官方公告，带来源）。
+- DefiLlama 没有按名称查协议标识的可用小接口（`/search-protocol/{query}` 返回 404，`/protocols` 有 9.8 MB）。slug 由范围阶段登记并写明依据，登记后用 `/tvl/{slug}` 验一次。
 - Binance 的日线受上线时间限制：HYPEUSDT 实测只有 76 根，不够算 90 天的 beta；CoinGecko 同一资产有 201 个点。日线序列谁够长用谁。
-- CoinGecko `/search` 对「hype」返回多个候选（HYPE、MHYPER、HYPER、XHYPE……）。符号完全一致的候选里市值第一的要远大于第二名才自动选定，否则列出候选不猜。
+- CoinGecko `/search` 对「hype」返回 25 个候选，符号恰为 HYPE 的只有 hyperliquid 一个。身份只在符号完全一致的候选唯一时自动选定，否则列出候选、不猜（规则见 `docs/design/pipeline.md` 第 3 节）。
 - 同一时刻不同提供方的价与市值口径不同。进估值的数做双源校验，相差超过 5% 两个都记。
 - 大响应：`/protocol/{slug}` 11 MB、`/protocols` 9.8 MB、`/summary/fees/{slug}` 约 72 万字节。取数脚本要先把 JSON 解析成需要的那几列再落盘，原始响应留在 `raw/`。
 
