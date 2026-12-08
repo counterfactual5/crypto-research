@@ -177,8 +177,8 @@ oracle() { # <fixture variant> [output file]: the oracle's expectations as "key<
     perl "$WORK/oracle.pl" "$WORK/fx/$1" "$out" "$WORK/exp_closes.tsv" "$WORK/exp_btc_closes.tsv" 2>&1 && cat "$out"
 }
 
-check_scope() { # <tag> <run dir>
-    local tag="$1" f="$2/scope.tsv" bad
+check_scope() { # <tag> <run dir>; CR_SCOPE_EXTRA_KEYS (an ERE alternation) names keys a later stage adds to scope.tsv
+    local tag="$1" f="$2/scope.tsv" bad keys='ticker|name|coingecko_id|currency|as_of'
     if [[ ! -s "$f" ]]; then notok "$tag scope.tsv 有行" "missing or empty: $f"; return 1; fi
     ok "$tag scope.tsv 有行"
     check_re "$tag scope 的 ticker 是 HYPE" '^[Hh][Yy][Pp][Ee]$' "$(tcol "$f" ticker)"
@@ -188,6 +188,11 @@ check_scope() { # <tag> <run dir>
     check_re "$tag scope 的截至时刻是 UTC 时间戳" "^$TS_RE\$" "$(tcol "$f" as_of)"
     bad="$(awk -F'\t' '$1 ~ /^(ticker|name|coingecko_id|currency|as_of)$/ && ($2 == "" || $3 == "") { print $1 }' "$f" | paste -sd, -)"
     check_eq "$tag scope 的每个键都有值与依据" "" "$bad"
+    [[ -n "${CR_SCOPE_EXTRA_KEYS:-}" ]] && keys="$keys|$CR_SCOPE_EXTRA_KEYS"
+    bad="$(awk -F'\t' -v re="^($keys)\$" '$1 !~ re { print $1 }' "$f" | sort -u | paste -sd, -)"
+    check_eq "$tag scope.tsv 里没有已知键以外的行" "" "$bad"
+    bad="$(awk -F'\t' '{ n[$1]++ } END { for (k in n) if (n[k] > 1) print k }' "$f" | sort | paste -sd, -)"
+    check_eq "$tag scope.tsv 的键不重复" "" "$bad"
 }
 check_facts() { # <tag> <run dir> <expected>: every row has source, endpoint, as_of and fetched_at; values as expected
     local tag="$1" dir="$2" exp="$3" f="$2/facts.tsv" k want got bad
