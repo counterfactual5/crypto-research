@@ -1,0 +1,189 @@
+package Ledger;
+# The only writer of the research ledger: the run directory, its tables and its seal live here.
+# The seal is "v2:<sha256>" over run.id, question.txt and every *.tsv of the run (series/ included) in a
+# fixed order (run.id, question.txt, sorted root tables, sorted series tables), each file hashed as
+# "[name]" + byte length + ":" + bytes, so a swap of two files cannot cancel out. Every command reseals
+# once, through a temp file plus rename. The caller holds the lock; this module does no locking.
+use strict;
+use warnings;
+use Digest::SHA ();
+use Exporter qw(import);
+our @EXPORT_OK = qw(
+    alloc_run_id create_run seal_status reseal read_tsv write_atomic
+    table_get table_upsert state_get state_set facts_rows facts_upsert series_store
+    utc_now utc_from_epoch
+);
+
+sub read_tsv { # <path> -> ([fields], ...); a missing file is an empty table (an empty list, so that a
+    # list assignment gets no rows, not one row with an empty arrayref)
+    my ($path) = @_;
+    open my $h, '<', $path or return ();
+    my @rows;
+    while (my $l = <$h>) {
+        chomp $l;
+        next if $l eq '';
+        push @rows, [split /\t/, $l, -1];
+    }
+    close $h;
+    return @rows;
+}
+
+sub write_atomic { # <path> <content>: whole file through a temp sibling, then rename
+    my ($path, $content) = @_;
+    my $tmp = "$path.tmp.$$";
+    open my $h, '>', $tmp or die "ledger: cannot write $tmp: $!\n";
+    print {$h} $content or die "ledger: cannot write $tmp: $!\n";
+    close $h or die "ledger: cannot close $tmp: $!\n";
+    rename $tmp, $path or die "ledger: cannot publish $path: $!\n";
+    return 1;
+}
+
+sub utc_now {
+    my @t = gmtime(time());
+    return sprintf('%04d-%02d-%02dT%02d:%02d:%02dZ', $t[5] + 1900, $t[4] + 1, $t[3], $t[2], $t[1], $t[0]);
+}
+
+sub utc_from_epoch { # <epoch seconds> -> the same moment as an UTC timestamp
+    my ($s) = @_;
+    return utc_now() unless defined $s && $s =~ /\A-?[0-9]+\z/;
+    my @t = gmtime($s);
+    return sprintf('%04d-%02d-%02dT%02d:%02d:%02dZ', $t[5] + 1900, $t[4] + 1, $t[3], $t[2], $t[1], $t[0]);
+}
+
+sub _tsv_names { # <run dir> -> every table file of the run, relative paths, fixed order
+    my ($run) = @_;
+    my (@root, @series);
+    opendir my $d, $run or die "ledger: cannot list $run: $!\n";
+    for my $n (readdir $d) {
+        next if $n =~ /\A\./;
+        push @root, $n if $n =~ /\.tsv\z/;
+    }
+    closedir $d;
+    if (-d "$run/series") {
+        opendir my $d2, "$run/series" or die "ledger: cannot list $run/series: $!\n";
+        for my $n (readdir $d2) {
+            next if $n =~ /\A\./;
+            push @series, "series/$n" if $n =~ /\.tsv\z/;
+        }
+        closedir $d2;
+    }
+    return ('run.id', 'question.txt', sort(@root), sort(@series));
+}
+
+sub digest { # <run dir> -> the seal of the files as they are now
+    my ($run) = @_;
+    my $m = Digest::SHA->new(256);
+    for my $f (_tsv_names($run)) {
+        open my $h, '<', "$run/$f" or die "ledger: cannot read $run/$f: $!\n";
+        $m->add("[$f]");
+        binmode $h;
+        my $t = do { local $/; <$h> // '' };
+        close $h;
+        $m->add(length($t) . ':', $t);
+    }
+    return 'v2:' . $m->hexdigest;
+}
+
+sub seal_status { # <run dir> -> ok | tamper | none
+    my ($run) = @_;
+    return 'none' unless -f "$run/seal" && -f "$run/run.id" && -f "$run/question.txt";
+    open my $h, '<', "$run/seal" or die "ledger: cannot read $run/seal: $!\n";
+    chomp(my $key = <$h> // '');
+    close $h;
+    return 'tamper' unless $key =~ /\Av2:[0-9a-f]{64}\z/;
+    return digest($run) eq $key ? 'ok' : 'tamper';
+}
+
+sub reseal { # <run dir>: the seal of the files as they are now, published atomically
+    my ($run) = @_;
+    write_atomic("$run/seal", digest($run) . "\n");
+    return 1;
+}
+
+sub alloc_run_id { # <home> -> r<NNN>-<yyyymmdd>, NNN = highest existing + 1, never reused:
+    # the high-water mark lives in <home>/.seq so a deleted run cannot give its number back.
+    # The caller holds the home lock while allocating.
+    my ($home) = @_;
+    my $max = 0;
+    opendir my $d, $home or die "ledger: cannot list $home: $!\n";
+    for my $n (readdir $d) {
+        $max = $1 if $n =~ /\Ar([0-9]{3})-[0-9]{8}\z/ && $1 > $max;
+    }
+    closedir $d;
+    my $seq = 0;
+    if (open my $h, '<', "$home/.seq") {
+        chomp(my $v = <$h> // '');
+        close $h;
+        $seq = $v if $v =~ /\A[0-9]+\z/;
+    }
+    my $n = $seq > $max ? $seq : $max;
+    my @t = gmtime(time());
+    my $id = sprintf('r%03d-%04d%02d%02d', $n + 1, $t[5] + 1900, $t[4] + 1, $t[3]);
+    write_atomic("$home/.seq", ($n + 1) . "\n");
+    return $id;
+}
+
+sub create_run { # <home> <question> <ticker> -> the run id; writes run.id, question.txt, state.tsv,
+    # scope.tsv (the ticker row) and seals once. The caller holds the home lock.
+    my ($home, $question, $ticker) = @_;
+    my $id = alloc_run_id($home);
+    my $run = "$home/$id";
+    mkdir $run or die "ledger: cannot create $run: $!\n";
+    write_atomic("$run/run.id", "$id\n");
+    write_atomic("$run/question.txt", "$question\n");
+    write_atomic("$run/state.tsv", "scope\ttodo\nmarket\ttodo\n");
+    write_atomic("$run/scope.tsv", "ticker\t$ticker\tinit --asset $ticker\n");
+    reseal($run);
+    return $id;
+}
+
+sub table_get { # <run dir> <table file> <key> -> the value of the key's first row, undef when absent
+    my ($run, $table, $key) = @_;
+    for my $r (read_tsv("$run/$table")) {
+        return $r->[1] if defined $r->[0] && $r->[0] eq $key;
+    }
+    return undef;
+}
+
+sub table_upsert { # <run dir> <table file> [row, ...]: rows with an existing first field replace that
+    # row in place, the rest are appended
+    my ($run, $table, @new) = @_;
+    my @rows = read_tsv("$run/$table");
+    for my $r (@new) {
+        my $done = 0;
+        for my $i (0 .. $#rows) {
+            if ($rows[$i][0] eq $r->[0]) { $rows[$i] = [@$r]; $done = 1; last }
+        }
+        push @rows, [@$r] unless $done;
+    }
+    write_atomic("$run/$table", join('', map { join("\t", @$_) . "\n" } @rows));
+    return scalar @rows;
+}
+
+sub state_get { my ($run, $key) = @_; return table_get($run, 'state.tsv', $key) }
+
+sub state_set { # <run dir> <key> <value>
+    my ($run, $key, $value) = @_;
+    return table_upsert($run, 'state.tsv', [$key, $value]);
+}
+
+sub facts_rows { # <run dir> -> every facts.tsv row
+    my ($run) = @_;
+    return read_tsv("$run/facts.tsv");
+}
+
+sub facts_upsert { # <run dir> [row of 8 fields, ...]: keyed by the first field
+    my ($run, @new) = @_;
+    return table_upsert($run, 'facts.tsv', @new);
+}
+
+sub series_store { # <run dir> <name> [date, close, ...]: the daily table series/<name>.tsv
+    my ($run, $name, @rows) = @_;
+    die "ledger: bad series name $name\n" unless $name =~ /\A[A-Za-z0-9_]+\z/;
+    mkdir "$run/series" unless -d "$run/series";
+    my $content = join('', map { "$_->[0]\t$_->[1]\n" } @rows);
+    write_atomic("$run/series/$name.tsv", $content);
+    return scalar @rows;
+}
+
+1;

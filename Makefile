@@ -1,6 +1,7 @@
 # Makefile — the verify entry of the repository. docs/SPEC.md and AGENTS.md record `make verify` only:
 # new checks go into these targets, never into a second command.
-SHELLS := scripts/crypto_research_ctl.sh tests/run.sh tests/lib.sh $(wildcard tests/cases/*.sh) $(wildcard tests/acceptance/*.sh)
+SHELLS := scripts/crypto_research_ctl.sh tests/run.sh tests/run_acceptance.sh tests/lib.sh \
+          $(wildcard scripts/*/*.sh) $(wildcard tests/cases/*.sh) $(wildcard tests/acceptance/*.sh)
 PERLS := $(wildcard scripts/*.pl scripts/*/*.pl scripts/*/*.pm)
 
 # `verify` reaches `test` through a sub-make on purpose: the recipe line is what the delivery pipeline reads to
@@ -13,8 +14,9 @@ verify:
 
 lint:
 	@for f in $(SHELLS); do bash -n "$$f" || exit 1; /bin/bash -n "$$f" || exit 1; done
-	@for f in $(PERLS); do perl -c "$$f" >/dev/null || exit 1; done
+	@for f in $(PERLS); do perl -Iscripts/ledger -Iscripts/fetch -Iscripts/market -c "$$f" >/dev/null || exit 1; done
 	@if command -v shellcheck >/dev/null 2>&1; then shellcheck --shell=bash -S warning $(SHELLS); else echo "lint: shellcheck not installed, skipped"; fi
 
 test:
 	bash tests/run.sh
+	bash tests/run_acceptance.sh

@@ -1,0 +1,400 @@
+#!/usr/bin/perl
+# market_calc.pl <run dir> — the market stage: fetches every item of docs/design/pipeline.md §4 through the
+# fetch command, picks each series by "more bars wins" (a tie keeps Binance), computes the derived values and
+# writes the ledger in one pass (one reseal). Priority tables are tried in order; a fallback source is tried
+# only when the earlier one yields no value. Exit: 0 ok | 3 gate not met (no price from any source, the
+# scope stage has not confirmed the identity, or a close in a series is not positive). On a gate failure
+# nothing is written.
+use strict;
+use warnings;
+use JSON::PP ();
+use Ledger qw(table_get table_upsert state_set reseal series_store utc_now utc_from_epoch);
+use Fetch qw(fetch_json);
+use MarketMath qw(median mean pstd logret beta_corr max_of min_of);
+
+my $usage = "usage: market_calc.pl <run dir>\n";
+my $run = shift @ARGV or die $usage;
+die $usage if @ARGV;
+die "market_calc: $run is not a run directory\n" unless -d $run;
+
+my $BTC_CG_ID   = 'bitcoin';    # the fixed benchmark: BTC on every source
+my $BTC_SYMBOL  = 'BTCUSDT';
+
+sub gate_fail { print STDERR "GATE: $_[0]\n"; exit 3 }
+
+my $ticker = table_get($run, 'scope.tsv', 'ticker');
+my $cg_id  = table_get($run, 'scope.tsv', 'coingecko_id');
+gate_fail('范围阶段未完成：scope.tsv 还没有 coingecko_id（先照 next 执行范围阶段）')
+    unless defined $cg_id && $cg_id ne '';
+gate_fail('scope.tsv 还没有 ticker 行') unless defined $ticker && $ticker ne '';
+
+my $NOW = utc_now();
+
+# ---------------------------------------------------------------- small helpers
+
+sub num { # a JSON scalar -> a number, undef when it is not one
+    my ($v) = @_;
+    return undef if !defined $v || ref $v || $v eq '';
+    return undef unless $v =~ /\A-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?\z/;
+    return $v + 0;
+}
+
+sub hval { # <hashref> <key, ...>: the value at the nested path, undef when a level is not a hash
+    my ($h, @keys) = @_;
+    for my $k (@keys) {
+        return undef unless ref($h) eq 'HASH';
+        $h = $h->{$k};
+    }
+    return $h;
+}
+
+sub row { my ($k, $v, $unit, $src, $ep, $asof, $note) = @_; return [$k, $v, $unit, $src, $ep, $asof, $NOW, defined $note ? $note : ''] }
+sub nd_row { # key, unit, tried [source, endpoint] pairs, reason
+    my ($k, $unit, $tried, $reason) = @_;
+    return [$k, 'n.d.', $unit, join(',', map { $_->[0] } @$tried), join(',', map { $_->[1] } @$tried), $NOW, $NOW, $reason];
+}
+sub hist_note { my ($have, $need) = @_; return "历史不足（现有 $have 根，需要 $need 根）" }
+sub field_missing { my ($f) = @_; return "检索范围内未发现（响应无 $f）" }
+
+sub day_of_ms {
+    my ($ms) = @_;
+    my @t = gmtime(int($ms / 1000));
+    return sprintf('%04d-%02d-%02d', $t[5] + 1900, $t[4] + 1, $t[3]);
+}
+
+sub klines_rows { # a Binance klines array -> [date, close] rows, undef when one close is not a number
+    my ($doc) = @_;
+    return undef unless ref($doc) eq 'ARRAY';
+    my @rows;
+    for my $k (@$doc) {
+        my $c = num($k->[4]);
+        return undef unless defined $c;
+        push @rows, [day_of_ms($k->[0]), $c];
+    }
+    return \@rows;
+}
+
+sub chart_rows { # a CoinGecko market_chart -> the 00:00 UTC points of every day but the last, plus the
+    # request-time point; matches the oracle's reading of the endpoint
+    my ($doc) = @_;
+    my $prices = ref($doc) eq 'HASH' ? $doc->{prices} : undef;
+    return undef unless $prices && ref($prices) eq 'ARRAY' && @$prices;
+    my @rows;
+    for my $i (0 .. $#$prices - 1) {
+        push @rows, [day_of_ms($prices->[$i][0]), $prices->[$i][1] + 0] if ($prices->[$i][0] % 86_400_000) == 0;
+    }
+    push @rows, [day_of_ms($prices->[-1][0]), $prices->[-1][1] + 0];
+    return \@rows;
+}
+
+sub pick_series { # (binance rows, coingecko rows) -> (rows, source, endpoint): more bars wins, tie keeps Binance
+    my ($bn, $cg) = @_;
+    if ($bn && (!$cg || @$bn >= @$cg)) { return ($bn, 'Binance', '/api/v3/klines') }
+    if ($cg) { return ($cg, 'CoinGecko', $_[2]) }
+    return (undef, undef, undef);
+}
+
+# ---------------------------------------------------------------- the fetches (one request per document)
+
+my $sym = uc($ticker) . 'USDT';
+my $f_bn_t   = fetch_json($run, 'binance_ticker',     "https://api.binance.com/api/v3/ticker/24hr?symbol=$sym");
+my $f_bn_tb  = fetch_json($run, 'binance_ticker_btc', "https://api.binance.com/api/v3/ticker/24hr?symbol=$BTC_SYMBOL");
+my $f_coin   = fetch_json($run, 'coingecko_coin',     "https://api.coingecko.com/api/v3/coins/$cg_id?localization=false&tickers=false&market_data=true&community_data=false&developer_data=false&sparkline=false");
+my $f_simple = fetch_json($run, 'coingecko_simple',   "https://api.coingecko.com/api/v3/simple/price?ids=$cg_id,$BTC_CG_ID&vs_currencies=usd&include_market_cap=true");
+my $f_chart  = fetch_json($run, 'coingecko_chart',    "https://api.coingecko.com/api/v3/coins/$cg_id/market_chart?vs_currency=usd&days=200&interval=daily");
+my $f_chartb = fetch_json($run, 'coingecko_chart_btc', "https://api.coingecko.com/api/v3/coins/$BTC_CG_ID/market_chart?vs_currency=usd&days=200&interval=daily");
+my $f_kl     = fetch_json($run, 'binance_klines',     "https://api.binance.com/api/v3/klines?symbol=$sym&interval=1d&limit=1000");
+my $f_klb    = fetch_json($run, 'binance_klines_btc', "https://api.binance.com/api/v3/klines?symbol=$BTC_SYMBOL&interval=1d&limit=1000");
+my $f_llama  = fetch_json($run, 'llama_prices',       "https://coins.llama.fi/prices/current/coingecko:$cg_id,coingecko:$BTC_CG_ID");
+
+# ---------------------------------------------------------------- raw rows
+
+my @rows;
+
+# price_binance / btc_price_binance
+for my $p (['price_binance', $f_bn_t], ['btc_price_binance', $f_bn_tb]) {
+    my ($k, $f) = @$p;
+    my $doc = $f->{class} eq 'ok' && ref($f->{doc}) eq 'HASH' ? $f->{doc} : undef;
+    my $v = $doc ? num($doc->{lastPrice}) : undef;
+    if (defined $v) { push @rows, row($k, $v, 'USD', 'Binance', '/api/v3/ticker/24hr', $NOW) }
+    else {
+        my $reason = $f->{class} eq 'ok' ? field_missing('lastPrice') : $f->{reason};
+        push @rows, nd_row($k, 'USD', [['Binance', '/api/v3/ticker/24hr']], $reason);
+    }
+}
+
+# price_coingecko / btc_price_coingecko from one simple/price request
+my $simple_doc = $f_simple->{class} eq 'ok' ? $f_simple->{doc} : undef;
+for my $p (['price_coingecko', $cg_id], ['btc_price_coingecko', $BTC_CG_ID]) {
+    my ($k, $id) = @$p;
+    my $rec = $simple_doc && ref($simple_doc) eq 'HASH' && ref($simple_doc->{$id}) eq 'HASH' ? $simple_doc->{$id} : undef;
+    my $v = $rec ? num($rec->{usd}) : undef;
+    if (defined $v) { push @rows, row($k, $v, 'USD', 'CoinGecko', '/api/v3/simple/price', $NOW) }
+    else {
+        my $reason = $f_simple->{class} eq 'ok' ? "检索范围内未发现（响应无 $id.usd）" : $f_simple->{reason};
+        push @rows, nd_row($k, 'USD', [['CoinGecko', '/api/v3/simple/price']], $reason);
+    }
+}
+
+# price_llama / btc_price_llama from one coins.llama.fi request
+my $llama_coins = $f_llama->{class} eq 'ok' && ref($f_llama->{doc}) eq 'HASH' ? $f_llama->{doc}{coins} : undef;
+for my $p (['price_llama', "coingecko:$cg_id"], ['btc_price_llama', "coingecko:$BTC_CG_ID"]) {
+    my ($k, $ck) = @$p;
+    my $rec = $llama_coins && ref($llama_coins) eq 'HASH' && ref($llama_coins->{$ck}) eq 'HASH' ? $llama_coins->{$ck} : undef;
+    my $v = $rec ? num($rec->{price}) : undef;
+    if (defined $v) {
+        my $asof = $rec->{timestamp} ? utc_from_epoch($rec->{timestamp}) : $NOW;
+        push @rows, row($k, $v, 'USD', 'DefiLlama', '/prices/current/coingecko:…', $asof);
+    }
+    else {
+        my $reason = $f_llama->{class} eq 'ok' ? "检索范围内未发现（响应无 $ck）" : $f_llama->{reason};
+        push @rows, nd_row($k, 'USD', [['DefiLlama', '/prices/current/coingecko:…']], $reason);
+    }
+}
+
+# the multi-row price items: every row |v − median| / |median| > 5% gets DISAGREE and the magnitude
+for my $trio (['price_binance', 'price_coingecko', 'price_llama', 'price'],
+              ['btc_price_binance', 'btc_price_coingecko', 'btc_price_llama', 'btc_price']) {
+    my ($k1, $k2, $k3, $ksum) = @$trio;
+    my @members = grep { $_->[0] eq $k1 || $_->[0] eq $k2 || $_->[0] eq $k3 } @rows;
+    my @vals = map { $_->[1] } grep { $_->[1] ne 'n.d.' } @members;
+    for my $m (@members) {
+        if (@vals > 1 && $m->[1] ne 'n.d.') {
+            my $med = median(@vals);
+            my $dev = abs($m->[1] - $med) / abs($med);
+            $m->[7] = sprintf('DISAGREE %.1f%%', $dev * 100) if $dev > 0.05;
+        }
+    }
+    if (@vals) {
+        my @used = map { $_->[0] } grep { $_->[1] ne 'n.d.' } @members;
+        my $note = 'inputs: ' . join(',', @used);
+        $note .= ' 单源' if @used == 1;
+        push @rows, row($ksum, median(@vals), 'USD', '测算', '-', $NOW, $note);
+    }
+    else {
+        push @rows, nd_row($ksum, 'USD', [['测算', '-']], $members[0][7]);
+    }
+}
+
+# market_cap: CoinGecko coins/{id} -> simple/price
+my $coin_doc = $f_coin->{class} eq 'ok' && ref($f_coin->{doc}) eq 'HASH' ? $f_coin->{doc} : undef;
+my $coin_md  = $coin_doc && ref($coin_doc->{market_data}) eq 'HASH' ? $coin_doc->{market_data} : undef;
+{
+    my @tried = (['CoinGecko', '/api/v3/coins/{id}'], ['CoinGecko', '/api/v3/simple/price']);
+    my @reasons;
+    my $v;
+    my $asof = $NOW;
+    if (defined $coin_md) {
+        $v = num(hval($coin_md, 'market_cap', 'usd'));
+        push @reasons, field_missing('market_cap.usd') unless defined $v;
+    }
+    else { push @reasons, $f_coin->{reason} }
+    if (!defined $v && defined $simple_doc) {
+        my $v2 = num(hval($simple_doc, $cg_id, 'market_cap'));
+        if (defined $v2) { $v = $v2; splice @tried, 0, 1; @reasons = () }
+        else { push @reasons, "检索范围内未发现（响应无 $cg_id.market_cap）" }
+    }
+    if (defined $v) { push @rows, row('market_cap', $v, 'USD', 'CoinGecko', $tried[0][1], $asof) }
+    else { push @rows, nd_row('market_cap', 'USD', \@tried, join('；', @reasons)) }
+}
+
+# the single-source fields of coins/{id}
+for my $p (['fdv',          'fully_diluted_valuation.usd', ['fully_diluted_valuation', 'usd'], 'USD'],
+           ['circ_supply',  'circulating_supply',          ['circulating_supply'],             '枚'],
+           ['total_supply', 'total_supply',                ['total_supply'],                   '枚'],
+           ['max_supply',   'max_supply',                  ['max_supply'],                     '枚'],
+           ['ath',          'ath.usd',                     ['ath', 'usd'],                     'USD'],
+           ['volume_24h',   'total_volume.usd',            ['total_volume', 'usd'],            'USD']) {
+    my ($k, $field, $path, $unit) = @$p;
+    if (!defined $coin_md) { push @rows, nd_row($k, $unit, [['CoinGecko', '/api/v3/coins/{id}']], $f_coin->{reason}) }
+    else {
+        my $v = num(hval($coin_md, @$path));
+        if (defined $v) { push @rows, row($k, $v, $unit, 'CoinGecko', '/api/v3/coins/{id}', $NOW) }
+        else { push @rows, nd_row($k, $unit, [['CoinGecko', '/api/v3/coins/{id}']], field_missing($field)) }
+    }
+}
+
+# ath_date: the ISO moment CoinGecko reports, at second precision
+if (!defined $coin_md) { push @rows, nd_row('ath_date', '日期', [['CoinGecko', '/api/v3/coins/{id}']], $f_coin->{reason}) }
+else {
+    my $d = hval($coin_md, 'ath_date', 'usd');
+    if (defined $d && !ref $d && $d ne '') {
+        my $v = $d =~ /\A(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})/ ? "$1Z" : $d;
+        push @rows, row('ath_date', $v, '日期', 'CoinGecko', '/api/v3/coins/{id}', $NOW);
+    }
+    else { push @rows, nd_row('ath_date', '日期', [['CoinGecko', '/api/v3/coins/{id}']], field_missing('ath_date.usd')) }
+}
+
+# change_24h: Binance 24hr ticker -> CoinGecko coins/{id}
+{
+    my $bn_doc = $f_bn_t->{class} eq 'ok' && ref($f_bn_t->{doc}) eq 'HASH' ? $f_bn_t->{doc} : undef;
+    my $v = defined $bn_doc ? num($bn_doc->{priceChangePercent}) : undef;
+    my @tried = (['Binance', '/api/v3/ticker/24hr']);
+    my $ep = '/api/v3/ticker/24hr';
+    my $asof = $NOW;
+    if (!defined $v) {
+        push @tried, ['CoinGecko', '/api/v3/coins/{id}'];
+        $ep = '/api/v3/coins/{id}';
+        if (defined $coin_md) {
+            $v = num($coin_md->{price_change_percentage_24h});
+        }
+    }
+    if (defined $v) { push @rows, row('change_24h', $v, '%', $tried[-1][0], $ep, $asof) }
+    else {
+        my @reasons;
+        push @reasons, $f_bn_t->{class} eq 'ok' ? field_missing('priceChangePercent') : $f_bn_t->{reason};
+        push @reasons, field_missing('price_change_percentage_24h') if defined $coin_md;
+        push @rows, nd_row('change_24h', '%', \@tried, join('；', @reasons));
+    }
+}
+
+# ---------------------------------------------------------------- the series
+
+my ($cl_rows, $cl_src, $cl_ep) = pick_series(klines_rows($f_kl->{doc}), chart_rows($f_chart->{doc}),
+                                             '/api/v3/coins/{id}/market_chart');
+my ($bc_rows, $bc_src, $bc_ep) = pick_series(klines_rows($f_klb->{doc}), chart_rows($f_chartb->{doc}),
+                                             "/api/v3/coins/$BTC_CG_ID/market_chart");
+
+my $cl_reason;
+if ($cl_rows) { push @rows, row('closes', scalar @$cl_rows, '点', $cl_src, $cl_ep, $NOW) }
+else {
+    my @tried = (['Binance', '/api/v3/klines'], ['CoinGecko', '/api/v3/coins/{id}/market_chart']);
+    my @reasons;
+    push @reasons, $f_kl->{class} eq 'ok' ? '检索范围内未发现（响应无可用 klines）' : $f_kl->{reason};
+    push @reasons, $f_chart->{class} eq 'ok' ? '检索范围内未发现（响应无可用 prices）' : $f_chart->{reason};
+    $cl_reason = join('；', @reasons);
+    push @rows, nd_row('closes', '点', \@tried, $cl_reason);
+}
+my $bc_reason;
+if ($bc_rows) { push @rows, row('btc_closes', scalar @$bc_rows, '点', $bc_src, $bc_ep, $NOW) }
+else {
+    my @tried = (['Binance', '/api/v3/klines'], ['CoinGecko', '/api/v3/coins/bitcoin/market_chart']);
+    my @reasons;
+    push @reasons, $f_klb->{class} eq 'ok' ? '检索范围内未发现（响应无可用 klines）' : $f_klb->{reason};
+    push @reasons, $f_chartb->{class} eq 'ok' ? '检索范围内未发现（响应无可用 prices）' : $f_chartb->{reason};
+    $bc_reason = join('；', @reasons);
+    push @rows, nd_row('btc_closes', '点', \@tried, $bc_reason);
+}
+
+# ---------------------------------------------------------------- the gate: no price from any source -> not released
+
+my @price_vals = map { $_->[1] } grep { $_->[0] =~ /\Aprice_(binance|coingecko|llama)\z/ && $_->[1] ne 'n.d.' } @rows;
+unless (@price_vals) {
+    gate_fail('行情未完成：现价没有记录（价格来源全部不可用）；其余数据项未入账');
+}
+
+# ---------------------------------------------------------------- the derived values (pipeline §4)
+
+sub derived { my ($k, $v, $unit, $note) = @_; return [$k, $v, $unit, '测算', '-', $NOW, $NOW, defined $note ? $note : ''] }
+sub derived_nd { my ($k, $unit, $reason) = @_; return [$k, 'n.d.', $unit, '测算', '-', $NOW, $NOW, $reason] }
+
+if ($cl_rows) {
+    my @c = map { $_->[1] } @$cl_rows;
+    gate_fail('收盘价出现非正值：日线序列不可用，行情未完成，未入账') if grep { $_ <= 0 } @c;
+    my @r = logret(\@c);
+    for my $k (1, 7, 30, 90) {
+        if (@c > $k) { push @rows, derived("ret_${k}d", ($c[-1] / $c[-1 - $k] - 1) * 100, '%', 'inputs: closes') }
+        else { push @rows, derived_nd("ret_${k}d", '%', hist_note(scalar @c, $k + 1)) }
+    }
+    for my $n (20, 55, 200) {
+        my $ok = @c >= $n;
+        push @rows, derived("high_${n}d", $ok ? max_of(@c[-$n .. -1]) : 'n.d.', 'USD', $ok ? 'inputs: closes' : hist_note(scalar @c, $n));
+        push @rows, derived("low_${n}d", $ok ? min_of(@c[-$n .. -1]) : 'n.d.', 'USD', $ok ? 'inputs: closes' : hist_note(scalar @c, $n));
+    }
+    if (@c >= 90) {
+        my @w = @c[-90 .. -1];
+        my ($lo, $hi) = (min_of(@w), max_of(@w));
+        push @rows, derived('pos_90d', $hi == $lo ? 'n.d.' : ($c[-1] - $lo) / ($hi - $lo), '-',
+                            $hi == $lo ? '检索范围内未发现（90 根收盘没有波动）' : 'inputs: closes');
+    }
+    else { push @rows, derived_nd('pos_90d', '-', hist_note(scalar @c, 90)) }
+    if (@r >= 30) { push @rows, derived('vol_30d', pstd(@r[-30 .. -1]) * sqrt(365) * 100, '%', 'inputs: closes') }
+    else { push @rows, derived_nd('vol_30d', '%', hist_note(scalar @c, 31)) }
+    if (@r >= 90) {
+        my @z = @r[-90 .. -1];
+        push @rows, derived('z_1d', ($r[-1] - mean(@z)) / pstd(@z), '-', 'inputs: closes');
+    }
+    else { push @rows, derived_nd('z_1d', '-', hist_note(scalar @c, 91)) }
+    my $ath_row = (grep { $_->[0] eq 'ath' } @rows)[0];
+    if ($ath_row->[1] ne 'n.d.') {
+        push @rows, derived('dd_from_ath', ($c[-1] / $ath_row->[1] - 1) * 100, '%', 'inputs: closes,ath');
+    }
+    else { push @rows, derived_nd('dd_from_ath', '%', $ath_row->[7]) }
+}
+else {
+    for my $k ('ret_1d', 'ret_7d', 'ret_30d', 'ret_90d', 'high_20d', 'low_20d', 'high_55d', 'low_55d',
+               'high_200d', 'low_200d', 'pos_90d', 'vol_30d', 'z_1d', 'dd_from_ath') {
+        my $unit = $k =~ /\A(high_|low_|dd_from_ath)/ ? ($k eq 'dd_from_ath' ? '%' : 'USD') : ($k =~ /\A(ret_|vol_30d)/ ? '%' : '-');
+        push @rows, derived_nd($k, $unit, $cl_reason);
+    }
+}
+
+if ($bc_rows) {
+    my @b = map { $_->[1] } @$bc_rows;
+    gate_fail('BTC 收盘价出现非正值：BTC 日线序列不可用，行情未完成，未入账') if grep { $_ <= 0 } @b;
+    for my $k (1, 7, 30, 90) {
+        if (@b > $k) { push @rows, derived("btc_ret_${k}d", ($b[-1] / $b[-1 - $k] - 1) * 100, '%', 'inputs: btc_closes') }
+        else { push @rows, derived_nd("btc_ret_${k}d", '%', hist_note(scalar @b, $k + 1)) }
+    }
+    for my $k (30, 90) {
+        my $ar = (grep { $_->[0] eq "ret_${k}d" } @rows)[0];
+        my $br = (grep { $_->[0] eq "btc_ret_${k}d" } @rows)[0];
+        if ($ar->[1] ne 'n.d.' && $br->[1] ne 'n.d.') {
+            push @rows, derived("excess_${k}d", $ar->[1] - $br->[1], '%', "inputs: ret_${k}d,btc_ret_${k}d");
+        }
+        else {
+            push @rows, derived_nd("excess_${k}d", '%', $ar->[1] eq 'n.d.' ? $ar->[7] : $br->[7]);
+        }
+    }
+}
+else {
+    for my $k ('btc_ret_1d', 'btc_ret_7d', 'btc_ret_30d', 'btc_ret_90d') {
+        push @rows, derived_nd($k, '%', $bc_reason);
+    }
+    for my $k (30, 90) {
+        my $ar = (grep { $_->[0] eq "ret_${k}d" } @rows)[0];
+        push @rows, derived_nd("excess_${k}d", '%', defined $ar && $ar->[1] ne 'n.d.' ? $bc_reason : $ar->[7]);
+    }
+}
+
+# beta and correlation: the two series aligned by date, the last min(pairs, 90) pairs, at least 60
+if ($cl_rows && $bc_rows) {
+    my %btc_by_date = map { $_->[0] => $_->[1] } @$bc_rows;
+    my (@ax, @bx);
+    for my $row (@$cl_rows) {
+        if (exists $btc_by_date{ $row->[0] }) { push @ax, $row->[1]; push @bx, $btc_by_date{ $row->[0] } }
+    }
+    my $pairs = @ax - 1;
+    if ($pairs >= 60) {
+        my $k = $pairs < 90 ? $pairs : 90;
+        my @x = logret(\@ax);
+        my @y = logret(\@bx);
+        my ($beta, $corr) = beta_corr([@x[-$k .. -1]], [@y[-$k .. -1]]);
+        push @rows, derived('beta_90d', $beta, '-', 'inputs: closes,btc_closes');
+        push @rows, derived('corr_90d', $corr, '-', 'inputs: closes,btc_closes');
+    }
+    else {
+        push @rows, derived_nd('beta_90d', '-', hist_note(scalar @ax, 61));
+        push @rows, derived_nd('corr_90d', '-', hist_note(scalar @ax, 61));
+    }
+}
+else {
+    my $reason = $cl_rows ? $bc_reason : $cl_reason;
+    push @rows, derived_nd('beta_90d', '-', $reason);
+    push @rows, derived_nd('corr_90d', '-', $reason);
+}
+
+# ---------------------------------------------------------------- write once, reseal once
+
+table_upsert($run, 'facts.tsv', @rows);
+series_store($run, 'closes', @$cl_rows)     if $cl_rows;
+series_store($run, 'btc_closes', @$bc_rows) if $bc_rows;
+state_set($run, 'market', 'done');
+reseal($run);
+
+print "行情完成\n";
+for my $r (@rows) {
+    next unless $r->[1] eq 'n.d.' && $r->[7] =~ /源不可用/;
+    print "n.d. $r->[0]: $r->[7]\n";
+}
+exit 0;
