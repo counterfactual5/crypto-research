@@ -7,3 +7,6 @@
 /docs/.local/
 
 *.log
+
+# pointer file the host's video-agent plugin writes into whatever directory a tool runs in; not part of the repository
+/.video_agent/
