@@ -15,7 +15,8 @@
 #   F1 happy path        after 行情完成 next gives fundamentals; without a slug exit 3; with --llama the
 #                        script part books tvl, fees, revenue and non_circulating as the oracle expects and
 #                        leaves the market stage's supply rows untouched; two claims get registered; the done
-#                        gate writes 检索范围内未发现 for the topic without a claim; next gives DONE
+#                        gate writes 检索范围内未发现 for the topic without a claim; next gives DONE or the
+#                        command of a later stage (the thesis stage, added by R3)
 #   F2 DefiLlama down    tvl, fees and revenue are n.d. + 源不可用, the slug is still registered, the gate
 #                        lets the stage complete and names the items
 #   F3 short history     fees_1y and revenue_1y are n.d. + 历史不足; the 30-day sums are booked
@@ -324,8 +325,7 @@ f1_happy_path() {
     check_eq "F1 已登记的主张没有被闸门改写" "未核验" "$(crow "$f" inflation 6)"
     check_coverage "F1" "$f"
     do_next
-    check_re "F1 之后 next 给 DONE" '^DONE:' "$NEXT_LAST"
-    check_re "F1 DONE 写明基本面完成" '基本面完成' "$NEXT_OUT"
+    check_re "F1 之后 next 给 DONE 或后续阶段的命令" "^(DONE:.*|NEXT: bash scripts/crypto_research_ctl\\.sh [a-z_]+ $RUN_ID_RE)\$" "$NEXT_LAST"
     cr facts "$RUN"
     check_eq "F1 facts 仍退出 0" 0 "$CR_RC"
     bad="$(for k in $R2_KEYS; do printf '%s\n' "$CR_OUT" | grep -q -- "$k" || printf '%s ' "$k"; done)"
@@ -361,8 +361,9 @@ f2_llama_down() {
         check_eq "F2 闸门给 $t 代写了检索范围内未发现" "检索范围内未发现" "$(crow "$f" "$t" 3)"
     done
     check_coverage "F2" "$f"
+    check_re "F2 DefiLlama 不可用时闸门照样打印基本面完成" '基本面完成' "$CMD_OUT"
     do_next
-    check_re "F2 DefiLlama 不可用也走到 DONE" '^DONE: .*基本面完成' "$NEXT_LAST"
+    check_re "F2 DefiLlama 不可用也走到 DONE 或后续阶段的命令" "^(DONE:.*|NEXT: bash scripts/crypto_research_ctl\\.sh [a-z_]+ $RUN_ID_RE)\$" "$NEXT_LAST"
 }
 
 f3_short_history() {
@@ -380,8 +381,9 @@ f3_short_history() {
     check_re "F3 收入一年的理由写明现有与需要的天数" '历史不足（现有 200 天，需要 365 天）' "$(ff "$f" revenue_1y 8)"
     do_next; do_cmd
     check_eq "F3 历史不够长时完成闸门照常放行" 0 "$CMD_RC"
+    check_re "F3 历史不够长时闸门照样打印基本面完成" '基本面完成' "$CMD_OUT"
     do_next
-    check_re "F3 历史不够长也走到 DONE" '^DONE:' "$NEXT_LAST"
+    check_re "F3 历史不够长也走到 DONE 或后续阶段的命令" "^(DONE:.*|NEXT: bash scripts/crypto_research_ctl\\.sh [a-z_]+ $RUN_ID_RE)\$" "$NEXT_LAST"
 }
 
 f4_wrong_slug() {

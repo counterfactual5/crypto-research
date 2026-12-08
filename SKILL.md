@@ -17,7 +17,7 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 ## 启动三步
 
 1. `bash scripts/crypto_research_ctl.sh init "<问题原话>" --asset <ticker>`
-2. `bash scripts/crypto_research_ctl.sh next <运行编号>`（末行 `NEXT:` 照抄执行；走到 `DONE: 基本面完成` 即本阶段范围走完）
+2. `bash scripts/crypto_research_ctl.sh next <运行编号>`（末行 `NEXT:` 照抄执行；末行 `DONE:` 即已实现范围——至论点阶段——走完）
 3. `bash scripts/crypto_research_ctl.sh facts <运行编号>`（每个数字的来源、端点与取数时间）
 
 ## 阶段
@@ -27,12 +27,12 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 | 范围 | 确认资产身份，写 scope.tsv（ticker、名称、CoinGecko id、币种、截至时刻） | 身份唯一，多候选退出 3 并列出，用 `--id` 点名 | 已实现 |
 | 行情 | 取现价、市值、供应量、日线与 BTC 基准，算收益、回撤、分位、波动率、beta | 现价有记录，否则退出 3 并指出缺现价 | 已实现 |
 | 基本面 | 供应量差额、TVL、费用与收入；解锁、通胀、价值捕获登记成主张 | 每项有值或有 `n.d.` 与理由；无主张的主题由闸门代写 `检索范围内未发现` | 已实现 |
-| 论点 | 论点、路标、催化日历，经核验 | 每条论点有已核验主张与路标 | 未实现 |
+| 论点 | 论点、路标、催化日历，主张经 research 核验后导入 | 每条论点有已核验主张与路标 | 已实现 |
 | 估值 | 同业倍数、两法、三情景、评级 | 两法各有结果或明示 `源不可用` | 未实现 |
 | 风险 | 七类风险扫描 | 每类有发现或三态行 | 未实现 |
 | 报告 | 渲染报告与执行卡 | 报告闸门全过 | 未实现 |
 
-论点及之后的阶段未实现时，`next` 在基本面完成后停在 `DONE: 基本面完成`（论点、估值、风险、报告尚未实现）。
+论点阶段已实现：`next` 在基本面完成后给核验命令，论点完成后停在 `DONE:`（上一行写明 `论点完成`；估值、风险、报告尚未实现）。
 
 ## 基本面命令
 
@@ -40,6 +40,16 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 - 主张：`bash scripts/crypto_research_ctl.sh claim <运行编号> add --topic <inflation|unlocks|value_capture> --text "<主张>" --source "<URL 或文档名>" [--date <YYYY-MM 或 YYYY-MM-DD>] [--note "<备注>"]`（追加进 claims.tsv，核验状态 `未核验`，成功打印编号）
 - `bash scripts/crypto_research_ctl.sh claim <运行编号> list`（打印全部主张）
 - 完成闸门：`bash scripts/crypto_research_ctl.sh fundamentals <运行编号> --done`（无主张的主题代写 `检索范围内未发现`；第 5 节每项覆盖才放行，打印 `基本面完成` 并点名 `源不可用` 的项）
+
+## 论点阶段的命令
+
+模型按下面的顺序走；每一步的判据见 [references/thesis.md](references/thesis.md)。
+
+1. 核验：`bash scripts/crypto_research_ctl.sh verify <运行编号>`。它把 claims.tsv 里 `未核验` 的主张交给 research skill 的轻档（在 `<运行目录>/research/` 下开子运行），把导出的已确认主张导回账本。research 的入口命令由环境变量 `CRYPTO_RESEARCH_RESEARCH` 指定（一条命令），没设时是 `~/.agents/skills/research/scripts/research_ctl.sh`。
+2. verify 退出 3（没有可核验的主张，或 research 导出成功却没有一条已确认）：先 `bash scripts/crypto_research_ctl.sh claim <运行编号> add --topic … --text … --source …` 把主张登记齐，再按 research skill 的轻档流程在 `<运行目录>/research/` 里做核验——角度、来源、主张带引句，票由独立的子代理投——然后重跑 verify。模型驱动 research 时遵守它的 SKILL.md，不跳过它的核验门禁。
+3. 没装 research、或它的导出失败时：verify 退出 0，账本写 `核验：源不可用（原因）`，主张停在 `未核验`；此时论点可以引用未核验的主张过闸门，报告的覆盖范围块要写明核验源不可用及原因。不要伪造核验结果。
+4. 登记：`bash scripts/crypto_research_ctl.sh thesis <运行编号> add --text "<论点>" --claims <c 编号,…> [--facts <事实 key,…>]`（登记论点，打印编号 `tNN`）；`bash scripts/crypto_research_ctl.sh thesis <运行编号> drop --thesis <t 编号> --reason "<原因>"`（撤回，行留在账本里）；`bash scripts/crypto_research_ctl.sh signpost <运行编号> add --thesis <t 编号> --observe "<观测量>" --threshold "<阈值>" --at "<时点>"`（每条论点一个推翻它的路标）；`bash scripts/crypto_research_ctl.sh catalyst <运行编号> add --date <YYYY-MM-DD> --source "<URL 或文档名>" --text "<事件>" --impact <high|medium|low>`（催化日历）。`bash scripts/crypto_research_ctl.sh thesis <运行编号> list` 打印全部判断。
+5. 完成闸门：`bash scripts/crypto_research_ctl.sh thesis <运行编号> --done`（每条论点要有路标；核验成功时每条论点要引用至少一条 `已确认` 主张；没有催化时代写一行 `检索范围内未发现`；过了打印 `论点完成`）。
 
 ## 联网冒烟
 
@@ -50,4 +60,5 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 - [references/ledger.md](references/ledger.md)：运行目录、表列、封条、锁、退出码
 - [references/market.md](references/market.md)：行情数据项、公式、来源优先级、`n.d.` 规则、`DISAGREE`
 - [references/fundamentals.md](references/fundamentals.md)：基本面数据项、协议标识规则、主张命令与完成闸门
+- [references/thesis.md](references/thesis.md)：论点、路标、催化的写法与判据，核验怎么走 research
 - [docs/design/pipeline.md](docs/design/pipeline.md)：完整流水线设计；[docs/design/data-sources.md](docs/design/data-sources.md)：端点与可用性

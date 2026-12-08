@@ -569,7 +569,7 @@ t4_export_fails() {
     do_cmd
     check_eq "T4 research 的核验门禁没过时 verify 退出 0" 0 "$CMD_RC"
     tv="$(srow "$f" thesis_verify)"
-    check_re "T4 账本里写着导出失败、退出码与 research 自己的话" '^源不可用（导出失败：退出码 3：.*VERIFY GATE[^）]*\)$' "$tv"
+    check_re "T4 账本里写着导出失败、退出码与 research 自己的话" '^源不可用（导出失败：退出码 3：.*VERIFY GATE[^）]*）$' "$tv"
     check_eq "T4 导出失败时主张保持未核验" "未核验" "$(cid "$f" c01 6)"
     do_next
     check_re "T4 导出失败时 next 给论点阶段的闸门" '^NEXT: .* thesis .* --done' "$NEXT_LAST"
@@ -592,7 +592,7 @@ t4_export_fails() {
     fund_gate
     do_next; do_cmd
     check_eq "T4 research 自己崩掉时 verify 退出 0" 0 "$CMD_RC"
-    check_re "T4 那时原因里的退出码与首行跟着变" '^源不可用（导出失败：退出码 2：.*exploded[^）]*\)$' "$(srow "$f" thesis_verify)"
+    check_re "T4 那时原因里的退出码与首行跟着变" '^源不可用（导出失败：退出码 2：.*exploded[^）]*）$' "$(srow "$f" thesis_verify)"
 }
 
 t5_nothing_confirmed() {

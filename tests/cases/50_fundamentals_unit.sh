@@ -116,7 +116,7 @@ cr_eq "every gate row is a 检索范围内未发现 row" "" \
 cr_eq "the gate rows carry the three topics in order" "inflation,unlocks,value_capture" \
     "$(awk -F'\t' '{ print $2 }' "$RUN_DIR/claims.tsv" | paste -sd, -)"
 cr_run bash "$ctl" next "$RUN_ID"
-cr_out "after the gate next is DONE" '^DONE: .*基本面完成'
+cr_out "after the gate next is DONE or a later stage's command" '^(DONE:.*|NEXT: bash scripts/crypto_research_ctl\.sh [a-z_]+ r[0-9]{3}-[0-9]{8})$'
 
 # ---- routing: a state.tsv without a fundamentals row counts as todo (a pre-stage run)
 cr_run bash "$ctl" init "没有基本面行的旧运行" --asset HYPE
@@ -168,7 +168,7 @@ cr_run bash "$ctl" fundamentals "$RUN5" --done
 cr_rc "the gate lets a fully n.d. stage complete" 0
 cr_out "the gate names the 源不可用 items" '源不可用: .*tvl'
 cr_run bash "$ctl" next "$RUN5"
-cr_out "a down DefiLlama still reaches DONE" '^DONE: .*基本面完成'
+cr_out "a down DefiLlama still reaches DONE or a later stage's command" '^(DONE:.*|NEXT: bash scripts/crypto_research_ctl\.sh [a-z_]+ r[0-9]{3}-[0-9]{8})$'
 export FSTUB_MODE="ok"
 
 # ---- a registered slug without --llama: the request books rows instead of refusing

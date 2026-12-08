@@ -11,7 +11,8 @@ use Exporter qw(import);
 our @EXPORT_OK = qw(
     alloc_run_id create_run seal_status reseal read_tsv write_atomic
     table_get table_upsert state_get state_set facts_rows facts_upsert series_store
-    claims_rows claims_append
+    claims_rows claims_append claims_pad claims_import_verify
+    judgments_rows judgments_append judgments_set_state
     utc_now utc_from_epoch
 );
 
@@ -186,8 +187,12 @@ sub claims_rows { # <run dir> -> every claims.tsv row
 sub claims_append { # <run dir> [row of 5 fields (topic, text, source, date, status), ...] -> the allocated
     # ids: one row per entry, each with the next two-digit id (c01...) after the highest one present. The
     # id never repeats while rows stay, so claims are append-only by design; the caller reseals once.
+    # Once verify has widened the table to the ten-column shape, new rows are born in that shape: the
+    # width of the table is the widest row already present, short new rows get '-' in the verify columns.
     my ($run, @new) = @_;
     my @rows = read_tsv("$run/claims.tsv");
+    my $width = 6;
+    for my $r (@rows) { $width = scalar @$r if scalar @$r > $width }
     my $max = 0;
     for my $r (@rows) {
         $max = $1 if defined $r->[0] && $r->[0] =~ /\Ac([0-9]{2})\z/ && $1 > $max;
@@ -198,11 +203,84 @@ sub claims_append { # <run dir> [row of 5 fields (topic, text, source, date, sta
         die "ledger: claims.tsv cannot hold more than 99 claims (the id is two digits)\n" if $n > 99;
         $max = $n;
         my $id = sprintf('c%02d', $n);
-        push @rows, [$id, @$r];
+        my @row = ($id, @$r);
+        push @row, '-' while @row < $width;
+        push @rows, \@row;
         push @ids, $id;
     }
     write_atomic("$run/claims.tsv", join('', map { join("\t", @$_) . "\n" } @rows));
     return @ids;
+}
+
+sub claims_pad { # <run dir> <width>: pads every row to <width> fields with '-' — the shape verify gives
+    # the whole table when it first records a verdict (ok or 源不可用); rows already that wide stay as they are
+    my ($run, $width) = @_;
+    my @rows = read_tsv("$run/claims.tsv");
+    for my $r (@rows) { push @$r, '-' while scalar @$r < $width }
+    write_atomic("$run/claims.tsv", join('', map { join("\t", @$_) . "\n" } @rows));
+    return scalar @rows;
+}
+
+sub claims_import_verify { # <run dir> %updates (claim id -> [核验状态, 核验引用, 引句核对, 独立性, 标注]):
+    # rewrites the given rows (id, then the five original columns 2-5, then the five verdict columns) and
+    # pads every row of the table to the ten-column shape; the caller reseals once
+    my ($run, %updates) = @_;
+    my @rows = read_tsv("$run/claims.tsv");
+    for my $r (@rows) {
+        if (my $u = $updates{ $r->[0] }) {
+            @$r = (@$r[0 .. 4], @$u);
+        }
+        push @$r, '-' while scalar @$r < 10;
+    }
+    write_atomic("$run/claims.tsv", join('', map { join("\t", @$_) . "\n" } @rows));
+    return scalar @rows;
+}
+
+sub judgments_rows { # <run dir> -> every judgments.tsv row
+    my ($run) = @_;
+    return read_tsv("$run/judgments.tsv");
+}
+
+sub judgments_append { # <run dir> [row of 12 fields (type word, then the payload of pipeline.md §1), ...] ->
+    # the allocated ids: one per entry, each with the next two-digit id of its kind (t thesis, s signpost,
+    # e catalyst) after the highest one of that kind present. The caller reseals once.
+    my ($run, @new) = @_;
+    my %prefix_of = (thesis => 't', signpost => 's', catalyst => 'e');
+    my @rows = judgments_rows($run);
+    my %max;
+    for my $r (@rows) {
+        if (($r->[0] // '') =~ /\A([tes])([0-9]{2})\z/) {
+            my ($p, $n) = ($1, $2);
+            $max{$p} = $n if !defined $max{$p} || $n > $max{$p};
+        }
+    }
+    my @ids;
+    for my $r (@new) {
+        my $type = $r->[0];
+        my $p = $prefix_of{$type};
+        die "ledger: unknown judgment type $type (thesis, signpost, catalyst)\n" unless defined $p;
+        my $n = ($max{$p} // 0) + 1;
+        die "ledger: judgments.tsv cannot hold more than 99 of type $type (the id is two digits)\n" if $n > 99;
+        $max{$p} = $n;
+        my $id = sprintf('%s%02d', $p, $n);
+        push @rows, [$id, @$r];
+        push @ids, $id;
+    }
+    write_atomic("$run/judgments.tsv", join('', map { join("\t", @$_) . "\n" } @rows));
+    return @ids;
+}
+
+sub judgments_set_state { # <run dir> <id> <状态 text>: rewrites that row's 状态 column (12) in place,
+    # leaving every other cell as it is; the caller reseals once
+    my ($run, $id, $state) = @_;
+    my @rows = judgments_rows($run);
+    my $hit = 0;
+    for my $r (@rows) {
+        if (($r->[0] // '') eq $id) { $r->[11] = $state; $hit = 1; last }
+    }
+    die "ledger: no judgment with id $id\n" unless $hit;
+    write_atomic("$run/judgments.tsv", join('', map { join("\t", @$_) . "\n" } @rows));
+    return 1;
 }
 
 sub series_store { # <run dir> <name> [date, close, ...]: the daily table series/<name>.tsv
