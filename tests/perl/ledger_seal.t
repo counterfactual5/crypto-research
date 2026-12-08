@@ -30,7 +30,8 @@ my $run = "$home/$id";
 ok_('create_run returns an id matching r<NNN>-<yyyymmdd>', $id =~ /\Ar[0-9]{3}-[0-9]{8}\z/);
 ok_('run.id holds the id', slurp("$run/run.id") eq "$id\n");
 ok_('question.txt holds the question verbatim', slurp("$run/question.txt") eq "HYPE 现在能不能买\n");
-ok_('state.tsv opens with scope todo and market todo', slurp("$run/state.tsv") eq "scope\ttodo\nmarket\ttodo\n");
+ok_('state.tsv opens with scope todo, market todo and fundamentals todo',
+    slurp("$run/state.tsv") eq "scope\ttodo\nmarket\ttodo\nfundamentals\ttodo\n");
 ok_('scope.tsv opens with the ticker row and a basis', slurp("$run/scope.tsv") =~ /\Aticker\tHYPE\t.+/);
 open my $s, '<', "$run/seal" or die; chomp(my $seal = <$s>); close $s;
 ok_('the seal is v2:<sha256>', $seal =~ /\Av2:[0-9a-f]{64}\z/);

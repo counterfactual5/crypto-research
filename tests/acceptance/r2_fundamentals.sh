@@ -291,7 +291,7 @@ f1_happy_path() {
     check_eq "F1 被拒后 scope 里没有协议标识" "" "$(tcol "$f/scope.tsv" llama_slug)"
     check_eq "F1 被拒后没有 TVL 行" "" "$(ff "$f" tvl 2)"
     cr fundamentals "$RUN" --llama hyperliquid --basis "defillama.com/protocol/hyperliquid 的地址栏"
-    check_eq "F1 给了协议标识之后脚本部分退出 0" 0 "$CMD_RC"
+    check_eq "F1 给了协议标识之后脚本部分退出 0" 0 "$CR_RC"
     check_eq "F1 scope 里登记了协议标识" "hyperliquid" "$(tcol "$f/scope.tsv" llama_slug)"
     check_re "F1 协议标识带依据" 'defillama' "$(tcol3 "$f/scope.tsv" llama_slug)"
     export CR_SCOPE_EXTRA_KEYS=llama_slug # a key this stage adds to scope.tsv; R1's check_scope reads it

@@ -1,0 +1,41 @@
+# fundamentals.md — 基本面阶段的数据项、协议标识、主张与闸门
+
+边界：本文件只讲基本面阶段（`scripts/fundamentals/` 与 `scripts/claims/`，含 claims.tsv 的列）。账本、封条与退出码在 [ledger.md](ledger.md)；行情阶段的供应量三行在 [market.md](market.md)；端点可用性实测在 `docs/design/data-sources.md` §2 与 §3；完整口径在 `docs/design/pipeline.md` §3 与 §5。
+
+## 脚本入账的行（facts.tsv）
+
+| key | 含义 | 单位 | 取法 |
+|---|---|---|---|
+| `non_circulating` | 总量 − 流通量 | 枚 | 测算，读行情阶段入账的 `circ_supply`、`total_supply` 两行，不重新取数；note 写两边的值、各自的口径（流通量/总量）与截至时刻；一个输入是 `n.d.` 时整行 `n.d.` 并沿用那个输入的理由 |
+| `tvl` | 当前 TVL | USD | DefiLlama `/tvl/{slug}`；响应是裸数字、没有时间戳，`as_of` 取请求时刻 |
+| `fees_30d`、`fees_1y` | 近 30 天、近 365 天的协议费用 | USD | `/summary/fees/{slug}?dataType=dailyFees` 的 `totalDataChart`（每点 `[unix 秒, 当日值]`，一日一点）末尾 N 个点之和；口径：协议费用（毛费用） |
+| `revenue_30d`、`revenue_1y` | 近 30 天、近 365 天的协议收入 | USD | 同上，`dataType=dailyRevenue`；口径：协议收入 |
+
+- 序列不足 30 或 365 个点记 `n.d.`，理由 `历史不足（现有 N 天，需要 M 天）`。
+- 求和由流水线自己做，不用提供方自带的 `total30d` / `total1y`（口径自主）。
+- 没有响应或 5xx/401/403/408/429 记 `n.d.` + `源不可用`；来源有响应但没有这个数据（其余 4xx、2xx 缺字段）记 `n.d.` + `检索范围内未发现`。都不补 0。
+
+## 协议标识（slug）
+
+- DefiLlama 没有按名称查 slug 的可用小接口（2026-12-08 实测 `/search-protocol/{query}` 404；`/protocols` 约 9.8 MB 不取），slug 由人给出并写明依据。
+- 第一次用 `fundamentals <运行编号> --llama <slug> --basis "<依据>"` 登记，写进 scope.tsv（键 `llama_slug`，值与依据各一列）。登记时用当前 TVL 请求验证一次：
+  - HTTP 404（或其余 4xx）、或 2xx 响应不是数字 → 标识不对：退出 3，不登记、不入账；
+  - 没有响应、或 5xx/401/403/408/429 → 记 `源不可用`，标识照常登记。
+- 不带 `--llama` 时用 scope.tsv 里已登记的标识；此时 TVL 请求失败按上表记 `n.d.`，不再拒绝。
+
+## 主张（claims.tsv，六列）
+
+`claim <运行编号> add --topic <inflation|unlocks|value_capture> --text "<主张>" --source "<URL 或文档名>" [--date <YYYY-MM 或 YYYY-MM-DD>] [--note "<备注>"]`
+
+- 列：编号（`c01` 起两位数字）、主题、主张、来源、日期（没有则 `-`）、核验状态（`未核验`；核验在论点阶段做）。`--note` 有值时并进主张一格（`主张（备注：…）`）。
+- 成功打印编号。主题不在三个之内退出 2；`--date` 形状不对退出 2；缺来源、解锁主张缺月份、主张或来源或备注带制表符/换行、文本为空都是拒绝（退出 1）——都不写任何内容。
+- `claim <运行编号> list` 打印全表（无表头，制表符分隔）。
+
+## 状态与完成闸门
+
+- state.tsv 里 `fundamentals` 行的值：`todo`（脚本部分没做）→ `script`（脚本部分已做，主张与闸门待办）→ `done`。`init` 写入 `todo`；本阶段加入前建的运行没有这一行，按 `todo` 处理。
+- `fundamentals <运行编号> --done`：
+  1. 脚本部分还没做（状态不是 `script`/`done`）→ 退出 3；
+  2. 第 5 节每一项（流通量、总量、上限、TVL、费用、收入、差额）要么有值、要么有带理由的 `n.d.`，缺了退出 3 并点名，什么都不写；
+  3. 三个主题（通胀 `inflation`、解锁 `unlocks`、价值捕获 `value_capture`）里一条主张都没有的，各代写一行 `检索范围内未发现`；
+  4. 都齐了把状态置为 `done`，打印 `基本面完成`，并点名 `源不可用` 的项。

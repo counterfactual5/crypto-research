@@ -17,6 +17,9 @@ usage: crypto_research_ctl.sh init "<问题>" --asset <ticker>
        crypto_research_ctl.sh next <运行编号>
        crypto_research_ctl.sh scope <运行编号> [--id <coingecko id>]
        crypto_research_ctl.sh market <运行编号>
+       crypto_research_ctl.sh fundamentals <运行编号> [--llama <协议标识> --basis "<依据>"] | --done
+       crypto_research_ctl.sh claim <运行编号> add --topic <inflation|unlocks|value_capture> --text "<主张>" --source "<URL 或文档名>" [--date <YYYY-MM 或 YYYY-MM-DD>] [--note "<备注>"]
+       crypto_research_ctl.sh claim <运行编号> list
        crypto_research_ctl.sh facts <运行编号>
        crypto_research_ctl.sh version | help
 EOF
@@ -109,10 +112,12 @@ case "$sub" in
         [[ "${#ticker}" -le 20 ]] || { echo "error: ticker 只能是 1-20 个字母或数字: $ticker" >&2; exit 2; }
         lock_take "$home/.lock" # the home lock guards the run id allocation
         ledger_out init "$home" "$q" "$ticker" ;;
-    next|scope|market|facts)
+    next|scope|market|facts|fundamentals|claim)
         case "$sub" in
             next|market|facts) [[ $# -eq 1 ]] || die_usage ;;
             scope) [[ $# -ge 1 && $# -le 3 ]] || die_usage ;;
+            fundamentals) [[ $# -ge 1 ]] || die_usage ;;
+            claim) [[ $# -ge 2 ]] || die_usage ;;
         esac
         run_id="$1"; shift
         run_dir_of "$run_id"
@@ -120,7 +125,8 @@ case "$sub" in
         seal_check "$RUN_DIR"
         case "$sub" in
             next)
-                # the router: the implemented stages in order, one "name:说明" a row; a new stage is one more row here
+                # the router: the implemented stages in order, one "name:说明" a row; a new stage is one
+                # more row here. fundamentals has two steps: the script part, then claims and the gate.
                 st="$(ledger_out state "$RUN_DIR")" || exit "$?"
                 for row in "scope:范围（确认资产身份）" "market:行情（现价、市值、供应量、日线与 BTC 基准）"; do
                     if [[ "$(printf '%s\n' "$st" | awk -F'\t' -v k="${row%%:*}" '$1 == k { print $2; exit }')" == todo ]]; then
@@ -129,7 +135,18 @@ case "$sub" in
                         exit 0
                     fi
                 done
-                echo "DONE: 行情完成，第一个功能到此为止（基本面、论点、估值、风险、报告尚未实现）" ;;
+                fst="$(printf '%s\n' "$st" | awk -F'\t' '$1 == "fundamentals" { print $2; exit }')"
+                if [[ "$fst" != "done" ]]; then
+                    if [[ "$fst" == todo || -z "$fst" ]]; then
+                        echo "阶段：基本面（供应量差额、TVL、费用与收入）"
+                        echo "NEXT: bash scripts/crypto_research_ctl.sh fundamentals $run_id"
+                    else
+                        echo "阶段：基本面（主张与完成闸门）"
+                        echo "NEXT: bash scripts/crypto_research_ctl.sh fundamentals $run_id --done"
+                    fi
+                    exit 0
+                fi
+                echo "DONE: 基本面完成，R2 到此为止（论点、估值、风险、报告尚未实现）" ;;
             scope)
                 opt_id=""
                 if [[ $# -eq 2 && "$1" == "--id" ]]; then opt_id="$2"
@@ -145,6 +162,74 @@ case "$sub" in
                 exec bash "$here/scripts/scope/scope.sh" "${args[@]}" ;;
             market) exec bash "$here/scripts/market/market.sh" "$RUN_DIR" ;;
             facts) ledger_out facts "$RUN_DIR" ;;
+            fundamentals)
+                opt_llama="" opt_basis="" opt_done=0
+                while [[ $# -gt 0 ]]; do
+                    case "$1" in
+                        --llama) [[ $# -ge 2 ]] || die_usage; opt_llama="$2"; shift 2 ;;
+                        --llama=*) opt_llama="${1#--llama=}"; shift ;;
+                        --basis) [[ $# -ge 2 ]] || die_usage; opt_basis="$2"; shift 2 ;;
+                        --basis=*) opt_basis="${1#--basis=}"; shift ;;
+                        --done) opt_done=1; shift ;;
+                        *) die_usage ;;
+                    esac
+                done
+                if [[ "$opt_done" -eq 1 ]]; then
+                    [[ -z "$opt_llama" && -z "$opt_basis" ]] || die_usage
+                    exec bash "$here/scripts/fundamentals/fundamentals.sh" "$RUN_DIR" --done
+                fi
+                if [[ -n "$opt_llama" || -n "$opt_basis" ]]; then
+                    [[ -n "$opt_llama" && -n "$opt_basis" ]] || die_usage
+                    case "$opt_llama" in
+                        *[!A-Za-z0-9_-]*|'') echo "error: --llama 只能是字母、数字、- 或 _: $opt_llama" >&2; exit 2 ;;
+                    esac
+                    case "$opt_basis" in
+                        *$'\t'*|*$'\n'*|'') echo "error: --basis 不能为空，也不能含制表符或换行" >&2; exit 2 ;;
+                    esac
+                    exec bash "$here/scripts/fundamentals/fundamentals.sh" "$RUN_DIR" --llama "$opt_llama" --basis "$opt_basis"
+                fi
+                exec bash "$here/scripts/fundamentals/fundamentals.sh" "$RUN_DIR" ;;
+            claim)
+                action="${1:-}"; shift
+                case "$action" in
+                    add) ;;
+                    list) [[ $# -eq 0 ]] || die_usage
+                          exec bash "$here/scripts/claims/claims.sh" "$RUN_DIR" list ;;
+                    *) die_usage ;;
+                esac
+                topic="" text="" source="" cdate="" note=""
+                while [[ $# -gt 0 ]]; do
+                    case "$1" in
+                        --topic) [[ $# -ge 2 ]] || die_usage; topic="$2"; shift 2 ;;
+                        --topic=*) topic="${1#--topic=}"; shift ;;
+                        --text) [[ $# -ge 2 ]] || die_usage; text="$2"; shift 2 ;;
+                        --text=*) text="${1#--text=}"; shift ;;
+                        --source) [[ $# -ge 2 ]] || die_usage; source="$2"; shift 2 ;;
+                        --source=*) source="${1#--source=}"; shift ;;
+                        --date) [[ $# -ge 2 ]] || die_usage; cdate="$2"; shift 2 ;;
+                        --date=*) cdate="${1#--date=}"; shift ;;
+                        --note) [[ $# -ge 2 ]] || die_usage; note="$2"; shift 2 ;;
+                        --note=*) note="${1#--note=}"; shift ;;
+                        *) die_usage ;;
+                    esac
+                done
+                case "$topic" in
+                    inflation|unlocks|value_capture) ;;
+                    *) echo "error: --topic 只能是 inflation、unlocks 或 value_capture: $topic" >&2; exit 2 ;;
+                esac
+                case "$text" in ''|*$'\t'*|*$'\n'*) refused "主张文本为空或带制表符/换行，拒绝登记" ;; esac
+                case "$source" in ''|*$'\t'*|*$'\n'*) refused "主张缺来源或来源带制表符/换行，拒绝登记" ;; esac
+                case "$note" in *$'\t'*|*$'\n'*) refused "备注带制表符或换行，拒绝登记" ;; esac
+                if [[ "$topic" == unlocks && -z "$cdate" ]]; then
+                    refused "解锁主张缺月份：加 --date <YYYY-MM 或 YYYY-MM-DD>"
+                fi
+                if [[ -n "$cdate" ]]; then
+                    case "$cdate" in
+                        [0-9][0-9][0-9][0-9]-[0-9][0-9]|[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+                        *) echo "error: --date 只能是 YYYY-MM 或 YYYY-MM-DD: $cdate" >&2; exit 2 ;;
+                    esac
+                fi
+                exec bash "$here/scripts/claims/claims.sh" "$RUN_DIR" add --topic "$topic" --text "$text" --source "$source" --date "$cdate" --note "$note" ;;
         esac ;;
     *) die_usage ;;
 esac

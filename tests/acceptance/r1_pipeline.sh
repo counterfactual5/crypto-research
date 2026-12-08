@@ -86,7 +86,7 @@ check_exact() { # <name> <want> <got>: a value copied from a fixture
 # ---------------------------------------------------------------- running the entry
 
 CR_OUT=""; CR_RC=0; RUN=""; NEXT_OUT=""; NEXT_LAST=""; CMD_OUT=""; CMD_RC=0
-WALK_LOG=""; WALK_FINAL=""; WALK_CMDS=""; WALK_ERR=""; WALK_ERR_CMD=""
+WALK_LOG=""; WALK_FINAL=""; WALK_CMDS=""; WALK_ERR=""; WALK_ERR_CMD=""; WALK_MARKET_OUT=""
 STUB_FX=""; STUB_FAIL=""; S1_RUN=""; SCN=""
 
 use_home() { # <research home> <fixture variant> [endpoints that are down]: one scenario gets one empty home
@@ -130,31 +130,38 @@ do_cmd() { # runs the command of the last NEXT line; CMD_OUT and CMD_RC hold wha
     CMD_OUT="$( cd "$CR_ROOT" && eval "${NEXT_LAST#NEXT:}" 2>&1 )"; CMD_RC=$?
     return 0
 }
-walk() { # <max steps>: follows next until DONE. Exit 0 done | 1 a command next gave failed | 2 next failed | 3 out of steps
+walk() { # <max steps>: follows next through the stages this probe owns (scope, then market). Exit 0 when next no
+         # longer offers one of them — DONE, or the command of a stage a later feature added — once the market stage
+         # has run | 1 a command next gave failed | 2 next failed, offered anything else, or stopped before the market
+         # stage ran | 3 out of steps
     local i rc
-    WALK_LOG=""; WALK_FINAL=""; WALK_CMDS=""
+    WALK_LOG=""; WALK_FINAL=""; WALK_CMDS=""; WALK_MARKET_OUT=""
     for ((i = 1; i <= $1; i++)); do
         do_next; rc=$?
         WALK_LOG="${WALK_LOG}${NEXT_OUT}"$'\n'
         if [[ "$rc" -ne 0 ]]; then WALK_ERR="$NEXT_OUT"; return 2; fi
         case "$NEXT_LAST" in
-            DONE:*) WALK_FINAL="$NEXT_OUT"; return 0 ;;
-            NEXT:*) WALK_CMDS="${WALK_CMDS}${NEXT_LAST#NEXT:}"$'\n' ;;
+            NEXT:*crypto_research_ctl.sh\ scope\ "$RUN"|NEXT:*crypto_research_ctl.sh\ market\ "$RUN")
+                WALK_CMDS="${WALK_CMDS}${NEXT_LAST#NEXT:}"$'\n' ;;
+            DONE:*|NEXT:*crypto_research_ctl.sh\ *\ "$RUN")
+                [[ -n "$WALK_MARKET_OUT" ]] || { WALK_ERR="$NEXT_OUT"; return 2; }
+                WALK_FINAL="$NEXT_LAST"; return 0 ;;
             *) WALK_ERR="$NEXT_OUT"; return 2 ;;
         esac
         do_cmd
         WALK_LOG="${WALK_LOG}${CMD_OUT}"$'\n'
         if [[ "$CMD_RC" -ne 0 ]]; then WALK_ERR_CMD="${NEXT_LAST#NEXT:}"; WALK_ERR="$CMD_OUT"; return 1; fi
+        case "$NEXT_LAST" in *\ market\ *) WALK_MARKET_OUT="$CMD_OUT" ;; esac
     done
     return 3
 }
-walk_ok() { # <name> <max steps>: one assertion for the walk; exit 1 when it did not reach DONE
+walk_ok() { # <name> <max steps>: one assertion for the walk; exit 1 when it did not get through scope and market
     local rc
     walk "$2"; rc=$?
     case "$rc" in
         0) ok "$1" ;;
         1) notok "$1" "the command next gave exited $CMD_RC: ${WALK_ERR_CMD#*crypto_research_ctl.sh }"; excerpt "$WALK_ERR"; return 1 ;;
-        2) notok "$1" "next did not end with NEXT: or DONE:"; excerpt "$WALK_ERR"; return 1 ;;
+        2) notok "$1" "next offered neither scope or market, nor DONE or a later stage's command after the market stage ran"; excerpt "$WALK_ERR"; return 1 ;;
         *) notok "$1" "next still gives commands after $2 steps"; excerpt "$WALK_LOG"; return 1 ;;
     esac
 }
@@ -627,10 +634,11 @@ s1_happy_path() {
     use_home "$home" ok
     do_init "HYPE 现在能不能买" HYPE || return 0
     S1_RUN="$RUN"
-    walk_ok "S1 init 之后照 next 走到 DONE" 6 || return 0
+    walk_ok "S1 init 之后照 next 走完范围与行情" 6 || return 0
     check_re "S1 next 的第一条指令进范围阶段" ' scope ' "$(printf '%s\n' "$WALK_CMDS" | sed -n 1p)"
     check_re "S1 next 的第二条指令进行情阶段" ' market ' "$(printf '%s\n' "$WALK_CMDS" | sed -n 2p)"
-    check_re "S1 走完时写明「行情完成」" '行情完成' "$WALK_FINAL"
+    check_re "S1 行情阶段完成时写明「行情完成」" '行情完成' "$WALK_MARKET_OUT"
+    check_re "S1 走完之后 next 给的是 DONE 或后续阶段的命令" "^(DONE:|NEXT: bash scripts/crypto_research_ctl\\.sh [a-z_]+ $RUN_ID_RE)\$" "$WALK_FINAL"
     f="$home/$RUN"
     check_scope "S1" "$f"
     exp="$(oracle ok)"
@@ -651,7 +659,7 @@ s2_first_source_down() {
     SCN=S2
     use_home "$home" ok "ticker klines"
     do_init "HYPE 现在能不能买" HYPE || return 0
-    walk_ok "S2 Binance 没有响应时仍照 next 走到 DONE" 6 || return 0
+    walk_ok "S2 Binance 没有响应时仍照 next 走完范围与行情" 6 || return 0
     f="$home/$RUN"
     check_eq "S2 只有 Binance 一个来源的 price_binance 记 n.d." "n.d." "$(ff "$f" price_binance 2)"
     check_re "S2 price_binance 的理由是源不可用" '源不可用' "$(ff "$f" price_binance 8)"
@@ -671,7 +679,7 @@ s3_no_max_supply() {
     SCN=S3
     use_home "$home" nosupply
     do_init "HYPE 现在能不能买" HYPE || return 0
-    walk_ok "S3 协议没有设上限时仍照 next 走到 DONE" 6 || return 0
+    walk_ok "S3 协议没有设上限时仍照 next 走完范围与行情" 6 || return 0
     f="$home/$RUN"
     check_eq "S3 max_supply 记 n.d." "n.d." "$(ff "$f" max_supply 2)"
     check_re "S3 max_supply 的理由是检索范围内未发现" '检索范围内未发现' "$(ff "$f" max_supply 8)"
@@ -685,7 +693,7 @@ s4_disagreement() {
     SCN=S4
     use_home "$home" disagree
     do_init "HYPE 现在能不能买" HYPE || return 0
-    walk_ok "S4 来源之间有分歧时仍照 next 走到 DONE" 6 || return 0
+    walk_ok "S4 来源之间有分歧时仍照 next 走完范围与行情" 6 || return 0
     f="$home/$RUN"
     exp="$(oracle disagree)"
     check_facts "S4" "$f" "$exp"
@@ -718,7 +726,7 @@ s6_short_history() {
     SCN=S6
     use_home "$home" short
     do_init "HYPE 现在能不能买" HYPE || return 0
-    walk_ok "S6 历史不够长时仍照 next 走到 DONE" 6 || return 0
+    walk_ok "S6 历史不够长时仍照 next 走完范围与行情" 6 || return 0
     f="$home/$RUN"
     exp="$(oracle short)"
     check_facts "S6" "$f" "$exp"
@@ -742,7 +750,7 @@ s7_ambiguous() {
     check_re "S7 没放行：next 仍然给范围阶段的指令" '^NEXT: .* scope ' "$NEXT_LAST"
     cr scope "$RUN" --id hyperliquid
     check_eq "S7 人点名 --id hyperliquid 之后 scope 退出 0" 0 "$CR_RC"
-    walk_ok "S7 点名之后照 next 走到 DONE" 6 || return 0
+    walk_ok "S7 点名之后照 next 走完范围与行情" 6 || return 0
     check_scope "S7" "$home/$RUN"
 }
 

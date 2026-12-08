@@ -4,7 +4,7 @@
 
 ## 运行目录
 
-`$CRYPTO_RESEARCH_HOME/r<NNN>-<yyyymmdd>/`（默认家目录 `<skill目录>/workspace/`）。编号 = 现有最大编号 + 1，只增不复用（高水位记在家目录 `.seq`）。`init` 另外锁家目录分配编号；每个运行目录一把锁（`<run>/.lock`，perl flock 经 fd 9，等待上限 120 秒）。
+`$CRYPTO_RESEARCH_HOME/r<NNN>-<yyyymmdd>/`（默认家目录 `<skill目录>/workspace/`）。编号 = 现有最大编号 + 1，只增不复用（高水位记在家目录 `.seq`）。编号是三位：同一个家目录建满 999 个运行后，编号进位成四位（`r1000-…`），入口不再接受四位的运行编号——换一个家目录或清掉 `.seq` 重来。`init` 另外锁家目录分配编号；每个运行目录一把锁（`<run>/.lock`，perl flock 经 fd 9，等待上限 120 秒）。
 
 ## 文件与列
 

@@ -62,10 +62,10 @@
 
 第一个功能的命令面：`init "<问题>" --asset <ticker>`（建运行目录，标准输出末行是运行编号）、`next <运行编号>`、`scope <运行编号> [--id <CoinGecko id>]`、`market <运行编号>`、`facts <运行编号>`。`--id` 是搜索给出多个候选时由人点名的那个。`next` 给出的命令在 skill 目录下照抄就能执行。
 
-第二个功能的命令面：`fundamentals <运行编号> [--llama <协议标识> --basis "<依据>"]`（脚本部分：登记协议标识，取 TVL、费用与收入，算供应量差额）、`claim <运行编号> add --topic <inflation|unlocks|value_capture> --text "<主张>" --source "<URL 或文档名>" [--date <YYYY-MM 或 YYYY-MM-DD>]`（模型登记主张，核验状态是 `未核验`）、`claim <运行编号> list`、`fundamentals <运行编号> --done`（闸门）。
+第二个功能的命令面：`fundamentals <运行编号> [--llama <协议标识> --basis "<依据>"]`（脚本部分：登记协议标识，取 TVL、费用与收入，算供应量差额）、`claim <运行编号> add --topic <inflation|unlocks|value_capture> --text "<主张>" --source "<URL 或文档名>" [--date <YYYY-MM 或 YYYY-MM-DD>] [--note "<备注>"]`（模型登记主张，核验状态是 `未核验`）、`claim <运行编号> list`、`fundamentals <运行编号> --done`（闸门）。
 
 - 协议标识第一次由 `--llama` 给出，连同 `--basis` 写进 `scope.tsv`（键 `llama_slug`）。没给、`scope.tsv` 里也没有时退出 3，并说明怎么给。
-- `claim add`：主题不在三个之内是用法错误（退出 2）；缺来源、解锁主张缺月份（`--date YYYY-MM`）、主张里带制表符或换行、文本为空，都是拒绝（退出 1），什么都不写。登记成功打印编号。
+- `claim add`：主题不在三个之内是用法错误（退出 2）；缺来源、解锁主张缺月份（`--date YYYY-MM`）、主张里带制表符或换行、文本为空，都是拒绝（退出 1），什么都不写。登记成功打印编号。`--note` 有值时并进主张一格，写成 `主张（备注：…）`；备注里带制表符或换行也是拒绝。
 - `fundamentals --done`：三个主题（通胀、解锁、价值捕获）里一条主张都没有的，各代写一行 `检索范围内未发现`；第 5 节的每一项要么有值、要么有 `n.d.` 与理由、要么有主张，缺了退出 3 并点名；都齐了把阶段状态置为完成，打印 `基本面完成`，并点名 `源不可用` 的项。脚本部分还没做就 `--done`，退出 3。
 - `next` 在行情之后给基本面：脚本部分没做时给 `fundamentals <运行编号>`，做完后给 `fundamentals <运行编号> --done`。
 
