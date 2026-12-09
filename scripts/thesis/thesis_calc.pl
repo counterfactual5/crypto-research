@@ -15,6 +15,9 @@ use strict;
 use warnings;
 use Ledger qw(claims_rows facts_rows state_get state_set judgments_rows judgments_append judgments_set_state reseal utc_now);
 
+my $GATE_BEFORE_THESIS = '论点阶段还没完成：估值接在论点之后（next 会给出命令）';
+my $GATE_VALUATION_DONE = '估值阶段已完成，账本不再改写；要改估值，另起一个新运行';
+
 my $usage = <<'EOF';
 usage: thesis_calc.pl <run dir> add --text "<论点>" --claims <c 编号,…> [--facts <事实 key,…>]
        thesis_calc.pl <run dir> drop --thesis <t 编号> --reason "<原因>"
@@ -30,6 +33,7 @@ my $action = shift @ARGV // die $usage;
 
 sub usage_die { print STDERR "error: $_[0]" if @_; print STDERR $usage; exit 2 }
 sub refuse { print STDERR "REFUSED: $_[0]\n"; exit 1 }
+sub gate_fail { print STDERR "GATE: $_[0]\n"; exit 3 }
 sub has_break { return $_[0] =~ /\t/ || $_[0] =~ /\n/ }
 
 sub opts_of { # <allowed names...>: the rest of @ARGV -> %opt (name -> value, '' when not given); an
@@ -101,12 +105,29 @@ if ($action eq 'drop') {
 # ---------------------------------------------------------------- signpost / catalyst
 
 if ($action eq 'signpost') {
-    my %o = opts_of(qw(--thesis --observe --threshold --at));
-    my ($thesis, $observe, $threshold, $at) = @o{qw(--thesis --observe --threshold --at)};
-    usage_die("路标要点名论点：给 --thesis <t 编号>\n") if $thesis eq '';
+    my %o = opts_of(qw(--thesis --scenario --observe --threshold --at));
+    my ($thesis, $scenario, $observe, $threshold, $at)
+        = ($o{'--thesis'}, $o{'--scenario'}, $o{'--observe'}, $o{'--threshold'}, $o{'--at'});
+    # --thesis and --scenario: given and only one given (the entry re-checks; both layers validate)
+    usage_die("路标要点名归属：给 --thesis <t 编号> 或 --scenario <b 编号>，且只给一个\n")
+        if ($thesis eq '') == ($scenario eq '');
     for my $pair (['--observe', $observe], ['--threshold', $threshold], ['--at', $at]) {
         refuse("路标的 $pair->[0]（观测量、阈值、时点）缺一不可，且不能带制表符/换行")
             if $pair->[1] eq '' || has_break($pair->[1]);
+    }
+    if ($scenario ne '') {
+        # a scenario signpost belongs to the valuation stage: it obeys the valuation stage's gates,
+        # and the scenario it names must exist and must not have been superseded
+        gate_fail($GATE_BEFORE_THESIS) unless (state_get($run, 'thesis') // '') eq 'done';
+        gate_fail($GATE_VALUATION_DONE) if (state_get($run, 'valuation') // '') eq 'done';
+        my ($row) = grep { ($_->[0] // '') eq $scenario && ($_->[1] // '') eq 'scenario'
+                           && ($_->[11] // '') !~ /\A已被 / } judgments_rows($run);
+        refuse("路标指向的情景不存在或已被取代：$scenario") unless $row;
+        my ($id) = judgments_append($run, ['signpost', $scenario, '-', $observe, $threshold, $at,
+                                           '-', '-', '-', $scenario, '-', utc_now()]);
+        reseal($run);
+        print "$id\n";
+        exit 0;
     }
     my ($row) = grep { ($_->[0] // '') eq $thesis && ($_->[1] // '') eq 'thesis' } judgments_rows($run);
     refuse("路标引用的论点不存在：$thesis") unless $row;

@@ -1,0 +1,335 @@
+# 71_valuation_calc_unit.sh — the valuation script part on ledgers seeded with small numbers chosen for
+# hand arithmetic: the six multiples per peer and for the subject, the peer medians with the MAD outlier
+# rule (a planted outlier flagged and kept in the table, MAD = 0 and fewer than three peers not
+# flagged), the even-count median, method 1 (three medians, median of the implied caps), the one-period
+# DCF of method 2, the target price (lower of the two, then "only one method"), the divergence rounded
+# to four decimals, the scenario prices from the registered ratios, the upside and every rating band
+# edge 15 / 5 / -5 / -6 with the supersede chains of the assumption and the rating rows. Expected
+# values are computed by the formulas of docs/design/pipeline.md §7 written out in the assertions.
+# Offline: the ledger is seeded through Ledger.pm; the entry runs with a fetch command that never runs.
+ctl="$(cr_root)/scripts/crypto_research_ctl.sh"
+tmp="$(cr_tmp)"
+home="$tmp/home"
+export CRYPTO_RESEARCH_HOME="$home"
+export CRYPTO_RESEARCH_FETCH="$tmp/no-such-fetch.sh"           # the calc fetches nothing
+export CRYPTO_RESEARCH_RESEARCH="$tmp/absent/research_ctl.sh"  # verify records 源不可用 without research
+
+fcol() { awk -F'\t' -v k="$1" -v c="${2:-2}" '$1 == k { print $c; exit }' "$RUN_DIR/facts.tsv"; }
+jcol() { awk -F'\t' -v k="$1" -v c="$2" '$1 == k { print $c; exit }' "$RUN_DIR/judgments.tsv"; }
+cur_rating() { awk -F'\t' '$2 == "rating" && $12 == "草稿，待分析师确认" { print; exit }' "$RUN_DIR/judgments.tsv"; }
+g() { awk "BEGIN { printf \"%.12g\", $1 }"; }  # the value format the ledger holds; awk evaluates the expression
+
+finish_thesis() { # claim, verify (源不可用), thesis t01 with s01, the gate
+    cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "年化排放约 2.7%" --source "https://docs.example/t"
+    cr_run bash "$ctl" verify "$RUN_ID"
+    cr_run bash "$ctl" thesis "$RUN_ID" add --text "论点一" --claims c01
+    cr_run bash "$ctl" signpost "$RUN_ID" add --thesis t01 --observe "费用" --threshold "低于 1 亿" --at "月初"
+    cr_run bash "$ctl" thesis "$RUN_ID" --done
+    cr_rc "the thesis gate passes" 0
+}
+seed_thesis_done() { # <question> <seed perl file>: init, the seed, then finish_thesis
+    local q="$1" seedf="$2"
+    cr_run bash "$ctl" init "$q" --asset HYPE
+    cr_rc "init exits 0" 0
+    RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"; RUN_DIR="$home/$RUN_ID"
+    # the seed file is do'd: it sees $run as the package global (do shares globals, not lexicals)
+    perl -I"$CR_ROOT/scripts/ledger" -e '
+        use Ledger qw(facts_upsert peers_append state_set reseal);
+        our $run = $ARGV[0];
+        my $seedf = $ARGV[1];
+        do $seedf or die "seed: $@\n";
+    ' "$RUN_DIR" "$seedf"
+    finish_thesis
+}
+
+# the peer rows of run A: mults fees 10 / 11 / 100, revenue 5 / 5.5 / 100, tvl 10 / 11 / 10
+cat > "$tmp/seedA.pl" <<'SEED'
+my @peers = (
+    ['peera', 'peer-a', 730, 1095, 73, 6, 12],
+    ['peerb', 'peer-b', 1606, 2409, 146, 12, 24],
+    ['peerc', 'peer-c', 7300, 10950, 730, 6, 6],
+);
+my ($i, @rows) = (0);
+for my $p (@peers) {
+    my ($id, $slug, $mc, $fd, $tvl, $f, $r) = @$p; $i++;
+    my $n = sprintf('p%02d', $i);
+    push @rows, ["${n}_market_cap", $mc, "USD", "CoinGecko", "/api/v3/coins/markets", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_fdv", $fd, "USD", "CoinGecko", "/api/v3/coins/markets", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_tvl", $tvl, "USD", "DefiLlama", "/tvl/$slug", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_fees_30d", $f, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_revenue_30d", $r, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+}
+push @rows,
+    ["price", 10, "USD", "测算", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "inputs: price_binance"],
+    ["market_cap", 1000, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["fdv", 1500, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["circ_supply", 100, "枚", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["tvl", 250, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["fees_30d", 6, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["revenue_30d", 12, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+facts_upsert($run, @rows);
+peers_append($run, map { [$_->[0], $_->[1], '同赛道'] } @peers);
+state_set($run, $_, 'done') for qw(scope market fundamentals);
+reseal($run);
+SEED
+
+# run A: all four assumptions, three scenarios, one calc — the full arithmetic
+seed_thesis_done "估值算术单测 A" "$tmp/seedA.pl"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 3 --basis "12 个月后的流通量" --evidence circ_supply
+cr_eq "a01" "a01" "$CR_OUT"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value -58.9041095890411 --basis "近一年趋势"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "回购用掉一半"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 20 --basis "折现率"
+cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "下滑两成" --revenue 0.8 --multiple 0.8 --facts tvl
+cr_run bash "$ctl" scenario "$RUN_ID" add --name base --text "延续" --revenue 1 --multiple 1 --facts tvl
+cr_run bash "$ctl" scenario "$RUN_ID" add --name bull --text "各增两成" --revenue 1.25 --multiple 1.2 --facts tvl
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "the script part exits 0" 0
+cr_eq "state records valuation_calc ok" "ok" "$(awk -F'\t' '$1 == "valuation_calc" { print $2 }' "$RUN_DIR/state.tsv")"
+
+# the multiples: ann = 30 天之和 × 365 / 30 → fees 6 → 73, 12 → 146; revenue 12 → 146, 24 → 292, 6 → 73
+cr_eq "mult_fees = market_cap / (fees_30d × 365/30)" "$(g 1000/73)" "$(fcol mult_fees)"
+cr_eq "mult_revenue = market_cap / (revenue_30d × 365/30)" "$(g 1000/146)" "$(fcol mult_revenue)"
+cr_eq "mult_tvl = market_cap / tvl" "$(g 4)" "$(fcol mult_tvl)"
+cr_eq "mult_fees_fdv uses the fdv as the numerator" "$(g 1500/73)" "$(fcol mult_fees_fdv)"
+cr_eq "peer p01_mult_fees = 730 / 73" "$(g 10)" "$(fcol p01_mult_fees)"
+cr_eq "peer p02_mult_revenue = 1606 / 292" "$(g 1606/292)" "$(fcol p02_mult_revenue)"
+cr_eq "peer p03_mult_tvl = 7300 / 730" "$(g 10)" "$(fcol p03_mult_tvl)"
+cr_has "the fees multiple's note names the annualization" "$RUN_DIR/facts.tsv" '^mult_fees\t.*365 / 30'
+cr_has "the tvl multiple's note says it is not annualized" "$RUN_DIR/facts.tsv" '^mult_tvl\t.*TVL（不年化）'
+
+# the medians and the MAD rule: fees (10, 11, 100) median 11 MAD 1 → p03 flagged and kept;
+# tvl (10, 11, 10) MAD 0 → not flagged
+cr_eq "peer_median_mult_fees is the median of 10/11/100" "$(g 11)" "$(fcol peer_median_mult_fees)"
+cr_eq "peer_median_mult_revenue is the median of 5/5.5/100" "$(g 5.5)" "$(fcol peer_median_mult_revenue)"
+cr_eq "peer_median_mult_tvl is the median of 10/11/10" "$(g 10)" "$(fcol peer_median_mult_tvl)"
+cr_has "the fees median names three peers" "$RUN_DIR/facts.tsv" 'peer_median_mult_fees.*同业 3 个（p01,p02,p03）'
+cr_has "the fees median flags the outlier p03" "$RUN_DIR/facts.tsv" 'peer_median_mult_fees.*离群: p03'
+cr_has "the tvl median has MAD 0 so no outlier" "$RUN_DIR/facts.tsv" 'peer_median_mult_tvl.*离群: 无'
+cr_has "the fdv fees median flags p03 too" "$RUN_DIR/facts.tsv" 'peer_median_mult_fees_fdv.*离群: p03'
+cr_eq "the outlier stays in the table (p03_mult_fees kept)" "$(g 100)" "$(fcol p03_mult_fees)"
+
+# method 1: median(11×73, 5.5×146, 10×250) = median(803, 803, 2500) = 803, / supply 3
+cr_eq "tp_method1 = 803 / 3" "$(g 803/3)" "$(fcol tp_method1)"
+cr_eq "tp_method1_fdv = median(16.5×73, 8.25×146, 15×250) / 3" "$(g 1204.5/3)" "$(fcol tp_method1_fdv)"
+cr_has "tp_method1's note starts with inputs:" "$RUN_DIR/facts.tsv" '^tp_method1\t267.*inputs:'
+# method 2: rev12 = 146 × (1 + G/100) = 60; cash 60×0.5; terminal 60×5.5; (30+330)/1.2/3
+cr_eq "tp_method2 = (60×0.5 + 60×5.5) / 1.2 / 3" "$(g 100)" "$(fcol tp_method2)"
+# the target price takes the lower method, the divergence is rounded to four decimals
+cr_eq "tp_target is the lower of 267.66… and 100" "$(g 100)" "$(fcol tp_target)"
+cr_has "the note says it follows the lower one" "$RUN_DIR/facts.tsv" '^tp_target\t100.*取两法中较低者'
+cr_eq "tp_divergence = (803/3 − 100) / 100 × 100, rounded to four decimals" "167.6667" "$(fcol tp_divergence)"
+# the scenarios: tp_target × revenue ratio × multiple ratio
+cr_eq "tp_bear = 100 × 0.8 × 0.8" "$(g 64)" "$(fcol tp_bear)"
+cr_eq "tp_base = 100 × 1 × 1" "$(g 100)" "$(fcol tp_base)"
+cr_eq "tp_bull = 100 × 1.25 × 1.2" "$(g 150)" "$(fcol tp_bull)"
+cr_eq "upside_base = (100 − 10) / 10 × 100" "$(g 900)" "$(fcol upside_base)"
+cr_eq "the rating row leaves the 论点 cell empty, as every row's column order fixes it" "-" "$(printf '%s\n' "$(cur_rating)" | cut -f3)"
+cr_eq "the rating is 买入 above 15" "买入" "$(printf '%s\n' "$(cur_rating)" | cut -f4 | sed 's/（.*//')"
+cr_has "the rating row cites tp_base and price" "$RUN_DIR/judgments.tsv" '^v01\trating.*tp_base;price'
+
+# a ruling decides the target price even when it picks the higher method; the next calc follows it and
+# names the ruling, and a later ruling supersedes the earlier one
+cr_run bash "$ctl" ruling "$RUN_ID" add --follow 1 --reason "第二法把终点价值压在收入倍数上，偏乐观"
+cr_eq "r01" "r01" "$CR_OUT"
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_eq "with a ruling for method 1 the target is method 1's price, the higher one" "$(g 803/3)" "$(fcol tp_target)"
+cr_has "the note names the ruling it follows" "$RUN_DIR/facts.tsv" '^tp_target\t.*；跟: r01（裁定）'
+cr_eq "the base scenario follows the target" "$(g 803/3)" "$(fcol tp_base)"
+cr_eq "upside_base = (803/3 − 10) / 10 × 100, rounded to four decimals" "2576.6667" "$(fcol upside_base)"
+cr_run bash "$ctl" ruling "$RUN_ID" add --follow 2 --reason "改跟第二法"
+cr_eq "r02" "r02" "$CR_OUT"
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_eq "with a later ruling for method 2 the target is method 2's price" "$(g 100)" "$(fcol tp_target)"
+cr_eq "the earlier ruling is superseded" "已被 r02 取代" "$(jcol r01 12)"
+cr_has "the note names the later ruling" "$RUN_DIR/facts.tsv" '^tp_target\t100\t.*；跟: r02（裁定）'
+
+# ---- run B: two peers — the even median, no outlier below three peers
+cat > "$tmp/seedB.pl" <<'SEED'
+my @peers = (
+    ['peera', 'peer-a', 730, 1095, 73, 6, 12],
+    ['peerb', 'peer-b', 1606, 2409, 146, 12, 24],
+);
+my ($i, @rows) = (0);
+for my $p (@peers) {
+    my ($id, $slug, $mc, $fd, $tvl, $f, $r) = @$p; $i++;
+    my $n = sprintf('p%02d', $i);
+    push @rows, ["${n}_market_cap", $mc, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_tvl", $tvl, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_fees_30d", $f, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_revenue_30d", $r, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+}
+push @rows,
+    ["price", 10, "USD", "测算", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "inputs: price_binance"],
+    ["market_cap", 1000, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["fdv", 1500, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["tvl", 250, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["fees_30d", 6, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["revenue_30d", 12, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+facts_upsert($run, @rows);
+peers_append($run, map { [$_->[0], $_->[1], '同赛道'] } @peers);
+state_set($run, $_, 'done') for qw(scope market fundamentals);
+reseal($run);
+SEED
+seed_thesis_done "估值算术单测 B" "$tmp/seedB.pl"
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "the script part exits 0 with two peers" 0
+cr_eq "the even median is the average of the middle two (10 and 11)" "$(g 10.5)" "$(fcol peer_median_mult_fees)"
+cr_eq "the even median of 5 and 5.5" "$(g 5.25)" "$(fcol peer_median_mult_revenue)"
+cr_has "two peers stay unflagged (fewer than three)" "$RUN_DIR/facts.tsv" 'peer_median_mult_fees.*离群: 无'
+cr_has "the note counts two peers" "$RUN_DIR/facts.tsv" 'peer_median_mult_fees.*同业 2 个（p01,p02）'
+
+# ---- run C: MAD = 0 (three equal multiples) and method 2 without its assumptions
+cat > "$tmp/seedC.pl" <<'SEED'
+my @peers = (
+    ['peera', 'peer-a', 730, 1095, 73, 6, 12],
+    ['peerb', 'peer-b', 1460, 2190, 146, 12, 24],
+    ['peerc', 'peer-c', 2190, 3285, 219, 18, 36],
+);
+my ($i, @rows) = (0);
+for my $p (@peers) {
+    my ($id, $slug, $mc, $fd, $tvl, $f, $r) = @$p; $i++;
+    my $n = sprintf('p%02d', $i);
+    push @rows, ["${n}_market_cap", $mc, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_tvl", $tvl, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_fees_30d", $f, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_revenue_30d", $r, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+}
+push @rows,
+    ["price", 10, "USD", "测算", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "inputs: price_binance"],
+    ["market_cap", 1000, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["fdv", 1500, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["tvl", 250, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["fees_30d", 6, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["revenue_30d", 12, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+facts_upsert($run, @rows);
+peers_append($run, map { [$_->[0], $_->[1], '同赛道'] } @peers);
+state_set($run, $_, 'done') for qw(scope market fundamentals);
+reseal($run);
+SEED
+seed_thesis_done "估值算术单测 C" "$tmp/seedC.pl"
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "the script part exits 0 without assumptions" 0
+cr_eq "three equal multiples have the median 10" "$(g 10)" "$(fcol peer_median_mult_fees)"
+cr_has "a MAD of zero flags nobody" "$RUN_DIR/facts.tsv" 'peer_median_mult_fees.*离群: 无'
+cr_eq "method 1 without supply_12m is n.d." "n.d." "$(fcol tp_method1)"
+cr_has "its reason names supply_12m" "$RUN_DIR/facts.tsv" '^tp_method1\tn\.d\..*源不可用（缺：supply_12m）'
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 80.3 --basis "12 个月后的流通量"
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "the recalc with supply_12m exits 0" 0
+cr_eq "method 1 = 730 / 80.3" "$(g 730/80.3)" "$(fcol tp_method1)"
+cr_eq "method 2 without its three assumptions is n.d." "n.d." "$(fcol tp_method2)"
+cr_has "method 2's reason names the three assumptions" "$RUN_DIR/facts.tsv" \
+    '^tp_method2\tn\.d\..*源不可用（缺：revenue_growth,holder_share,discount_rate）'
+cr_eq "the target follows the only method with a result" "$(g 730/80.3)" "$(fcol tp_target)"
+cr_has "the note says only method 1 has a result" "$RUN_DIR/facts.tsv" '^tp_target\t.*只有第 1 法有结果'
+cr_eq "one method means no divergence" "n.d." "$(fcol tp_divergence)"
+
+# ---- run D: the rating band edges, each solved by supply_12m alone; every edge supersedes the
+# assumption and the rating row of the edge before. 803 / S lands the base price p% above 10.
+seed_thesis_done "估值算术单测 D" "$tmp/seedA.pl"
+cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "下滑两成" --revenue 0.8 --multiple 0.8 --facts tvl
+cr_run bash "$ctl" scenario "$RUN_ID" add --name base --text "延续" --revenue 1 --multiple 1 --facts tvl
+cr_run bash "$ctl" scenario "$RUN_ID" add --name bull --text "各增两成" --revenue 1.25 --multiple 1.2 --facts tvl
+for edge in "15 增持 11.5" "5 增持 10.5" "-5 中性 9.5" "-6 减持 9.4"; do
+    set -- $edge; pct="$1"; band="$2"; div="$3"
+    s="$(perl -e 'printf "%.17g", 803 / $ARGV[0]' -- "$div")"
+    cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value "$s" --basis "解出目标空间 $pct%"
+    cr_run bash "$ctl" valuation "$RUN_ID"
+    cr_rc "the calc for the $band edge exits 0" 0
+    cr_eq "upside $pct lands on $pct" "$pct" "$(fcol upside_base)"
+    cr_eq "upside $pct rates $band" "$band" "$(printf '%s\n' "$(cur_rating)" | cut -f4 | sed 's/（.*//')"
+done
+cr_eq "four calcs leave four rating rows" "4" "$(awk -F'\t' '$2 == "rating" { n++ } END { print n + 0 }' "$RUN_DIR/judgments.tsv")"
+cr_eq "the first rating row is superseded" "已被 v02 取代" "$(jcol v01 12)"
+cr_eq "the second rating row is superseded" "已被 v03 取代" "$(jcol v02 12)"
+cr_eq "exactly one rating row stays current" "1" "$(printf '%s\n' "$(cur_rating)" | grep -c .)"
+cr_eq "four supply_12m registrations leave four assumption rows" \
+    "4" "$(awk -F'\t' '$2 == "assumption" && $5 == "supply_12m" { n++ } END { print n + 0 }' "$RUN_DIR/judgments.tsv")"
+cr_eq "only the last assumption row is active" "a01,a02,a03" \
+    "$(awk -F'\t' '$2 == "assumption" && $5 == "supply_12m" && $12 ~ /^已被 / { print $1 }' "$RUN_DIR/judgments.tsv" | paste -sd, -)"
+
+# ---- run E: the three implied caps of method 1 are distinct, so a wrong synthesis cannot coincide with
+# the right one (in run A two of them are both 803). Subject: fees 6 -> 73, revenue 12 -> 146, tvl 250.
+# Peers: a (730, 73, 6, 24) -> 10 / 2.5 / 10; b (1460, 146, 12, 6) -> 10 / 20 / 10.
+cat > "$tmp/seedE.pl" <<'SEED'
+my @peers = (
+    ['peera', 'peer-a', 730, 1095, 73, 6, 24],
+    ['peerb', 'peer-b', 1460, 2190, 146, 12, 6],
+);
+my ($i, @rows) = (0);
+for my $p (@peers) {
+    my ($id, $slug, $mc, $fd, $tvl, $f, $r) = @$p; $i++;
+    my $n = sprintf('p%02d', $i);
+    push @rows, ["${n}_market_cap", $mc, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_fdv", $fd, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_tvl", $tvl, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_fees_30d", $f, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_revenue_30d", $r, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+}
+push @rows,
+    ["price", 10, "USD", "测算", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "inputs: price_binance"],
+    ["market_cap", 1000, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["fdv", 1500, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["tvl", 250, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["fees_30d", 6, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["revenue_30d", 12, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+facts_upsert($run, @rows);
+peers_append($run, map { [$_->[0], $_->[1], '同赛道'] } @peers);
+state_set($run, $_, 'done') for qw(scope market fundamentals);
+reseal($run);
+SEED
+seed_thesis_done "估值算术单测 E" "$tmp/seedE.pl"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 3 --basis "12 个月后的流通量"
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "the script part exits 0 on run E" 0
+cr_eq "the fees median of 10 and 10" "$(g 10)" "$(fcol peer_median_mult_fees)"
+cr_eq "the revenue median of 2.5 and 20" "$(g 11.25)" "$(fcol peer_median_mult_revenue)"
+# implied caps: fees 10×73 = 730, revenue 11.25×146 = 1642.5, tvl 10×250 = 2500; the median is the revenue one
+cr_eq "tp_method1 = median(730, 1642.5, 2500) / 3, not the fees or the tvl cap alone" "$(g 547.5)" "$(fcol tp_method1)"
+cr_eq "tp_method1_fdv = median(1095, 2463.75, 3750) / 3" "$(g 821.25)" "$(fcol tp_method1_fdv)"
+cr_eq "method 2 stays n.d. without its assumptions" "n.d." "$(fcol tp_method2)"
+cr_eq "the target follows the only method with a result" "$(g 547.5)" "$(fcol tp_target)"
+
+# ---- run F: no peer has a revenue row: the revenue median is n.d., and with it method 1 (it needs all
+# three medians) and method 2 (its terminal value is the revenue median), whatever the assumptions say
+cat > "$tmp/seedF.pl" <<'SEED'
+my @peers = (
+    ['peera', 'peer-a', 730, 1095, 73, 6],
+    ['peerb', 'peer-b', 1460, 2190, 146, 12],
+);
+my ($i, @rows) = (0);
+for my $p (@peers) {
+    my ($id, $slug, $mc, $fd, $tvl, $f) = @$p; $i++;
+    my $n = sprintf('p%02d', $i);
+    push @rows, ["${n}_market_cap", $mc, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_fdv", $fd, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_tvl", $tvl, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_fees_30d", $f, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+}
+push @rows,
+    ["price", 10, "USD", "测算", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "inputs: price_binance"],
+    ["market_cap", 1000, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["fdv", 1500, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["tvl", 250, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["fees_30d", 6, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["revenue_30d", 12, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+facts_upsert($run, @rows);
+peers_append($run, map { [$_->[0], $_->[1], '同赛道'] } @peers);
+state_set($run, $_, 'done') for qw(scope market fundamentals);
+reseal($run);
+SEED
+seed_thesis_done "估值算术单测 F" "$tmp/seedF.pl"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 3 --basis "12 个月后的流通量"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value 0 --basis "持平"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 100 --basis "全部分给持有者"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 10 --basis "折现率"
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "the script part exits 0 on run F" 0
+cr_has "the subject's own revenue multiple is a value" "$RUN_DIR/facts.tsv" "^mult_revenue\t$(g 1000/146)\t"
+cr_has "a peer without a revenue row has an n.d. revenue multiple naming the missing row" "$RUN_DIR/facts.tsv" '^p01_mult_revenue\tn\.d\..*源不可用（缺：p01_revenue_30d）'
+cr_has "the revenue median is n.d. when no peer has it" "$RUN_DIR/facts.tsv" '^peer_median_mult_revenue\tn\.d\..*源不可用（没有同业有这一项）'
+cr_has "method 1 is n.d. without one of its three medians" "$RUN_DIR/facts.tsv" '^tp_method1\tn\.d\..*源不可用（缺：peer_median_mult_revenue）'
+cr_has "method 2 is n.d. without the revenue median, all four assumptions given" "$RUN_DIR/facts.tsv" '^tp_method2\tn\.d\..*源不可用（缺：peer_median_mult_revenue）'
+cr_has "no target without both methods" "$RUN_DIR/facts.tsv" '^tp_target\tn\.d\..*源不可用（缺：tp_method1,tp_method2）'
+cr_eq "nothing to rate" "无法评级（两法都没有结果）" "$(printf '%s\n' "$(cur_rating)" | cut -f4 | sed 's/；.*//')"

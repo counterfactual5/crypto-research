@@ -24,8 +24,13 @@ usage: crypto_research_ctl.sh init "<问题>" --asset <ticker>
        crypto_research_ctl.sh thesis <运行编号> add --text "<论点>" --claims <c 编号,…> [--facts <事实 key,…>]
        crypto_research_ctl.sh thesis <运行编号> drop --thesis <t 编号> --reason "<原因>"
        crypto_research_ctl.sh thesis <运行编号> list | --done
-       crypto_research_ctl.sh signpost <运行编号> add --thesis <t 编号> --observe "<观测量>" --threshold "<阈值>" --at "<时点>"
+       crypto_research_ctl.sh signpost <运行编号> add (--thesis <t 编号> | --scenario <b 编号>) --observe "<观测量>" --threshold "<阈值>" --at "<时点>"
        crypto_research_ctl.sh catalyst <运行编号> add --date <YYYY-MM-DD> --source "<URL 或文档名>" --text "<事件>" --impact <high|medium|low>
+       crypto_research_ctl.sh peer <运行编号> add --coingecko <id> --llama <协议标识> --basis "<依据>"
+       crypto_research_ctl.sh assumption <运行编号> add --key <supply_12m|revenue_growth|holder_share|discount_rate> --value <数> --basis "<依据>" [--evidence <事实 key 或 c 编号>]
+       crypto_research_ctl.sh scenario <运行编号> add --name <bear|base|bull> --text "<经营假设>" --revenue <比例> --multiple <比例> (--facts <事实 key,…> | --claims <c 编号,…>)
+       crypto_research_ctl.sh ruling <运行编号> add --follow <1|2> --reason "<另一法为什么折价>"
+       crypto_research_ctl.sh valuation <运行编号> | --done
        crypto_research_ctl.sh facts <运行编号>
        crypto_research_ctl.sh version | help
 EOF
@@ -122,12 +127,13 @@ case "$sub" in
         [[ "${#ticker}" -le 20 ]] || { echo "error: ticker 只能是 1-20 个字母或数字: $ticker" >&2; exit 2; }
         lock_take "$home/.lock" # the home lock guards the run id allocation
         ledger_out init "$home" "$q" "$ticker" ;;
-    next|scope|market|facts|fundamentals|claim|verify|thesis|signpost|catalyst)
+    next|scope|market|facts|fundamentals|claim|verify|thesis|signpost|catalyst|peer|assumption|scenario|ruling|valuation)
         case "$sub" in
             next|market|facts|verify) [[ $# -eq 1 ]] || die_usage ;;
             scope) [[ $# -ge 1 && $# -le 3 ]] || die_usage ;;
             fundamentals) [[ $# -ge 1 ]] || die_usage ;;
-            claim|thesis|signpost|catalyst) [[ $# -ge 2 ]] || die_usage ;;
+            valuation) [[ $# -ge 1 && $# -le 2 ]] || die_usage ;;
+            claim|thesis|signpost|catalyst|peer|assumption|scenario|ruling) [[ $# -ge 2 ]] || die_usage ;;
         esac
         run_id="$1"; shift
         run_dir_of "$run_id"
@@ -170,11 +176,23 @@ case "$sub" in
                     echo "NEXT: bash scripts/crypto_research_ctl.sh thesis $run_id --done"
                     exit 0
                 fi
-                # every implemented stage is done. The stop mark is a bare DONE: on the last line, the way
-                # docs/design/pipeline.md §3 words it and the acceptance probe pins it; what it covers is
-                # said on the line before
-                echo "论点完成，R3 到此为止（估值、风险、报告尚未实现）"
-                echo "DONE:" ;;
+                # the valuation stage: the script part first, then the register commands and the gate;
+                # whether the script part has run lives in state.tsv as valuation_calc
+                vst="$(printf '%s\n' "$st" | awk -F'\t' '$1 == "valuation" { print $2; exit }')"
+                if [[ "$vst" != "done" ]]; then
+                    vc="$(printf '%s\n' "$st" | awk -F'\t' '$1 == "valuation_calc" { print $2; exit }')"
+                    if [[ "$vc" != "ok" ]]; then
+                        echo "阶段：估值（同业集、倍数、两法、三情景、评级草稿）"
+                        echo "NEXT: bash scripts/crypto_research_ctl.sh valuation $run_id"
+                    else
+                        echo "阶段：估值（同业集、倍数、两法、三情景、评级草稿）"
+                        echo "NEXT: bash scripts/crypto_research_ctl.sh valuation $run_id --done"
+                    fi
+                    exit 0
+                fi
+                # every implemented stage is done: one DONE: line that says what was completed and that
+                # the stages after it are not built yet (docs/design/pipeline.md §3)
+                echo "DONE: 估值完成，R4 到此为止（风险、报告尚未实现）" ;;
             scope)
                 opt_id=""
                 if [[ $# -eq 2 && "$1" == "--id" ]]; then opt_id="$2"
@@ -304,11 +322,13 @@ case "$sub" in
             signpost)
                 action="${1:-}"; shift
                 [[ "$action" == add ]] || die_usage
-                thesis="" observe="" threshold="" at=""
+                thesis="" scenario="" observe="" threshold="" at=""
                 while [[ $# -gt 0 ]]; do
                     case "$1" in
                         --thesis) [[ $# -ge 2 ]] || die_usage; thesis="$2"; shift 2 ;;
                         --thesis=*) thesis="${1#--thesis=}"; shift ;;
+                        --scenario) [[ $# -ge 2 ]] || die_usage; scenario="$2"; shift 2 ;;
+                        --scenario=*) scenario="${1#--scenario=}"; shift ;;
                         --observe) [[ $# -ge 2 ]] || die_usage; observe="$2"; shift 2 ;;
                         --observe=*) observe="${1#--observe=}"; shift ;;
                         --threshold) [[ $# -ge 2 ]] || die_usage; threshold="$2"; shift 2 ;;
@@ -318,11 +338,20 @@ case "$sub" in
                         *) die_usage ;;
                     esac
                 done
-                [[ -n "$thesis" ]] || die_usage
+                # --thesis and --scenario: given and only one given is the only accepted shape
+                [[ -n "$thesis" || -n "$scenario" ]] || die_usage
+                [[ -z "$thesis" || -z "$scenario" ]] || die_usage
+                case "$scenario" in
+                    ''|b[0-9][0-9]) ;;
+                    *) echo "error: --scenario 只能是 b 加两位数字: $scenario" >&2; exit 2 ;;
+                esac
                 for cell in "$observe" "$threshold" "$at"; do
                     case "$cell" in ''|*$'\t'*|*$'\n'*) refused "路标的观测量、阈值、时点缺一不可，且不能带制表符/换行，拒绝登记" ;; esac
                 done
-                exec bash "$here/scripts/thesis/thesis.sh" "$RUN_DIR" signpost --thesis "$thesis" --observe "$observe" --threshold "$threshold" --at "$at" ;;
+                if [[ -n "$thesis" ]]; then
+                    exec bash "$here/scripts/thesis/thesis.sh" "$RUN_DIR" signpost --thesis "$thesis" --observe "$observe" --threshold "$threshold" --at "$at"
+                fi
+                exec bash "$here/scripts/thesis/thesis.sh" "$RUN_DIR" signpost --scenario "$scenario" --observe "$observe" --threshold "$threshold" --at "$at" ;;
             catalyst)
                 action="${1:-}"; shift
                 [[ "$action" == add ]] || die_usage
@@ -354,6 +383,128 @@ case "$sub" in
                 case "$source" in ''|*$'\t'*|*$'\n'*) refused "催化缺来源或来源带制表符/换行，拒绝登记" ;; esac
                 case "$text" in ''|*$'\t'*|*$'\n'*) refused "催化缺事件文本或文本带制表符/换行，拒绝登记" ;; esac
                 exec bash "$here/scripts/thesis/thesis.sh" "$RUN_DIR" catalyst --date "$cdate" --source "$source" --text "$text" --impact "$impact" ;;
+            peer)
+                action="${1:-}"; shift
+                [[ "$action" == add ]] || die_usage
+                cg="" slug="" basis="" have_cg=0 have_slug=0 have_basis=0
+                while [[ $# -gt 0 ]]; do
+                    case "$1" in
+                        --coingecko) [[ $# -ge 2 ]] || die_usage; cg="$2"; have_cg=1; shift 2 ;;
+                        --coingecko=*) cg="${1#--coingecko=}"; have_cg=1; shift ;;
+                        --llama) [[ $# -ge 2 ]] || die_usage; slug="$2"; have_slug=1; shift 2 ;;
+                        --llama=*) slug="${1#--llama=}"; have_slug=1; shift ;;
+                        --basis) [[ $# -ge 2 ]] || die_usage; basis="$2"; have_basis=1; shift 2 ;;
+                        --basis=*) basis="${1#--basis=}"; have_basis=1; shift ;;
+                        *) die_usage ;;
+                    esac
+                done
+                # both identifiers and the basis are mandatory; an identifier outside the letter/digit/-
+                # /_ set is a usage error, an empty or tab-bearing basis is a refusal (pipeline.md §3)
+                [[ "$have_cg" -eq 1 && "$have_slug" -eq 1 && "$have_basis" -eq 1 ]] || die_usage
+                case "$cg" in *[!A-Za-z0-9_-]*) echo "error: --coingecko 只能是字母、数字、- 或 _: $cg" >&2; exit 2 ;; esac
+                case "$slug" in *[!A-Za-z0-9_-]*) echo "error: --llama 只能是字母、数字、- 或 _: $slug" >&2; exit 2 ;; esac
+                case "$basis" in ''|*$'\t'*|*$'\n'*) refused "依据为空或带制表符/换行，拒绝登记" ;; esac
+                exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" peer add --coingecko "$cg" --llama "$slug" --basis "$basis" ;;
+            assumption)
+                action="${1:-}"; shift
+                [[ "$action" == add ]] || die_usage
+                key="" value="" basis="" ev=""
+                while [[ $# -gt 0 ]]; do
+                    case "$1" in
+                        --key) [[ $# -ge 2 ]] || die_usage; key="$2"; shift 2 ;;
+                        --key=*) key="${1#--key=}"; shift ;;
+                        --value) [[ $# -ge 2 ]] || die_usage; value="$2"; shift 2 ;;
+                        --value=*) value="${1#--value=}"; shift ;;
+                        --basis) [[ $# -ge 2 ]] || die_usage; basis="$2"; shift 2 ;;
+                        --basis=*) basis="${1#--basis=}"; shift ;;
+                        --evidence) [[ $# -ge 2 ]] || die_usage; ev="$2"; shift 2 ;;
+                        --evidence=*) ev="${1#--evidence=}"; shift ;;
+                        *) die_usage ;;
+                    esac
+                done
+                # the key set, the number shape and the per-key ranges are usage errors here; the
+                # existence of --evidence is the perl layer's refusal (it reads the ledger)
+                case "$key" in
+                    supply_12m|revenue_growth|holder_share|discount_rate) ;;
+                    *) echo "error: --key 只能是 supply_12m、revenue_growth、holder_share 或 discount_rate: $key" >&2; exit 2 ;;
+                esac
+                # a number with the shape the ledger stores, plus the per-key range: one perl check
+                # for both, because the shell patterns cannot say "a decimal, maybe signed"
+                perl -e 'my ($k, $v) = @ARGV;
+                    exit 1 unless defined $v && $v =~ /\A-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?\z/;
+                    exit 2 if $k eq "supply_12m" && $v + 0 <= 0;
+                    exit 2 if $k eq "holder_share" && ($v + 0 < 0 || $v + 0 > 100);
+                    exit 2 if $k eq "discount_rate" && $v + 0 <= 0;
+                    exit 0' "$key" "$value"
+                rc=$?
+                if [[ "$rc" -eq 1 ]]; then echo "error: --value 不是数: $value" >&2; exit 2
+                elif [[ "$rc" -eq 2 ]]; then echo "error: --value 超出 $key 的取值范围: $value" >&2; exit 2
+                fi
+                case "$basis" in ''|*$'\t'*|*$'\n'*) refused "缺依据，或依据带制表符/换行，拒绝登记" ;; esac
+                exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" assumption add --key "$key" --value "$value" --basis "$basis" --evidence "$ev" ;;
+            scenario)
+                action="${1:-}"; shift
+                [[ "$action" == add ]] || die_usage
+                sname="" stext="" rev="" mult="" sfacts="" sclaims=""
+                while [[ $# -gt 0 ]]; do
+                    case "$1" in
+                        --name) [[ $# -ge 2 ]] || die_usage; sname="$2"; shift 2 ;;
+                        --name=*) sname="${1#--name=}"; shift ;;
+                        --text) [[ $# -ge 2 ]] || die_usage; stext="$2"; shift 2 ;;
+                        --text=*) stext="${1#--text=}"; shift ;;
+                        --revenue) [[ $# -ge 2 ]] || die_usage; rev="$2"; shift 2 ;;
+                        --revenue=*) rev="${1#--revenue=}"; shift ;;
+                        --multiple) [[ $# -ge 2 ]] || die_usage; mult="$2"; shift 2 ;;
+                        --multiple=*) mult="${1#--multiple=}"; shift ;;
+                        --facts) [[ $# -ge 2 ]] || die_usage; sfacts="$2"; shift 2 ;;
+                        --facts=*) sfacts="${1#--facts=}"; shift ;;
+                        --claims) [[ $# -ge 2 ]] || die_usage; sclaims="$2"; shift 2 ;;
+                        --claims=*) sclaims="${1#--claims=}"; shift ;;
+                        *) die_usage ;;
+                    esac
+                done
+                case "$sname" in
+                    bear|base|bull) ;;
+                    *) echo "error: --name 只能是 bear、base 或 bull: $sname" >&2; exit 2 ;;
+                esac
+                # the ratios are positive numbers (a base scenario pins both at 1) and one citation
+                # list must be given; those are usage errors, a missing or tab-bearing text is a refusal
+                perl -e 'my ($rev, $mult, $name) = @ARGV;
+                    for my $v ($rev, $mult) { exit 2 unless defined $v && $v =~ /\A[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?\z/ && $v + 0 > 0 }
+                    exit 2 if $name eq "base" && ($rev + 0 != 1 || $mult + 0 != 1);
+                    exit 0' "$rev" "$mult" "$sname" || { echo "error: --revenue/--multiple 要是正数（中性情景两个都是 1）: $rev $mult" >&2; exit 2; }
+                [[ -n "$sfacts" || -n "$sclaims" ]] || die_usage
+                case "$stext" in ''|*$'\t'*|*$'\n'*) refused "缺经营假设，或假设带制表符/换行，拒绝登记" ;; esac
+                case "$sfacts$sclaims" in *$'\t'*|*$'\n'*) refused "引用清单带制表符/换行，拒绝登记" ;; esac
+                exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" scenario add --name "$sname" --text "$stext" --revenue "$rev" --multiple "$mult" --facts "$sfacts" --claims "$sclaims" ;;
+            ruling)
+                action="${1:-}"; shift
+                [[ "$action" == add ]] || die_usage
+                follow="" reason=""
+                while [[ $# -gt 0 ]]; do
+                    case "$1" in
+                        --follow) [[ $# -ge 2 ]] || die_usage; follow="$2"; shift 2 ;;
+                        --follow=*) follow="${1#--follow=}"; shift ;;
+                        --reason) [[ $# -ge 2 ]] || die_usage; reason="$2"; shift 2 ;;
+                        --reason=*) reason="${1#--reason=}"; shift ;;
+                        *) die_usage ;;
+                    esac
+                done
+                case "$follow" in
+                    1|2) ;;
+                    *) echo "error: --follow 只能是 1 或 2: $follow" >&2; exit 2 ;;
+                esac
+                case "$reason" in ''|*$'\t'*|*$'\n'*) refused "缺原因，或原因带制表符/换行，拒绝登记" ;; esac
+                exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" ruling add --follow "$follow" --reason "$reason" ;;
+            valuation)
+                # the run id is shifted off already: nothing left is the calc, a --done left is the gate
+                if [[ $# -eq 0 ]]; then
+                    exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" calc
+                elif [[ $# -eq 1 && "$1" == "--done" ]]; then
+                    exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" gate
+                else
+                    die_usage
+                fi ;;
         esac ;;
     *) die_usage ;;
 esac

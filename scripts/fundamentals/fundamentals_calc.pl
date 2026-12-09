@@ -8,8 +8,8 @@
 use strict;
 use warnings;
 use JSON::PP ();
-use Ledger qw(table_get table_upsert state_get state_set facts_rows claims_rows claims_append write_atomic reseal utc_now utc_from_epoch);
-use Fetch qw(fetch fetch_json);
+use Ledger qw(table_get table_upsert state_get state_set facts_rows claims_rows claims_append write_atomic reseal utc_now);
+use DefiLlama qw(tvl_probe chart_points);
 
 my $usage = "usage: fundamentals_calc.pl <run dir> [--llama <slug> --basis <basis>]\n"
           . "       fundamentals_calc.pl <run dir> --done\n";
@@ -95,13 +95,10 @@ if ($slug eq '') {
 
 # the current TVL request validates the slug: 404 (any 4xx) or a non-number body means the slug is wrong
 my $tvl_url = "https://api.llama.fi/tvl/$slug";
-my $f_tvl = fetch($run, 'llama_tvl', $tvl_url);
+my $f_tvl = tvl_probe($run, $slug, 'llama_tvl');
 my $tvl_value;
 if ($f_tvl->{class} eq 'ok') {
-    my $body = $f_tvl->{body};
-    $body =~ s/\A\s+//;
-    $body =~ s/\s+\z//;
-    if (defined num_of($body)) { $tvl_value = num_of($body) }
+    if (defined $f_tvl->{value}) { $tvl_value = $f_tvl->{value} }
     elsif ($opt_llama ne '') {
         gate_fail("协议标识 $slug 的 TVL 响应不是数字（检索范围内未发现），不登记协议标识、不入账；换一个 --llama <协议标识> 重试");
     }
@@ -131,32 +128,10 @@ else {
 for my $pair (['fees', 'llama_fees', 'dailyFees', '协议费用（毛费用）'],
               ['revenue', 'llama_revenue', 'dailyRevenue', '协议收入']) {
     my ($name, $raw, $dt, $koujing) = @$pair;
-    my $f = fetch_json($run, $raw, "https://api.llama.fi/summary/fees/$slug?dataType=$dt");
-    my $ep = "/summary/fees/$slug?dataType=$dt";
-    my ($vals, $last_ep, $reason) = (undef, undef, '');
-    if ($f->{class} ne 'ok') {
-        $reason = $f->{reason};
-    }
-    else {
-        my $doc = $f->{doc};
-        my $chart = ref($doc) eq 'HASH' ? $doc->{totalDataChart} : undef;
-        if (!$chart || ref($chart) ne 'ARRAY' || !@$chart) {
-            $reason = '检索范围内未发现（响应无 totalDataChart）';
-        }
-        else {
-            my @v;
-            my $bad;
-            for my $p (@$chart) {
-                if (ref($p) ne 'ARRAY' || @$p < 2
-                    || !defined num_of($p->[0]) || !defined num_of($p->[1])) { $bad = 1; last }
-                push @v, num_of($p->[1]);
-                $last_ep = num_of($p->[0]);
-            }
-            if ($bad) { $reason = '检索范围内未发现（totalDataChart 的点不是 [unix 秒, 数值]）' }
-            else { $vals = \@v }
-        }
-    }
-    my $asof = defined $last_ep ? utc_from_epoch($last_ep) : $NOW;
+    my $p = chart_points($run, $slug, $dt, $raw);
+    my $ep = $p->{endpoint};
+    my ($vals, $reason) = ($p->{vals}, $p->{reason});
+    my $asof = defined $p->{as_of} ? $p->{as_of} : $NOW;
     for my $w (['30d', 30], ['1y', 365]) {
         my ($suf, $need) = @$w;
         if (!defined $vals) {

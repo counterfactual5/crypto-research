@@ -9,13 +9,18 @@
 # Exit: 0 ok or 源不可用 | 3 nothing to verify or nothing confirmed. One write pass, one reseal.
 use strict;
 use warnings;
-use Ledger qw(claims_rows claims_pad claims_import_verify state_set reseal);
+use Ledger qw(claims_rows claims_pad claims_import_verify state_get state_set reseal);
 
 my $usage = "usage: verify_calc.pl <run dir>\n";
 my $run = shift @ARGV or die $usage;
 die "verify_calc: $run is not a run directory\n" unless -d $run;
 
 sub gate_fail { print STDERR "GATE: $_[0]\n"; exit 3 }
+
+# the verdict freezes with the thesis stage: once that stage is done, verify writes nothing (the
+# valuation and the report read exactly this verdict, docs/design/pipeline.md §3)
+gate_fail('论点阶段已完成，核验结果不再改写；要补做核验，另起一个新运行')
+    if (state_get($run, 'thesis') // '') eq 'done';
 
 my $entry = $ENV{CR_RESEARCH_CMD} // '';
 die "verify_calc: no research command configured (CR_RESEARCH_CMD)\n" if $entry eq '';
