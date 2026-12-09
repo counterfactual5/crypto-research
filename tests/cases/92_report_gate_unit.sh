@@ -1,0 +1,343 @@
+# 92_report_gate_unit.sh — the report gate (report <运行编号> --done and --check) on runs carried to
+# 风险完成 (state seeded straight through Ledger.pm): before REPORT.md exists --check says so; each of
+# the seven gate items refuses with exit 3, names its own line and does not set the stage done, and
+# passes once fixed — the missing chapter-1 text (named with the command that fixes it), the coverage
+# block removed by hand (--check), a number the ledger does not hold (rounding to the written decimals,
+# the 万/亿 conversion, the whole-word boundary 199 against a ledger 99, self-written numbers checked
+# next to placeholders, the [推断] paragraph exemption, the fix line verbatim), a dangling [n99] and a
+# chapter 10 out of step with the body both ways, a scenario without its signpost and a rating word off
+# its band on a ledger forged through Ledger.pm (the 无法评级 rating skips the band check), the causal
+# sentence in chapter 4 while |z_1d| < 2 (a placeholder price does not count, [推断] passes, z = 2.5
+# passes, z = n.d. counts as below 2), the missing closing sentence; --check passes on a fresh render,
+# names the line of a hand-changed digit, and the after-done writes exit 3 with the ledger untouched
+# while the two readers exit 0; next hands over to the report gate before it and stops at the verbatim
+# DONE: line after it; one byte changed in narrative.tsv makes report exit 12. Expected values are
+# hand-copied from docs/design/pipeline.md §3 (the sixth command surface, the seven gate items).
+# Offline: the ledger is seeded through Ledger.pm, no fetches, no research.
+ctl="$(cr_root)/scripts/crypto_research_ctl.sh"
+tmp="$(cr_tmp)"
+home="$tmp/home"
+export CRYPTO_RESEARCH_HOME="$home"
+export CRYPTO_RESEARCH_FETCH="$tmp/no-such-fetch.sh"           # nothing here fetches
+export CRYPTO_RESEARCH_RESEARCH="$tmp/absent/research_ctl.sh"  # verify records 源不可用 without research
+
+chap() { awk -v h="## $2. " 'index($0, h) == 1 { on = 1; next } on && /^## / { exit } on' "$RUN_DIR/REPORT.md"; }
+state_of() { awk -F'\t' -v s="$1" '$1 == s { print $2; exit }' "$RUN_DIR/state.tsv"; }
+seed() { # a fresh run carried to 风险完成 with a gate-passing ledger except the chapters' text
+    cr_run bash "$ctl" init "报告闸门单测" --asset HYPE
+    RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"; RUN_DIR="$home/$RUN_ID"
+    perl -I"$CR_ROOT/scripts/ledger" -e '
+        use Ledger qw(facts_upsert claims_append judgments_append judgments_set_state state_set reseal);
+        my ($run, $with_sign) = @ARGV;
+        my $TS = "2026-12-09T00:00:00Z";
+        facts_upsert($run,
+            ["price", 55, "USD", "测算", "-", $TS, $TS, "inputs: price_binance,price_coingecko,price_llama"],
+            ["tp_target", 66, "USD", "测算", "-", $TS, $TS, "inputs: tp_method1,tp_method2"],
+            ["tp_divergence", 12.4, "%", "测算", "-", $TS, $TS, "inputs: tp_method1,tp_method2"],
+            ["upside_base", 20, "%", "测算", "-", $TS, $TS, "inputs: tp_base,price"],
+            ["tp_bear", 50, "USD", "测算", "-", $TS, $TS, "inputs: tp_target,revenue,multiple"],
+            ["tp_base", 66, "USD", "测算", "-", $TS, $TS, "inputs: tp_target,revenue,multiple"],
+            ["tp_bull", 80, "USD", "测算", "-", $TS, $TS, "inputs: tp_target,revenue,multiple"],
+            ["fdv", 15000000000, "USD", "测算", "-", $TS, $TS, "inputs: circ_supply"],
+            ["ath", 99, "USD", "测算", "-", $TS, $TS, "inputs: closes"],
+            ["z_1d", 0.5, "-", "测算", "-", $TS, $TS, "inputs: closes"]);
+        claims_append($run, ["inflation", "年化排放约 2.7%", "https://docs.example/hip", "-", "已确认"]);
+        judgments_append($run,
+            ["thesis", "-", "论点一：费用增长支撑估值", "-", "-", "-", "-", "-", "-", "c01", "-", $TS],
+            ["signpost", "t01", "-", "近 30 天协议费用", "低于 1 亿美元", "每月 5 日公布后", "-", "-", "-", "t01", "-", $TS],
+            ["catalyst", "-", "下一次解锁", "-", "-", "-", "2027-03-01", "https://docs.example/unlock", "medium", "-", "-", $TS],
+            ["scenario", "-", "bear：费用与收入下滑两成", "revenue,multiple", "0.8,0.8", "12 个月后", "-", "-", "-", "tvl", "-", $TS],
+            ["scenario", "-", "base：延续现状", "revenue,multiple", "1,1", "12 个月后", "-", "-", "-", "tvl", "-", $TS],
+            ["scenario", "-", "bull：各增两成", "revenue,multiple", "1.25,1.2", "12 个月后", "-", "-", "-", "tvl", "-", $TS],
+            ["signpost", "b02", "-", "流通市值", "回到 80 亿美元", "12 个月后", "-", "-", "-", "b02", "-", $TS],
+            ["signpost", "b03", "-", "流通市值", "涨到 95 亿美元", "12 个月后", "-", "-", "-", "b03", "-", $TS],
+            ["ruling", "-", "目标价跟第 1 法；另一法折价的原因：费用口径更保守", "tp_method1,tp_method2", "1", "-", "-", "-", "-", "tp_method1;tp_method2", "-", $TS],
+            ["rating", "-", "买入（目标空间 20%）；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）", "upside_base", "20", "12 个月后", "-", "docs/SPEC.md:77", "-", "tp_base;price", "草稿，待分析师确认", $TS]);
+        judgments_append($run, ["signpost", "b01", "-", "近 30 天费用", "跌破 900 万美元", "季度披露后", "-", "-", "-", "b01", "-", $TS]) if $with_sign eq "with";
+        state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
+        state_set($run, "thesis_verify", "ok");
+        reseal($run);
+    ' "$RUN_DIR" "${1:-with}"
+}
+
+# ---- run A: the seven items one by one
+seed with
+cr_run bash "$ctl" report "$RUN_ID" --check
+cr_rc "before any render --check exits 3" 3
+cr_out "--check says REPORT.md is not rendered yet" '还没渲染：先执行 report'
+cr_run bash "$ctl" next "$RUN_ID"
+cr_out "after 风险完成 next names the report stage" '^阶段：报告（十章报告与执行卡）$'
+cr_eq "next hands over to the report gate" "NEXT: bash scripts/crypto_research_ctl.sh report $RUN_ID --done" \
+    "$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+
+# item 1: the missing chapter-1 text
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "with no chapter text --done exits 3" 3
+cr_out "the gate names the missing chapter 1" '第 1 章没有文字'
+cr_out "the gate gives the command that fixes it" "narrative $RUN_ID set --chapter 1 --text"
+cr_eq "the refused gate did not set the stage done" "" "$(state_of report)"
+
+# item 3: a number the ledger does not hold, its fix line verbatim
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：评级 {{judgments:v01}}。目标价 98 美元。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "a chapter number off the ledger exits 3" 3
+cr_out "the gate names 98 美元 with its chapter" '第 1 章：.*98 美元 对不上账本'
+cr_out "the fix line is the contract's verbatim" \
+    '里的 98 美元 对不上账本——改法：换成 \{\{facts:<键>\}\} 这样的占位引用，或删掉；或把这一段标为 \[推断\]'
+cr_eq "the refused gate still did not set the stage done" "" "$(state_of report)"
+cr_out "the quoted snippet is the sentence holding the number" '第 1 章：「目标价 98 美元。」里的 98 美元 对不上账本'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "目标价 98 美元。评级草稿见下表。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_out "the snippet stops at the sentence's end, not the chapter's" '第 1 章：「目标价 98 美元。」里的 98 美元 对不上账本'
+cr_no_out "the sentence after the number is not quoted" '「目标价 98 美元。评级草稿见下表。」'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "一二三四五六七八九十甲乙丙目标价 98 美元。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_out "a long sentence is cut at a character boundary, never inside a character" \
+    '第 1 章：「一二三四五六七八九十甲乙丙…」里的 98 美元 对不上账本'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：评级 {{judgments:v01}}。目标价 98 美元。"
+
+# item 6 blocks from here on: the causal sentence keeps --done at 3 while chapter 1's numbers
+# are walked through their boundaries, so no boundary test can complete the stage by accident
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 4 --text "收报 55 美元，因为资金流入。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "a causal sentence in chapter 4 while z is small exits 3" 3
+cr_out "the gate names the causal sentence" '第 4 章在常态离散内替涨跌编了原因：「收报 55 美元，因为资金流入。」'
+cr_out "the causal line gives the contract's fix" '——改法：删掉因果句，或把这一段标为 \[推断\]'
+cr_eq "the causal refusal did not set the stage done" "" "$(state_of report)"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 4 --text "收报 55 美元，由于资金流入。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_out "由于 is a causal word too" '常态离散内替涨跌编了原因：「收报 55 美元，由于资金流入。」'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 4 --text "资金流入导致收报 55 美元。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_out "导致 is a causal word too" '常态离散内替涨跌编了原因：「资金流入导致收报 55 美元。」'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 4 --text "因为资金流入，成交放大了 3 倍。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_no_out "a causal sentence without a price or percentage number is not the gate's business" '常态离散'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 4 --text "收报 55 美元，因为资金流入。"
+
+# item 3's boundaries: rounding, the 万/亿 scale, the whole word, the [推断] paragraph
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "现价 55 美元。分歧 12 %。估值 150 亿美元。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_no_out "55 against 55, 12 against 12.4 rounded, 150 亿美元 against 15e9 all match" '对不上账本'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "分歧 13 %。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_out "13 does not match 12.4 rounded to the integer" '13 % 对不上账本'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "估值 151 亿美元。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_out "151 亿美元 does not match the 1.5e10 fdv" '151 亿美元 对不上账本'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "历史高点 199 美元。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_out "199 美元 does not match a ledger 99 (whole word)" '199 美元 对不上账本'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "历史高点 99 美元。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_no_out "99 美元 matches the ledger's own 99" '99 美元 对不上账本'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "示意价格 98 美元，仅作说明。[推断]"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_no_out "a paragraph marked [推断] is exempt from the number check" '98 美元 对不上账本'
+
+# item 6's own boundaries, chapter 1 kept off the ledger so the stage cannot complete
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：评级 {{judgments:v01}}；{{claims:c01}}。目标价 98 美元。"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 4 --text "收报 {{facts:price}}，因为资金流入。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_no_out "a causal sentence citing the price through a placeholder is not flagged" '常态离散'
+cr_out "that run still refuses on the off-ledger number" '98 美元 对不上账本'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 4 --text "收报 55 美元，因为资金流入。[推断]"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_no_out "the causal paragraph marked [推断] passes" '常态离散'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 4 --text "收报 55 美元，因为资金流入。"
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    facts_upsert($run, ["z_1d", 1.5, "-", "测算", "-", "2026-12-09T00:00:00Z", "2026-12-09T00:00:00Z", "inputs: closes"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_out "z at 1.5 is still inside the ordinary range and the sentence is flagged" '常态离散'
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    facts_upsert($run, ["z_1d", 2, "-", "测算", "-", "2026-12-09T00:00:00Z", "2026-12-09T00:00:00Z", "inputs: closes"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_no_out "z at exactly 2 is outside and the sentence passes" '常态离散'
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    facts_upsert($run, ["z_1d", 2.5, "-", "测算", "-", "2026-12-09T00:00:00Z", "2026-12-09T00:00:00Z", "inputs: closes"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_no_out "the same sentence passes once z is 2.5" '常态离散'
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    facts_upsert($run, ["z_1d", "n.d.", "-", "测算", "-", "2026-12-09T00:00:00Z", "2026-12-09T00:00:00Z", "历史不足（现有 3 根，需要 90 根）"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_out "z at n.d. counts as below 2 and the sentence is flagged again" '常态离散'
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    facts_upsert($run, ["z_1d", 0.5, "-", "测算", "-", "2026-12-09T00:00:00Z", "2026-12-09T00:00:00Z", "inputs: closes"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 4 --text "行情测算项见下表。"
+
+# item 4: a dangling [n99]
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。引用 [n99]。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_out "a dangling [n99] is named" '悬空引用：\[n99\] 不在来源表里'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
+
+# item 5: a scenario without its signpost, then a rating word off its band (Ledger.pm forgeries)
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(write_atomic reseal);
+    my ($run) = @ARGV;
+    my @rows = grep { ($_->[0] // "") ne "s04" } map { [split /\t/] } grep { chomp; 1 } do {
+        open my $h, "<", "$run/judgments.tsv" or die; my $t = do { local $/; <$h> }; close $h; split /\n/, $t };
+    write_atomic("$run/judgments.tsv", join("", map { join("\t", @$_) . "\n" } @rows));
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_out "a scenario whose signpost was removed is named" '情景 b01 没有路标'
+cr_eq "the forged-ledger refusal did not set the stage done" "" "$(state_of report)"
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(judgments_append reseal);
+    my ($run) = @ARGV;
+    judgments_append($run, ["signpost", "b01", "-", "近 30 天费用", "跌破 900 万美元", "季度披露后", "-", "-", "-", "b01", "-", "2026-12-09T00:00:00Z"]);
+    reseal($run);
+' "$RUN_DIR"
+perl -pi -e 'if (/trating\t/ || /\t买入（目标空间 20%）/) { s/买入（目标空间 20%）/减持（目标空间 20%）/ }' "$RUN_DIR/judgments.tsv"
+perl -I"$CR_ROOT/scripts/ledger" -e 'use Ledger qw(reseal); reseal($ARGV[0]);' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_out "a rating word off its own band is named" '评级与评级带不一致'
+perl -pi -e 'if (/\t减持（目标空间 20%）/) { s/减持（目标空间 20%）/无法评级（两法都没有结果）/ }' "$RUN_DIR/judgments.tsv"
+perl -I"$CR_ROOT/scripts/ledger" -e 'use Ledger qw(reseal); reseal($ARGV[0]);' "$RUN_DIR"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：评级 {{judgments:v01}}；{{claims:c01}}。目标价 98 美元。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_no_out "a 无法评级 rating skips the band check" '评级与评级带不一致'
+cr_out "the skip still refuses on the off-ledger number, stage not done" '98 美元 对不上账本'
+cr_eq "still not done" "" "$(state_of report)"
+
+# ---- run A's gate passes: 报告完成, the stage done, next stops at the verbatim DONE:
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "with every item fixed --done exits 0" 0
+cr_out "the pass prints 报告完成" '^报告完成$'
+cr_eq "state records report done" "done" "$(state_of report)"
+cr_run bash "$ctl" report "$RUN_ID" --check
+cr_rc "--check passes on the freshly rendered file" 0
+cr_run bash "$ctl" next "$RUN_ID"
+cr_eq "next stops at the verbatim DONE: line" "DONE: 报告完成，七个阶段都已过闸" "$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+
+# ---- after 报告完成 the writers exit 3 with the ledger untouched, the readers stay at 0
+sig="$(cat "$RUN_DIR/seal")"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "事后改的第 1 章"
+cr_rc "narrative set after 报告完成 exits 3" 3
+cr_out "the after-done refusal says to start a new run" '另起一个新运行'
+cr_run bash "$ctl" execution "$RUN_ID" set --thesis t01 --entry 50 --entry-facts price --stop 45 --stop-facts s01 --recheck e01
+cr_rc "execution set after 报告完成 exits 3" 3
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "--done after 报告完成 exits 3" 3
+cr_eq "the after-done refusals left the ledger untouched" "$sig" "$(cat "$RUN_DIR/seal")"
+cr_run bash "$ctl" report "$RUN_ID"
+cr_rc "report still renders after 报告完成" 0
+cr_run bash "$ctl" report "$RUN_ID" --check
+cr_rc "--check still exits 0 after 报告完成" 0
+
+# ---- --check catches the hand-edited file, naming the item or the line
+cp -p "$RUN_DIR/REPORT.md" "$tmp/report_a.md"
+grep -v '^覆盖范围：' "$tmp/report_a.md" > "$RUN_DIR/REPORT.md"
+cr_run bash "$ctl" report "$RUN_ID" --check
+cr_rc "removing the coverage line makes --check exit 3" 3
+cr_out "--check names the missing coverage block" '第 9 章缺覆盖范围块'
+cp -p "$tmp/report_a.md" "$RUN_DIR/REPORT.md"
+perl -pi -e 'if (/现价 \| 55 美元/) { s/55 美元/56 美元/ }' "$RUN_DIR/REPORT.md"
+cr_run bash "$ctl" report "$RUN_ID" --check
+cr_rc "a hand-changed number makes --check exit 3" 3
+cr_out "--check names the line that differs" '不一致（第 [0-9]+ 行）'
+cp -p "$tmp/report_a.md" "$RUN_DIR/REPORT.md"
+perl -0pi -e 's/(## 10\. 来源\n)/${1}[n05] 〔二手〕- · 伪来源 · 发布日 -；检索于 2026-12-09 · -\n/' "$RUN_DIR/REPORT.md"
+cr_run bash "$ctl" report "$RUN_ID" --check
+cr_rc "an extra source line in chapter 10 makes --check exit 3" 3
+cr_out "the mismatch names the extra source" '不一致：多出 n05'
+cp -p "$tmp/report_a.md" "$RUN_DIR/REPORT.md"
+grep -v '^\[n01\]' "$tmp/report_a.md" > "$RUN_DIR/REPORT.md"
+cr_run bash "$ctl" report "$RUN_ID" --check
+cr_out "a removed source line is named as missing" '不一致：缺 n01'
+cp -p "$tmp/report_a.md" "$RUN_DIR/REPORT.md"
+perl -0pi -e 's/\n研究记录，不构成投资建议\n\z/\n仅供参考\n/' "$RUN_DIR/REPORT.md"
+cr_run bash "$ctl" report "$RUN_ID" --check
+cr_out "a changed closing line is named" '报告末尾缺「研究记录，不构成投资建议」'
+cp -p "$tmp/report_a.md" "$RUN_DIR/REPORT.md"
+grep -v '^## 3\. 代币经济学$' "$tmp/report_a.md" > "$RUN_DIR/REPORT.md"
+cr_run bash "$ctl" report "$RUN_ID" --check
+cr_rc "a hand-removed heading makes --check exit 3" 3
+cr_out "--check names the missing chapter" '报告缺第 3 章'
+cp -p "$tmp/report_a.md" "$RUN_DIR/REPORT.md"
+cr_run bash "$ctl" report "$RUN_ID" --check
+cr_rc "the restored file passes --check again" 0
+
+# ---- one byte changed in narrative.tsv: LEDGER TAMPER
+perl -0pi -e 'substr($_, 0, 1) = (substr($_, 0, 1) eq "1" ? "2" : "1")' "$RUN_DIR/narrative.tsv"
+cr_run bash "$ctl" report "$RUN_ID"
+cr_rc "a tampered narrative.tsv makes report exit 12" 12
+cr_out "report prints LEDGER TAMPER" 'LEDGER TAMPER'
+cr_run bash "$ctl" report "$RUN_ID" --check
+cr_rc "a tampered narrative.tsv makes --check exit 12" 12
+cr_run bash "$ctl" next "$RUN_ID"
+cr_rc "a tampered narrative.tsv makes next exit 12" 12
+perl -0pi -e 'substr($_, 0, 1) = (substr($_, 0, 1) eq "1" ? "2" : "1")' "$RUN_DIR/narrative.tsv"
+cr_run bash "$ctl" report "$RUN_ID" --check
+cr_rc "the restored table passes --check again" 0
+
+# ---- run B: the gate refuses a scenario without its signpost, then passes once it has one
+seed without
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_out "run B's b01 without a signpost is named" '情景 b01 没有路标'
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(judgments_append reseal);
+    my ($run) = @ARGV;
+    judgments_append($run, ["signpost", "b01", "-", "近 30 天费用", "跌破 900 万美元", "季度披露后", "-", "-", "-", "b01", "-", "2026-12-09T00:00:00Z"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "run B passes once the signpost is in" 0
+cr_out "run B prints 报告完成" '^报告完成$'
+
+# ---- run C: a signpost that was superseded does not cover its scenario
+seed without
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑。"
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(judgments_append judgments_set_state reseal);
+    my ($run) = @ARGV;
+    my ($s) = judgments_append($run, ["signpost", "b01", "-", "近 30 天费用", "跌破 900 万美元", "季度披露后", "-", "-", "-", "b01", "-", "2026-12-09T00:00:00Z"]);
+    judgments_set_state($run, $s, "已被 s99 取代");
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_out "a superseded signpost does not cover its scenario" '情景 b01 没有路标'
+
+# ---- run D: a rating row whose content reads as no band and no space
+seed with
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑。"
+perl -pi -e 's/买入（目标空间 20%）；评级口径: [^\t]*/评级待定/' "$RUN_DIR/judgments.tsv"
+perl -I"$CR_ROOT/scripts/ledger" -e 'use Ledger qw(reseal); reseal($ARGV[0]);' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "a rating row that reads as no band refuses the gate" 3
+cr_out "that row is named with its text" '评级与评级带不一致（v01 的内容读不出档位与目标空间：评级待定）'
+
+# ---- run E: the number check reads chapter 7 too, and the causal gate chapter 4 only
+seed with
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑。"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 7 --text "前十大地址占 73%。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "an off-ledger number in chapter 7 refuses the gate" 3
+cr_out "the number is named with its chapter" '第 7 章：「前十大地址占 73%。」里的 73 % 对不上账本'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 7 --text "收报 55 美元，因为资金流入。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_no_out "a causal sentence in another chapter is not the causal gate's business" '常态离散'
+cr_rc "run E passes without the causal complaint" 0

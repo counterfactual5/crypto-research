@@ -35,6 +35,10 @@ usage: crypto_research_ctl.sh init "<问题>" --asset <ticker>
        crypto_research_ctl.sh risk <运行编号> cover --category <类别> --state <检索范围内未发现|源不可用> --checked "<实际查过的来源>"
        crypto_research_ctl.sh risk <运行编号> | --done
        crypto_research_ctl.sh sources <运行编号>
+       crypto_research_ctl.sh narrative <运行编号> set --chapter <1-7> --text "<文字>"
+       crypto_research_ctl.sh narrative <运行编号>
+       crypto_research_ctl.sh execution <运行编号> set --thesis <t 编号> --entry "<价格区间>" --entry-facts <事实 key,…> --stop <止损价> --stop-facts <事实 key 或 s 编号,…> --recheck <e 编号或 s 编号>
+       crypto_research_ctl.sh report <运行编号> [--check | --done]
        crypto_research_ctl.sh facts <运行编号>
        crypto_research_ctl.sh version | help
 EOF
@@ -131,15 +135,15 @@ case "$sub" in
         [[ "${#ticker}" -le 20 ]] || { echo "error: ticker 只能是 1-20 个字母或数字: $ticker" >&2; exit 2; }
         lock_take "$home/.lock" # the home lock guards the run id allocation
         ledger_out init "$home" "$q" "$ticker" ;;
-    next|scope|market|facts|fundamentals|claim|verify|thesis|signpost|catalyst|peer|assumption|scenario|ruling|valuation|risk|sources)
+    next|scope|market|facts|fundamentals|claim|verify|thesis|signpost|catalyst|peer|assumption|scenario|ruling|valuation|risk|narrative|execution|report|sources)
         case "$sub" in
             next|market|facts|verify) [[ $# -eq 1 ]] || die_usage ;;
             scope) [[ $# -ge 1 && $# -le 3 ]] || die_usage ;;
             fundamentals) [[ $# -ge 1 ]] || die_usage ;;
-            valuation) [[ $# -ge 1 && $# -le 2 ]] || die_usage ;;
-            risk) [[ $# -ge 1 ]] || die_usage ;;
+            valuation|report) [[ $# -ge 1 && $# -le 2 ]] || die_usage ;;
+            risk|narrative) [[ $# -ge 1 ]] || die_usage ;;
             sources) [[ $# -eq 1 ]] || die_usage ;;
-            claim|thesis|signpost|catalyst|peer|assumption|scenario|ruling) [[ $# -ge 2 ]] || die_usage ;;
+            claim|thesis|signpost|catalyst|peer|assumption|scenario|ruling|execution) [[ $# -ge 2 ]] || die_usage ;;
         esac
         run_id="$1"; shift
         run_dir_of "$run_id"
@@ -203,9 +207,16 @@ case "$sub" in
                     echo "NEXT: bash scripts/crypto_research_ctl.sh risk $run_id --done"
                     exit 0
                 fi
-                # every implemented stage is done: one DONE: line that says what was completed and that
-                # the stages after it are not built yet (docs/design/pipeline.md §3)
-                echo "DONE: 风险完成，R5 到此为止（报告尚未实现）" ;;
+                # the report stage: the chapters' narrative, the execution card, then the gate that
+                # renders and checks in one command
+                rep="$(printf '%s\n' "$st" | awk -F'\t' '$1 == "report" { print $2; exit }')"
+                if [[ "$rep" != "done" ]]; then
+                    echo "阶段：报告（十章报告与执行卡）"
+                    echo "NEXT: bash scripts/crypto_research_ctl.sh report $run_id --done"
+                    exit 0
+                fi
+                # every implemented stage is done: the pipeline is complete
+                echo "DONE: 报告完成，七个阶段都已过闸" ;;
             scope)
                 opt_id=""
                 if [[ $# -eq 2 && "$1" == "--id" ]]; then opt_id="$2"
@@ -578,6 +589,75 @@ case "$sub" in
             sources)
                 # the sources table as the ledger holds it (nothing printed when it does not exist yet)
                 exec bash "$here/scripts/risk/risk.sh" "$RUN_DIR" sources ;;
+            narrative)
+                # nothing left is the list, a `set` left writes one chapter. The chapter range and the
+                # empty-or-broken text are checked here and again in the perl (two layers validate);
+                # whether the placeholders point at anything is the perl's to say.
+                if [[ $# -eq 0 ]]; then
+                    exec bash "$here/scripts/report/report.sh" "$RUN_DIR" narr list
+                fi
+                [[ "${1:-}" == set ]] || die_usage
+                shift
+                nch="" ntext=""
+                while [[ $# -gt 0 ]]; do
+                    case "$1" in
+                        --chapter) [[ $# -ge 2 ]] || die_usage; nch="$2"; shift 2 ;;
+                        --chapter=*) nch="${1#--chapter=}"; shift ;;
+                        --text) [[ $# -ge 2 ]] || die_usage; ntext="$2"; shift 2 ;;
+                        --text=*) ntext="${1#--text=}"; shift ;;
+                        *) die_usage ;;
+                    esac
+                done
+                case "$nch" in
+                    [1-7]) ;;
+                    *) echo "error: --chapter 只能是 1 到 7（第 8 到 10 章由脚本渲染）: $nch" >&2; exit 2 ;;
+                esac
+                case "$ntext" in ''|*$'\t'*|*$'\n'*) refused "章文字为空或带制表符/换行，拒绝登记" ;; esac
+                exec bash "$here/scripts/report/report.sh" "$RUN_DIR" narr set --chapter "$nch" --text "$ntext" ;;
+            execution)
+                [[ "${1:-}" == set ]] || die_usage
+                shift
+                xth="" xentry="" xef="" xstop="" xsf="" xre=""
+                while [[ $# -gt 0 ]]; do
+                    case "$1" in
+                        --thesis) [[ $# -ge 2 ]] || die_usage; xth="$2"; shift 2 ;;
+                        --thesis=*) xth="${1#--thesis=}"; shift ;;
+                        --entry) [[ $# -ge 2 ]] || die_usage; xentry="$2"; shift 2 ;;
+                        --entry=*) xentry="${1#--entry=}"; shift ;;
+                        --entry-facts) [[ $# -ge 2 ]] || die_usage; xef="$2"; shift 2 ;;
+                        --entry-facts=*) xef="${1#--entry-facts=}"; shift ;;
+                        --stop) [[ $# -ge 2 ]] || die_usage; xstop="$2"; shift 2 ;;
+                        --stop=*) xstop="${1#--stop=}"; shift ;;
+                        --stop-facts) [[ $# -ge 2 ]] || die_usage; xsf="$2"; shift 2 ;;
+                        --stop-facts=*) xsf="${1#--stop-facts=}"; shift ;;
+                        --recheck) [[ $# -ge 2 ]] || die_usage; xre="$2"; shift 2 ;;
+                        --recheck=*) xre="${1#--recheck=}"; shift ;;
+                        *) die_usage ;;
+                    esac
+                done
+                # the shapes of --entry, --stop and --thesis are usage errors here; which keys and ids
+                # exist is the perl layer's refusal (it reads the ledger)
+                [[ -n "$xth" && -n "$xentry" && -n "$xef" && -n "$xstop" && -n "$xsf" && -n "$xre" ]] || die_usage
+                perl -e 'my ($e, $s, $t) = @ARGV;
+                    exit 1 unless defined $e && $e =~ /\A-?[0-9]+(\.[0-9]+)?(--?[0-9]+(\.[0-9]+)?)?\z/;
+                    exit 1 unless defined $s && $s =~ /\A-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?\z/;
+                    exit 1 unless defined $t && $t =~ /\At[0-9]{2}\z/;
+                    exit 0' "$xentry" "$xstop" "$xth" \
+                    || { echo "error: --entry 要是 数 或 数-数、--stop 要是数、--thesis 要是 t 加两位数字: $xentry $xstop $xth" >&2; exit 2; }
+                exec bash "$here/scripts/report/report.sh" "$RUN_DIR" exe set --thesis "$xth" --entry "$xentry" \
+                    --entry-facts "$xef" --stop "$xstop" --stop-facts "$xsf" --recheck "$xre" ;;
+            report)
+                # the run id is shifted off already: nothing left is a render, --check checks the file
+                # on disk, --done renders, checks and completes the stage
+                if [[ $# -eq 0 ]]; then
+                    exec bash "$here/scripts/report/report.sh" "$RUN_DIR" render
+                elif [[ $# -eq 1 && "$1" == "--check" ]]; then
+                    exec bash "$here/scripts/report/report.sh" "$RUN_DIR" check
+                elif [[ $# -eq 1 && "$1" == "--done" ]]; then
+                    exec bash "$here/scripts/report/report.sh" "$RUN_DIR" gate
+                else
+                    die_usage
+                fi ;;
         esac ;;
     *) die_usage ;;
 esac

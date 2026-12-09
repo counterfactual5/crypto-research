@@ -17,7 +17,7 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 ## 启动三步
 
 1. `bash scripts/crypto_research_ctl.sh init "<问题原话>" --asset <ticker>`
-2. `bash scripts/crypto_research_ctl.sh next <运行编号>`（末行 `NEXT:` 照抄执行；末行 `DONE:` 即已实现范围——至风险阶段——走完）
+2. `bash scripts/crypto_research_ctl.sh next <运行编号>`（末行 `NEXT:` 照抄执行；末行 `DONE: 报告完成，七个阶段都已过闸` 即七个阶段走完）
 3. `bash scripts/crypto_research_ctl.sh facts <运行编号>`（每个数字的来源、端点与取数时间）
 
 ## 阶段
@@ -30,9 +30,9 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 | 论点 | 论点、路标、催化日历，主张经 research 核验后导入 | 每条论点有已核验主张与路标 | 已实现 |
 | 估值 | 同业倍数、两法、三情景、评级 | 两法各有结果或明示 `源不可用` | 已实现 |
 | 风险 | 七类风险扫描 | 七类每类有发现、覆盖行或脚本行 | 已实现 |
-| 报告 | 渲染报告与执行卡 | 报告闸门全过 | 未实现 |
+| 报告 | 渲染报告与执行卡 | 报告闸门七项全过 | 已实现 |
 
-论点阶段完成（打印 `论点完成`）后 `verify` 不再改写核验结果；估值阶段完成（打印 `估值完成`）后估值命令一律拒绝改写账本，`next` 接着给风险闸门；风险阶段完成（打印 `风险完成`）后风险写入命令一律拒绝改写账本，`next` 停在一行 `DONE: 风险完成…` 上（写明报告尚未实现）。
+论点阶段完成（打印 `论点完成`）后 `verify` 不再改写核验结果；估值阶段完成（打印 `估值完成`）后估值命令一律拒绝改写账本，`next` 接着给风险闸门；风险阶段完成（打印 `风险完成`）后风险写入命令一律拒绝改写账本，`next` 接着给报告；报告阶段完成（打印 `报告完成`）后报告写入命令一律拒绝改写账本，`next` 停在一行 `DONE: 报告完成，七个阶段都已过闸` 上。
 
 ## 基本面命令
 
@@ -69,7 +69,18 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 2. 覆盖行：`bash scripts/crypto_research_ctl.sh risk <运行编号> cover --category <类别> --state <检索范围内未发现|源不可用> --checked "<实际查过的来源>"`（`--checked` 是必填的自述，写实际查过的来源；`有记录` 不由人登记）。
 3. 脚本行不用登记：`beta_90d` 与 `corr_90d` 都是数字时脚本给 correlation 一行，`volume_24h` 是数字时给 liquidity 一行；对这两类登记覆盖行是拒绝（脚本行优先）。
 4. 看表：`bash scripts/crypto_research_ctl.sh risk <运行编号>`（先原样打印 risks.tsv，再打印七类的覆盖表）；`bash scripts/crypto_research_ctl.sh sources <运行编号>`（原样打印 sources.tsv，编号就是报告里的 `[n]`）。
-5. 完成闸门：`bash scripts/crypto_research_ctl.sh risk <运行编号> --done`（七类每类有发现、覆盖行或脚本行。闸门不代写：有类别没着落就点名并逐条给出 cover 命令，`检索范围内未发现` 必须查过之后由人自己登记。过了打印 `风险完成` 与三态的类数；之后 `next` 停在一行 `DONE: 风险完成…` 上，写明报告尚未实现）。
+5. 完成闸门：`bash scripts/crypto_research_ctl.sh risk <运行编号> --done`（七类每类有发现、覆盖行或脚本行。闸门不代写：有类别没着落就点名并逐条给出 cover 命令，`检索范围内未发现` 必须查过之后由人自己登记。过了打印 `风险完成` 与三态的类数；之后 `next` 接报告阶段的命令）。
+
+## 报告阶段的命令
+
+模型按下面的顺序走；每一步的判据见 [references/report.md](references/report.md)。风险阶段没完成时报告命令一律退出 3；报告阶段完成之后写入命令（narrative set、execution set、--done）同样退出 3，`report <运行编号>` 与 `--check` 只读账本、照常可用。
+
+1. 写章文字：`bash scripts/crypto_research_ctl.sh narrative <运行编号> set --chapter <1-7> --text "<文字>"`（第 1 章核心逻辑先写，其余各章按序；数字与引用一律写成占位引用，只有 `{{facts:<键>}}`、`{{claims:<c 编号>}}`、`{{judgments:<编号>}}` 三种写法；成功打印 `已写入第 N 章`，一章一行，同一章再写覆盖前一次）。
+2. 看章文字：`bash scripts/crypto_research_ctl.sh narrative <运行编号>`（原样打印 narrative.tsv）。
+3. 登记执行卡：`bash scripts/crypto_research_ctl.sh execution <运行编号> set --thesis <t 编号> --entry "<价格区间>" --entry-facts <事实 key,…> --stop <止损价> --stop-facts <事实 key 或 s 编号,…> --recheck <e 编号或 s 编号>`（成功打印编号 `xNN`；再登记旧行被取代；不给仓位比例，仓位由用户定）。
+4. 渲染：`bash scripts/crypto_research_ctl.sh report <运行编号>`（把十章 REPORT.md 渲染进运行目录，不置完成）。
+5. 完成闸门：`bash scripts/crypto_research_ctl.sh report <运行编号> --done`（渲染后过报告闸门七项：十章齐全且第 1 章有文字、覆盖范围块在、判断文字里的数字对得上账本、`[n]` 与来源表一一对应、三情景各有一个路标且评级与评级带一致、常态离散内不替涨跌编因果、末尾有「研究记录，不构成投资建议」。对不上账本的数字照 `GATE:` 行给的改法改——换成 `{{facts:<键>}}` 这样的占位引用、删掉、或整段标 `[推断]`——改完重跑。过了打印 `报告完成`；之后 `next` 停在一行 `DONE: 报告完成，七个阶段都已过闸` 上）。
+6. 抓手改：`bash scripts/crypto_research_ctl.sh report <运行编号> --check`（不写文件，对磁盘上的 REPORT.md 做七项检查外加与账本重新渲染逐行一致；手改过会说出是第几行——改报告永远走改账本或改章文字后重跑渲染，不手改文件）。
 
 ## 联网冒烟
 
@@ -83,4 +94,5 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 - [references/thesis.md](references/thesis.md)：论点、路标、催化的写法与判据，核验怎么走 research
 - [references/valuation.md](references/valuation.md)：同业怎么选、四个假设、三档情景、裁定与评级带
 - [references/risk.md](references/risk.md)：七类风险扫描、发现的写法、覆盖行与两条脚本行、闸门
+- [references/report.md](references/report.md)：占位引用的写法与渲染、各章文字与表、执行卡、报告闸门七项与 `--check`
 - [docs/design/pipeline.md](docs/design/pipeline.md)：完整流水线设计；[docs/design/data-sources.md](docs/design/data-sources.md)：端点与可用性
