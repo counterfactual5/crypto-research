@@ -164,8 +164,10 @@ cr_eq "state.tsv records thesis done" "done" "$(awk -F'\t' '$1 == "thesis" { pri
 cr_eq "a catalyst existed so none was auto-written" "0" "$(awk -F'\t' '$4 == "检索范围内未发现" { n++ } END { print n + 0 }' "$RUN_DIR/judgments.tsv")"
 
 cr_run bash "$ctl" next "$RUN_ID"
-cr_out "after the gate the last line is exactly DONE:" '^DONE:$'
-cr_out "the line before DONE says 论点完成" '^论点完成，R3 到此为止（估值、风险、报告尚未实现）$'
+cr_out "after the gate the last line starts with DONE: or is a later stage's command" \
+    "^(DONE:.*|NEXT: bash scripts/crypto_research_ctl\\.sh [a-z_]+ $RUN_ID)\$"
+cr_out "with DONE the line before it says 论点完成，with a handover next names the stage it hands to" \
+    '^(论点完成|阶段：)'
 
 # ---- the auto-written catalyst on a fresh run without one
 cr_run bash "$ctl" init "没有催化的运行" --asset HYPE

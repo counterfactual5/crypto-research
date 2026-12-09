@@ -117,8 +117,11 @@ rating_check() { # <tag> <run dir>: one current rating row, its band as the orac
     local tag="$1" f="$2" row text
     check_eq "$tag 只有一行没被取代的评级行" 1 "$(current_rating "$f" | grep -c .)"
     row="$(current_rating "$f" | head -n 1)"
-    text="$(printf '%s\n' "$row" | cut -f3)"
-    check_eq "$tag 评级的档位与 oracle 一致" "$(xv rating)" "${text%%（*}"
+    text="$(printf '%s\n' "$row" | cut -f4)"
+    case "$text" in
+        "$(xv rating)"*) ok "$tag 评级的档位与 oracle 一致" ;;
+        *) notok "$tag 评级的档位与 oracle 一致" "want a text starting with: $(xv rating)" "got:  $text" ;;
+    esac
     check_re "$tag 评级行的内容是「档位（目标空间 x%）；评级口径: …」，评级口径那一行逐字" \
         '^((买入|增持|中性|减持)（目标空间 -?[0-9.]+%）|无法评级（两法都没有结果）)；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）$' "$text"
     check_eq "$tag 评级行的状态是草稿，待分析师确认" "草稿，待分析师确认" "$(printf '%s\n' "$row" | cut -f12)"
@@ -557,6 +560,32 @@ selftest4() { # this probe's own machinery must be right before its red can mean
         out="$( ( check_judgments4 自检 "$d/$p" ) 2>&1 )"
         check_re "自检：check_judgments4 查出 $p 这份错的账本" '^not ok' "$out"
     done
+    # check_jrow on the row V1 pins for an assumption without evidence (docs/design/pipeline.md §1: 时点 and 日期 are
+    # '-', then 来源 [待证据], 影响 '-', 引用 '-', 状态 待证据): one right, one with a dash too many
+    local a_shape
+    mkdir -p "$d/a_ok" "$d/a_w1"
+    printf 'a04\tassumption\t-\tdiscount_rate=8（依据：x）\tdiscount_rate\t8\t-\t-\t[待证据]\t-\t-\t待证据\t%s\n' "$ts" > "$d/a_ok/judgments.tsv"
+    printf 'a04\tassumption\t-\tdiscount_rate=8（依据：x）\tdiscount_rate\t8\t-\t-\t-\t[待证据]\t-\t-\t待证据\t%s\n' "$ts" > "$d/a_w1/judgments.tsv"
+    a_shape="assumption${tab}-${tab}discount_rate=8（依据：x）${tab}discount_rate${tab}8${tab}-${tab}-${tab}[待证据]${tab}-${tab}-${tab}待证据"
+    out="$( ( check_jrow 自检 "$d/a_ok" a04 "$a_shape" ) 2>&1 )"; check_nore "自检：check_jrow 放过一行没有证据的假设（十一个字段）" '^not ok' "$out"
+    out="$( ( check_jrow 自检 "$d/a_w1" a04 "$a_shape" ) 2>&1 )"; check_re "自检：check_jrow 查出多写一个横杠的那一行" '^not ok' "$out"
+    check_eq "自检：空的表用 grep -c 数出来是 0，不是空串" 0 "$(printf '' | grep -c .)"
+    # rating_check against ledgers written by hand: the band text is the fourth column, the oracle names the band
+    local band='买入（目标空间 20%）；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）' p
+    mkdir -p "$d/r_ok" "$d/r_w1" "$d/r_w2" "$d/r_w3"
+    for p in r_ok r_w1 r_w2 r_w3; do
+        printf 'price\t55\tUSD\t测算\t-\t%s\t%s\tinputs: a\ntp_base\t66\tUSD\t测算\t-\t%s\t%s\tinputs: b\nupside_base\t20\t%%\t测算\t-\t%s\t%s\tinputs: c\n' "$ts" "$ts" "$ts" "$ts" "$ts" "$ts" > "$d/$p/facts.tsv"
+    done
+    printf 'v01\trating\t-\t%s\tupside_base\t20\t12 个月后\t-\tdocs/SPEC.md:77\t-\ttp_base;price\t草稿，待分析师确认\t%s\n' "$band" "$ts" > "$d/r_ok/judgments.tsv"
+    printf 'v01\trating\t%s\t-\tupside_base\t20\t12 个月后\t-\tdocs/SPEC.md:77\t-\ttp_base;price\t草稿，待分析师确认\t%s\n' "$band" "$ts" > "$d/r_w1/judgments.tsv"
+    printf 'v01\trating\t-\t%s\tupside_base\t20\t12 个月后\t-\tdocs/SPEC.md:77\t-\ttp_base;price\t草稿，待分析师确认\t%s\n' "${band/买入/增持}" "$ts" > "$d/r_w2/judgments.tsv"
+    { cat "$d/r_ok/judgments.tsv"; printf 'v02\trating\t-\t%s\tupside_base\t20\t12 个月后\t-\tdocs/SPEC.md:77\t-\ttp_base;price\t草稿，待分析师确认\t%s\n' "$band" "$ts"; } > "$d/r_w3/judgments.tsv"
+    V_EXP="$WORK/self4_rating.tsv"
+    printf 'rating\t买入\n' > "$V_EXP"
+    out="$( ( rating_check 自检 "$d/r_ok" ) 2>&1 )"; check_nore "自检：rating_check 放过一行对的评级行（内容在第四列）" '^not ok' "$out"
+    out="$( ( rating_check 自检 "$d/r_w1" ) 2>&1 )"; check_re "自检：rating_check 查出内容放在第三列的评级行" '^not ok' "$out"
+    out="$( ( rating_check 自检 "$d/r_w2" ) 2>&1 )"; check_re "自检：rating_check 查出档位与 oracle 不同的评级行" '^not ok' "$out"
+    out="$( ( rating_check 自检 "$d/r_w3" ) 2>&1 )"; check_re "自检：rating_check 查出两行都没被取代的评级行" '^not ok' "$out"
     # the stop regex of this stage is tolerant at the boundary on purpose
     out="$( ( check_re 自检 '^(DONE:.*|NEXT: bash scripts/crypto_research_ctl\.sh [a-z_]+ r[0-9]{3}-[0-9]{8}( --done)?)?$' 'DONE: 估值完成，后面还有阶段' ) 2>&1 )"; check_nore "自检：停点正则放过带文字的 DONE" '^not ok' "$out"
     out="$( ( check_re 自检 '^(DONE:.*|NEXT: bash scripts/crypto_research_ctl\.sh [a-z_]+ r[0-9]{3}-[0-9]{8}( --done)?)?$' 'NEXT: bash scripts/crypto_research_ctl.sh risk r001-20261209 --done' ) 2>&1 )"; check_nore "自检：停点正则放过后续阶段带参数的命令" '^not ok' "$out"
@@ -587,7 +616,7 @@ v1_main() {
     cr verify "$RUN"
     check_eq "V1 论点完成后重跑 verify 退出 3" 3 "$CR_RC"
     check_eq "V1 论点完成后重跑 verify 账本不变（封条相同）" "$sig" "$(seal_of "$f")"
-    check_eq "V1 论点完成后那条可核验的主张仍是未核验" "未核验" "$(cid "$f" c02 6)"
+    check_eq "V1 论点完成后那条可核验的主张仍是未核验" "未核验" "$(awk -F'\t' -v t="$T_AF" '$3 == t { print $6; exit }' "$f/claims.tsv")"
     do_next
     check_re "V1 论点完成后 next 给 valuation" "^NEXT: bash scripts/crypto_research_ctl\\.sh valuation $RUN_ID_RE\$" "$NEXT_LAST"
     do_cmd
@@ -667,7 +696,7 @@ v1_main() {
     assump discount_rate "$PL_R" '没有依据的折现率（夹具）'
     check_eq "V1 四条假设的编号" "a01 a02 a03 a04" "$(jrows "$f" assumption | cut -f1 | paste -sd' ' -)"
     check_jrow "V1 a01 这一行照登记的样子入账" "$f" a01 "assumption${tab}-${tab}supply_12m=$PL_SUPPLY（依据：按解锁时间表推到 12 个月后（夹具））${tab}supply_12m${tab}$PL_SUPPLY${tab}-${tab}-${tab}circ_supply${tab}-${tab}circ_supply${tab}-"
-    check_jrow "V1 a04 没有证据的假设标着待证据" "$f" a04 "assumption${tab}-${tab}discount_rate=$PL_R（依据：没有依据的折现率（夹具））${tab}discount_rate${tab}$PL_R${tab}-${tab}-${tab}-${tab}[待证据]${tab}-${tab}-${tab}待证据"
+    check_jrow "V1 a04 没有证据的假设标着待证据" "$f" a04 "assumption${tab}-${tab}discount_rate=$PL_R（依据：没有依据的折现率（夹具））${tab}discount_rate${tab}$PL_R${tab}-${tab}-${tab}[待证据]${tab}-${tab}-${tab}待证据"
     # scenarios: bear and base with a signpost, bull without
     scen bear '费用与收入都下滑两成' 0.8 0.8 b01
     scen base '延续当前的费用与收入' 1 1 b02
@@ -754,7 +783,7 @@ div_case() { # <scenario tag> <home name> <variant> <designed value of the secon
     sig="$(seal_of "$f")"
     cr valuation "$RUN" --done
     check_eq "$SCN 两法相差不到两成时不用裁定、闸门放行" 0 "$CR_RC"
-    check_eq "$SCN 那时账本里没有裁定" "" "$(jrows "$f" ruling | grep -c .)"
+    check_eq "$SCN 那时账本里没有裁定" 0 "$(jrows "$f" ruling | grep -c .)"
     check_val "$SCN" "$f" "$WORK/exp_$2.tsv"
     check_num "$SCN 第一法目标价是夹具设计的 100" 100 "$(ff "$f" tp_method1 2)"
     check_num "$SCN 第二法目标价是夹具设计的 $4" "$4" "$(ff "$f" tp_method2 2)"
@@ -782,7 +811,7 @@ band_case() { # <scenario tag> <home name> <percent of the base target price abo
     check_eq "$SCN 第二法记 n.d." "n.d." "$(ff "$f" tp_method2 2)"
     check_re "$SCN 第二法的理由是源不可用并点名缺的假设" '^源不可用（缺：.*revenue_growth' "$(ff "$f" tp_method2 8)"
     check_val "$SCN" "$f" "$WORK/exp_$2.tsv"
-    check_eq "$SCN 中性情景较现价的空间是夹具设计的 $3%" "$3" "$(plain "$(ff "$f" upside_base 2)")"
+    check_eq "$SCN 中性情景较现价高 $3%，目标空间是 $(( $3 - 100 ))%" "$(( $3 - 100 ))" "$(plain "$(ff "$f" upside_base 2)")"
     check_eq "$SCN 评级草稿是$4" "$4" "$(xv rating)"
     rating_check "$SCN" "$f"
     check_num "$SCN 目标价跟唯一有结果的第一法" "$(ff "$f" tp_method1 2)" "$(ff "$f" tp_target 2)"
@@ -813,7 +842,7 @@ v5_no_fees() { # the asset has neither fees nor revenue: both methods are n.d., 
     check_eq "V5 两法都源不可用时闸门照常放行" 0 "$CR_RC"
     check_has "V5 打印估值完成" "估值完成" "$CR_OUT"
     check_re "V5 完成时点名源不可用的项" '^源不可用: .*tp_method1' "$CR_OUT"
-    check_eq "V5 评级草稿写明无法评级" "无法评级（两法都没有结果）" "$(current_rating "$f" | cut -f3 | sed 's/；.*//')"
+    check_eq "V5 评级草稿写明无法评级" "无法评级（两法都没有结果）" "$(current_rating "$f" | cut -f4 | sed 's/；.*//')"
     rating_check "V5" "$f"
     check_eq "V5 三档情景的隐含目标价都是 n.d." "n.d. n.d. n.d." "$(ff "$f" tp_bear 2) $(ff "$f" tp_base 2) $(ff "$f" tp_bull 2)"
     check_judgments4 "V5" "$f"

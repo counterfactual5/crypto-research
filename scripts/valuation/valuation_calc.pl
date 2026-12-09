@@ -1,0 +1,715 @@
+#!/usr/bin/perl
+# valuation_calc.pl <run dir> peer add --coingecko <id> --llama <slug> --basis "<basis>"
+#               | valuation_calc.pl <run dir> assumption add --key <k> --value <v> --basis "<basis>" [--evidence <fact key or claim id>]
+#               | valuation_calc.pl <run dir> scenario add --name <bear|base|bull> --text "<text>" --revenue <ratio> --multiple <ratio> [--facts <keys>] [--claims <ids>]
+#               | valuation_calc.pl <run dir> ruling add --follow <1|2> --reason "<reason>"
+#               | valuation_calc.pl <run dir> calc
+#               | valuation_calc.pl <run dir> gate            (the entry maps valuation --done to this)
+# Registers a peer, an assumption, a scenario, a ruling or a signpost of a scenario (that one lives in
+# thesis_calc.pl), runs the script part (docs/design/pipeline.md §7) or the stage's gate. Before the
+# thesis stage is done every action exits 3 with the GATE line; after this stage is done every action
+# that writes exits 3 too. The calc reads only what the ledger holds and writes once, reseals once; a
+# refusal writes nothing. Exit: 0 ok | 1 refused | 2 usage | 3 gate not met.
+use strict;
+use warnings;
+use Ledger qw(facts_rows facts_upsert claims_rows judgments_rows judgments_append judgments_set_state
+              peers_rows peers_append state_get state_set reseal utc_now);
+use Fetch qw(fetch_json);
+use DefiLlama qw(tvl_probe chart_points);
+
+my $usage = <<'EOF';
+usage: valuation_calc.pl <run dir> peer add --coingecko <id> --llama <slug> --basis "<basis>"
+       valuation_calc.pl <run dir> assumption add --key <supply_12m|revenue_growth|holder_share|discount_rate> --value <v> --basis "<basis>" [--evidence <ref>]
+       valuation_calc.pl <run dir> scenario add --name <bear|base|bull> --text "<text>" --revenue <r> --multiple <m> [--facts <keys>] [--claims <ids>]
+       valuation_calc.pl <run dir> ruling add --follow <1|2> --reason "<reason>"
+       valuation_calc.pl <run dir> calc
+       valuation_calc.pl <run dir> gate
+EOF
+
+my $run = shift @ARGV or die $usage;
+die "valuation_calc: $run is not a run directory\n" unless -d $run;
+my $action = shift @ARGV // die $usage;
+my $run_id = ($run =~ m{([^/]+)\z})[0];
+
+my $NOW = utc_now();
+
+sub usage_die { print STDERR "error: $_[0]" if @_; print STDERR $usage; exit 2 }
+sub refuse { print STDERR "REFUSED: $_[0]\n"; exit 1 }
+sub gate_fail { print STDERR "GATE: $_[0]\n"; exit 3 }
+sub has_break { return $_[0] =~ /\t/ || $_[0] =~ /\n/ }
+sub num_of { # a string -> a number, undef when it is not one
+    my ($v) = @_;
+    return undef if !defined $v || ref $v || $v eq '';
+    return undef unless $v =~ /\A-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?\z/;
+    return $v + 0;
+}
+sub is_num { return defined num_of($_[0]) ? 1 : 0 }
+sub fmt { my ($x) = @_; return 'n.d.' unless defined $x; return sprintf('%.12g', $x) }
+sub round4 { return sprintf('%.4f', $_[0]) + 0 }
+sub median { my @s = sort { $a <=> $b } @_; my $n = @s; return $n % 2 ? $s[($n - 1) / 2] : ($s[$n / 2 - 1] + $s[$n / 2]) / 2 }
+sub raw_name { my ($s) = @_; $s =~ s/[^A-Za-z0-9_]/_/g; return $s } # raw bodies carry no '-' or '.'
+
+sub opts_of { # <allowed names...>: the rest of @ARGV -> %opt (name -> value, '' when not given); an
+    # unknown option, a repeated one or a dangling flag is a usage error
+    my @allowed = @_;
+    my %opt = map { $_ => '' } @allowed;
+    my %seen;
+    while (@ARGV) {
+        my $a = shift @ARGV;
+        my ($name, $from_eq) = ($a, 0);
+        if ($a =~ /\A(--[A-Za-z-]+)=(.*)\z/s) { ($name, $a, $from_eq) = ($1, $2, 1) }
+        usage_die("unknown option: $name\n") unless exists $opt{$name};
+        usage_die("$name given more than once\n") if $seen{$name}++;
+        usage_die("$name needs a value\n") if !$from_eq && !@ARGV;
+        $opt{$name} = $from_eq ? $a : shift @ARGV;
+    }
+    return %opt;
+}
+
+sub thesis_done_p { return (state_get($run, 'thesis') // '') eq 'done' }
+sub valuation_done_p { return (state_get($run, 'valuation') // '') eq 'done' }
+
+sub stage_gates_write { # every valuation action that writes runs behind these two
+    gate_fail('论点阶段还没完成：估值接在论点之后（next 会给出命令）') unless thesis_done_p();
+    gate_fail('估值阶段已完成，账本不再改写；要改估值，另起一个新运行') if valuation_done_p();
+}
+
+my $BAND_LINE = '评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）';
+sub gate_peer { # the no-peer gate names the command with this run's id
+    return "估值还没有同业：先用 peer $run_id add --coingecko <CoinGecko id> --llama <协议标识> --basis \"<依据>\" 登记同业";
+}
+
+# ---------------------------------------------------------------- peer add
+
+if ($action eq 'peer') {
+    usage_die() unless ($ARGV[0] // '') eq 'add';
+    shift @ARGV;
+    stage_gates_write();
+    my %o = opts_of(qw(--coingecko --llama --basis));
+    my ($cg, $slug, $basis) = ($o{'--coingecko'}, $o{'--llama'}, $o{'--basis'});
+    usage_die("peer add 要给 --coingecko、--llama 与 --basis\n") if $cg eq '' || $slug eq '' || $basis eq '';
+    usage_die("--coingecko 只能是字母、数字、- 或 _: $cg\n") if $cg =~ /[^A-Za-z0-9_-]/;
+    usage_die("--llama 只能是字母、数字、- 或 _: $slug\n") if $slug =~ /[^A-Za-z0-9_-]/;
+    refuse('依据为空或带制表符/换行，拒绝登记') if has_break($basis);
+    for my $r (peers_rows($run)) { # duplicates are refused before anything is fetched
+        refuse("同一个 CoinGecko id 登记第二次是拒绝：$cg（已在 $r->[0]）") if ($r->[1] // '') eq $cg;
+        refuse("同一个协议标识登记第二次是拒绝：$slug（已在 $r->[0]）") if ($r->[2] // '') eq $slug;
+    }
+
+    # both identities are validated against their endpoints before a row is written: an id that is not
+    # in the /coins/markets answer, or a slug whose /tvl answer carries no number, refuses the whole
+    # registration (pipeline.md §3)
+    my $murl = "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=$cg";
+    my $f = fetch_json($run, 'p_markets_' . raw_name($cg), $murl);
+    gate_fail("CoinGecko 的 /coins/markets 没有响应（$f->{reason}），不登记、不入账；稍后重试 "
+            . "peer $run_id add --coingecko $cg --llama $slug --basis \"<依据>\"") if $f->{class} ne 'ok';
+    my @docs = ref($f->{doc}) eq 'ARRAY' ? @{ $f->{doc} } : ();
+    my $obj;
+    for my $c (@docs) {
+        if (ref($c) eq 'HASH' && (($c->{id} // '') eq $cg)) { $obj = $c; last }
+    }
+    gate_fail("CoinGecko 的 /coins/markets 里没有这个 id：$cg（检索范围内未发现），不登记、不入账；"
+            . "换一个 --coingecko <id> 重试") unless $obj;
+
+    my $t = tvl_probe($run, $slug, 'p_tvl_' . raw_name($slug));
+    if ($t->{class} eq 'down') {
+        gate_fail("DefiLlama 的 /tvl 没有响应（$t->{reason}），不登记、不入账；稍后重试 "
+                . "peer $run_id add --coingecko $cg --llama $slug --basis \"<依据>\"");
+    }
+    elsif ($t->{class} eq 'not_found' || !defined $t->{value}) {
+        my $why = $t->{reason} ne '' ? $t->{reason} : '检索范围内未发现（TVL 响应不是数字）';
+        gate_fail("DefiLlama 没有这个协议标识：$slug（$why），不登记、不入账；换一个 --llama <协议标识> 重试");
+    }
+
+    my ($pid) = peers_append($run, [$cg, $slug, $basis]);
+    my $mep = "/api/v3/coins/markets?vs_currency=usd&ids=$cg";
+    my @rows;
+    my $mc = num_of($obj->{market_cap});
+    my $fd = num_of($obj->{fully_diluted_valuation});
+    for my $pair (['market_cap', $mc, 'market_cap'], ['fdv', $fd, 'fully_diluted_valuation']) {
+        my ($k, $v, $field) = @$pair;
+        if (defined $v) {
+            push @rows, ["${pid}_$k", $v, 'USD', 'CoinGecko', $mep, $NOW, $NOW, "inputs: $murl"];
+        }
+        else {
+            push @rows, ["${pid}_$k", 'n.d.', 'USD', 'CoinGecko', $mep, $NOW, $NOW,
+                         "检索范围内未发现（响应无 $field）"];
+        }
+    }
+    if (defined $t->{value}) {
+        push @rows, ["${pid}_tvl", $t->{value}, 'USD', 'DefiLlama', $t->{endpoint}, $NOW, $NOW,
+                     "inputs: $t->{url}（响应是裸数字，没有时间戳）"];
+    }
+    else {
+        push @rows, ["${pid}_tvl", 'n.d.', 'USD', 'DefiLlama', $t->{endpoint}, $NOW, $NOW,
+                     $t->{reason} ne '' ? $t->{reason} : '检索范围内未发现（TVL 响应不是数字）'];
+    }
+    for my $pair (['fees', 'dailyFees'], ['revenue', 'dailyRevenue']) {
+        my ($k, $dt) = @$pair;
+        my $p = chart_points($run, $slug, $dt, 'p_' . $k . '_' . raw_name($slug));
+        my $asof = defined $p->{as_of} ? $p->{as_of} : $NOW;
+        for my $w (['30d', 30], ['1y', 365]) {
+            my ($suf, $need) = @$w;
+            if (!defined $p->{vals}) {
+                push @rows, ["${pid}_${k}_$suf", 'n.d.', 'USD', 'DefiLlama', $p->{endpoint}, $asof, $NOW, $p->{reason}];
+            }
+            elsif (@{ $p->{vals} } >= $need) {
+                my $sum = 0;
+                $sum += $_ for @{ $p->{vals} }[-$need .. -1];
+                push @rows, ["${pid}_${k}_$suf", $sum, 'USD', 'DefiLlama', $p->{endpoint}, $asof, $NOW,
+                             "inputs: $p->{endpoint} 的 totalDataChart 末尾 $need 天之和"];
+            }
+            else {
+                push @rows, ["${pid}_${k}_$suf", 'n.d.', 'USD', 'DefiLlama', $p->{endpoint}, $asof, $NOW,
+                             '历史不足（现有 ' . scalar(@{ $p->{vals} }) . " 天，需要 $need 天）"];
+            }
+        }
+    }
+    facts_upsert($run, @rows);
+    reseal($run);
+    print "$pid\n";
+    exit 0;
+}
+
+# ---------------------------------------------------------------- assumption add
+
+if ($action eq 'assumption') {
+    usage_die() unless ($ARGV[0] // '') eq 'add';
+    shift @ARGV;
+    stage_gates_write();
+    my %o = opts_of(qw(--key --value --basis --evidence));
+    my ($key, $value, $basis, $ev) = ($o{'--key'}, $o{'--value'}, $o{'--basis'}, $o{'--evidence'});
+    my %keys = map { $_ => 1 } qw(supply_12m revenue_growth holder_share discount_rate);
+    usage_die("--key 只能是 supply_12m、revenue_growth、holder_share 或 discount_rate: $key\n")
+        unless $keys{ $key };
+    usage_die("--value 不是数: " . (defined $value ? $value : '') . "\n") unless defined $value && is_num($value);
+    my $v = num_of($value);
+    usage_die("supply_12m 要大于 0: $value\n") if $key eq 'supply_12m' && $v <= 0;
+    usage_die("holder_share 要在 0 到 100 之间: $value\n") if $key eq 'holder_share' && ($v < 0 || $v > 100);
+    usage_die("discount_rate 要大于 0: $value\n") if $key eq 'discount_rate' && $v <= 0;
+    refuse('缺依据，或依据带制表符/换行，拒绝登记') if $basis eq '' || has_break($basis);
+    if ($ev ne '') {
+        my %facts = map { $_->[0] => 1 } facts_rows($run);
+        my %claims = map { $_->[0] => 1 } claims_rows($run);
+        refuse("证据不存在：$ev（--evidence 给事实 key 或主张编号）") unless $facts{ $ev } || $claims{ $ev };
+    }
+    my ($new_id) = judgments_append($run, ['assumption', '-', "$key=$value（依据：$basis）", $key, $value,
+                                           '-', '-', ($ev ne '' ? $ev : '[待证据]'), '-',
+                                           ($ev ne '' ? $ev : '-'), ($ev ne '' ? '-' : '待证据'), $NOW]);
+    for my $r (judgments_rows($run)) { # the same key again supersedes the older rows
+        next unless ($r->[1] // '') eq 'assumption' && ($r->[4] // '') eq $key
+                 && ($r->[11] // '') !~ /\A已被 / && ($r->[0] // '') ne $new_id;
+        judgments_set_state($run, $r->[0], "已被 $new_id 取代");
+    }
+    reseal($run);
+    print "$new_id\n";
+    exit 0;
+}
+
+# ---------------------------------------------------------------- scenario add
+
+if ($action eq 'scenario') {
+    usage_die() unless ($ARGV[0] // '') eq 'add';
+    shift @ARGV;
+    stage_gates_write();
+    my %o = opts_of(qw(--name --text --revenue --multiple --facts --claims));
+    my ($name, $text, $rev, $mult, $flist, $clist)
+        = ($o{'--name'}, $o{'--text'}, $o{'--revenue'}, $o{'--multiple'}, $o{'--facts'}, $o{'--claims'});
+    my %names = map { $_ => 1 } qw(bear base bull);
+    usage_die("--name 只能是 bear、base 或 bull: $name\n") unless $names{ $name };
+    usage_die("--revenue 不是正数: " . (defined $rev ? $rev : '') . "\n")
+        unless defined $rev && is_num($rev) && num_of($rev) > 0;
+    usage_die("--multiple 不是正数: " . (defined $mult ? $mult : '') . "\n")
+        unless defined $mult && is_num($mult) && num_of($mult) > 0;
+    usage_die("中性情景的两个比例都要是 1\n") if $name eq 'base' && (num_of($rev) != 1 || num_of($mult) != 1);
+    usage_die("情景要引用事实或主张：给 --facts、--claims 至少一个\n") if $flist eq '' && $clist eq '';
+    refuse('缺经营假设，或假设带制表符/换行，拒绝登记') if $text eq '' || has_break($text);
+    refuse('引用清单带制表符/换行，拒绝登记') if has_break($flist) || has_break($clist);
+    my %facts = map { $_->[0] => 1 } facts_rows($run);
+    my %claims = map { $_->[0] => 1 } claims_rows($run);
+    my @refs;
+    for my $pair (['主张', $clist, \%claims], ['事实', $flist, \%facts]) {
+        my ($word, $list, $known) = @$pair;
+        next if $list eq '';
+        for my $item (split /,/, $list, -1) {
+            refuse("引用的${word}清单里有空项（只有逗号、连续的逗号或收尾的逗号），拒绝登记") if $item eq '';
+            refuse("引用的${word}不存在：$item") unless $known->{ $item };
+            push @refs, $item;
+        }
+    }
+    my ($new_id) = judgments_append($run, ['scenario', '-', "$name：$text", 'revenue,multiple',
+                                           "$rev,$mult", '12 个月后', '-', '-', '-', join(';', @refs), '-', $NOW]);
+    for my $r (judgments_rows($run)) { # the same grade again supersedes the older rows
+        next unless ($r->[1] // '') eq 'scenario' && ($r->[3] // '') =~ /\A\Q$name\E：/
+                 && ($r->[11] // '') !~ /\A已被 / && ($r->[0] // '') ne $new_id;
+        judgments_set_state($run, $r->[0], "已被 $new_id 取代");
+    }
+    reseal($run);
+    print "$new_id\n";
+    exit 0;
+}
+
+# ---------------------------------------------------------------- ruling add
+
+if ($action eq 'ruling') {
+    usage_die() unless ($ARGV[0] // '') eq 'add';
+    shift @ARGV;
+    stage_gates_write();
+    my %o = opts_of(qw(--follow --reason));
+    my ($follow, $reason) = ($o{'--follow'}, $o{'--reason'});
+    usage_die("--follow 只能是 1 或 2: $follow\n") unless $follow eq '1' || $follow eq '2';
+    refuse('缺原因，或原因带制表符/换行，拒绝登记') if $reason eq '' || has_break($reason);
+    my %fm = map { $_->[0] => $_ } facts_rows($run);
+    for my $k (qw(tp_method1 tp_method2)) { # a ruling only makes sense once both methods have a value
+        my $r = $fm{$k};
+        refuse("两法还没有各自的结果（$k 没有值）：先执行 valuation <运行编号>")
+            unless $r && $r->[1] ne 'n.d.' && defined num_of($r->[1]);
+    }
+    my ($new_id) = judgments_append($run, ['ruling', '-', "目标价跟第 $follow 法；另一法折价的原因：$reason",
+                                           'tp_method1,tp_method2', $follow, '-', '-', '-', '-',
+                                           'tp_method1;tp_method2', '-', $NOW]);
+    for my $r (judgments_rows($run)) { # a second ruling supersedes the first
+        next unless ($r->[1] // '') eq 'ruling' && ($r->[11] // '') !~ /\A已被 /
+                 && ($r->[0] // '') ne $new_id;
+        judgments_set_state($run, $r->[0], "已被 $new_id 取代");
+    }
+    reseal($run);
+    print "$new_id\n";
+    exit 0;
+}
+
+# ---------------------------------------------------------------- the computation (calc and gate share it)
+
+sub active_of { # <type>: the judgment rows of the type nothing superseded
+    my ($type) = @_;
+    return grep { ($_->[1] // '') eq $type && ($_->[11] // '') !~ /\A已被 / } judgments_rows($run);
+}
+
+sub fact_map {
+    my %m;
+    for my $r (facts_rows($run)) { $m{ $r->[0] } = $r unless exists $m{ $r->[0] } }
+    return \%m;
+}
+sub fnum { # <map> <key> -> the number the row holds, undef when the row is n.d., absent or not a number
+    my ($fm, $k) = @_;
+    my $r = $fm->{$k};
+    return undef unless $r && $r->[1] ne 'n.d.';
+    return num_of($r->[1]);
+}
+sub fnd_reason { # <map> <key> -> the n.d. reason of the row, undef when the row has a value
+    my ($fm, $k) = @_;
+    my $r = $fm->{$k};
+    return ($r && $r->[1] eq 'n.d.') ? $r->[7] : undef;
+}
+
+# key => [numerator fact, denominator fact, 口径 numerator, 口径 denominator, annualized in the denominator]
+my %MDEF = (
+    fees        => ['market_cap',   'fees_30d',   '市值',       '年化费用', 1],
+    revenue     => ['market_cap',   'revenue_30d', '市值',      '年化收入', 1],
+    tvl         => ['market_cap',   'tvl',        '市值',       'TVL',      0],
+    fees_fdv    => ['fdv',          'fees_30d',   '完全稀释估值', '年化费用', 1],
+    revenue_fdv => ['fdv',          'revenue_30d', '完全稀释估值', '年化收入', 1],
+    tvl_fdv     => ['fdv',          'tvl',        '完全稀释估值', 'TVL',      0],
+);
+my @MKEYS = qw(fees revenue tvl fees_fdv revenue_fdv tvl_fdv);
+
+sub mult_of { # <map> <peer id or ''> <key> -> (value or undef, reason or undef)
+    # the reason follows the input row's own reason when that row is n.d. (a short window stays
+    # 历史不足, a missing endpoint stays 检索范围内未发现); an absent row becomes 源不可用（缺：<键>）
+    my ($fm, $pre, $k) = @_;
+    my $d = $MDEF{ $k };
+    my $nkey = $pre eq '' ? $d->[0] : "${pre}_$d->[0]";
+    my $dkey = $pre eq '' ? $d->[1] : "${pre}_$d->[1]";
+    my ($nv, $dv) = (fnum($fm, $nkey), fnum($fm, $dkey));
+    my (@missing, $inh);
+    for my $pair ([$nkey, $nv], [$dkey, $dv]) {
+        next if defined $pair->[1];
+        push @missing, $pair->[0];
+        my $r = fnd_reason($fm, $pair->[0]);
+        $inh = $r if !defined $inh && defined $r && $r ne '';
+    }
+    if (@missing) {
+        my $reason = defined $inh ? $inh : '源不可用（缺：' . join(',', @missing) . '）';
+        return (undef, $reason);
+    }
+    return (undef, undef) if $dv == 0; # a zero denominator is simply unusable; no input is missing
+    my $den = $d->[4] ? $dv * 365 / 30 : $dv;
+    return ($nv / $den, undef);
+}
+
+sub compute { # -> everything one calc pass books and the gate re-derives
+    my $fm = fact_map();
+    my @peers = peers_rows($run);
+    my %ass; # assumption key -> [id, value string]
+    for my $r (active_of('assumption')) { $ass{ $r->[4] } = [ $r->[0], $r->[5] ] }
+    my %scen; # grade -> row
+    for my $r (active_of('scenario')) { $scen{ (($r->[3] // '') =~ /\A([^：]+)：/)[0] } = $r }
+    my ($ruling) = reverse active_of('ruling');
+    my %has_sp; # scenario id -> 1
+    for my $r (judgments_rows($run)) {
+        $has_sp{ $r->[2] } = 1 if ($r->[1] // '') eq 'signpost';
+    }
+
+    my @rows;       # the facts rows of one pass
+    my %mult;       # mult key -> value or undef
+    my %multnote;   # mult key -> note of the valued row
+    my %multreason; # mult key -> reason of the n.d. row
+
+    # the subject's own multiples
+    for my $k (@MKEYS) {
+        my ($v, $why) = mult_of($fm, '', $k);
+        $mult{ $k } = $v;
+        my $d = $MDEF{ $k };
+        my $koujing = $d->[4] ? "$d->[2] / $d->[3]（年化 = 近 30 天之和 × 365 / 30）" : "$d->[2] / $d->[3]（不年化）";
+        if (defined $v) {
+            $multnote{ $k } = "inputs: $d->[0],$d->[1]；口径: $koujing";
+            push @rows, ["mult_$k", fmt($v), '倍', '测算', '-', $NOW, $NOW, $multnote{ $k }];
+        }
+        else {
+            $multreason{ $k } = $why // '源不可用（缺：' . "$d->[0],$d->[1]" . '）';
+            push @rows, ["mult_$k", 'n.d.', '倍', '测算', '-', $NOW, $NOW, $multreason{ $k }];
+        }
+    }
+
+    # each peer's multiples
+    for my $p (@peers) {
+        my $id = $p->[0];
+        for my $k (@MKEYS) {
+            my ($v, $why) = mult_of($fm, $id, $k);
+            my $d = $MDEF{ $k };
+            my $koujing = $d->[4] ? "$d->[2] / $d->[3]（年化 = 近 30 天之和 × 365 / 30）" : "$d->[2] / $d->[3]（不年化）";
+            if (defined $v) {
+                push @rows, ["${id}_mult_$k", fmt($v), '倍', '测算', '-', $NOW, $NOW,
+                             "inputs: ${id}_$d->[0],${id}_$d->[1]；口径: $koujing"];
+            }
+            else {
+                push @rows, ["${id}_mult_$k", 'n.d.', '倍', '测算', '-', $NOW, $NOW,
+                             $why // '源不可用（缺：' . "${id}_$d->[0],${id}_$d->[1]" . '）'];
+            }
+        }
+    }
+
+    # the peer medians with the modified z score (0.6745 × (x − median) ÷ MAD, |z| > 3.5 flags);
+    # fewer than three values or a MAD of zero flags nobody
+    my %med; my %sample; my %outliers;
+    for my $k (@MKEYS) {
+        my (@v, @have);
+        for my $p (@peers) {
+            my ($pv) = mult_of($fm, $p->[0], $k);
+            next unless defined $pv;
+            push @v, $pv;
+            push @have, $p->[0];
+        }
+        $sample{ $k } = scalar @v;
+        $med{ $k } = @v ? median(@v) : undef;
+        my @out;
+        if (@v >= 3) {
+            my $mad = median(map { abs($_ - $med{ $k }) } @v);
+            if ($mad != 0) {
+                @out = grep { abs(0.6745 * ($v[$_] - $med{ $k }) / $mad) > 3.5 } 0 .. $#v;
+            }
+        }
+        $outliers{ $k } = @out ? join(',', map { $have[$_] } @out) : '无';
+        my $d = $MDEF{ $k };
+        if (defined $med{ $k }) {
+            my $note = 'inputs: ' . join(',', map { "$_\_mult_$k" } @have)
+                     . "；口径: $d->[2] / $d->[3]"
+                     . "；同业 $sample{$k} 个（" . join(',', @have) . "）"
+                     . "；离群: $outliers{$k}";
+            push @rows, ["peer_median_mult_$k", fmt($med{ $k }), '倍', '测算', '-', $NOW, $NOW, $note];
+        }
+        else {
+            push @rows, ["peer_median_mult_$k", 'n.d.', '倍', '测算', '-', $NOW, $NOW,
+                         '源不可用（没有同业有这一项）'];
+        }
+    }
+
+    # method 1: the three market-cap medians each multiply the subject's metric, the median of the
+    # three implied caps divided by supply_12m
+    my $S  = defined $ass{supply_12m}       ? num_of($ass{supply_12m}[1])       : undef;
+    my $G  = defined $ass{revenue_growth}   ? num_of($ass{revenue_growth}[1])   : undef;
+    my $HS = defined $ass{holder_share}     ? num_of($ass{holder_share}[1])     : undef;
+    my $R  = defined $ass{discount_rate}    ? num_of($ass{discount_rate}[1])    : undef;
+    my $af = defined fnum($fm, 'fees_30d')   ? fnum($fm, 'fees_30d') * 365 / 30   : undef;
+    my $ar = defined fnum($fm, 'revenue_30d') ? fnum($fm, 'revenue_30d') * 365 / 30 : undef;
+    my $tvl = fnum($fm, 'tvl');
+
+    my @missing1 = ( !defined $S ? 'supply_12m' : () );
+    for my $t (['peer_median_mult_fees', $med{fees}], ['peer_median_mult_revenue', $med{revenue}],
+               ['peer_median_mult_tvl', $med{tvl}], ['fees_30d', $af], ['revenue_30d', $ar], ['tvl', $tvl]) {
+        push @missing1, $t->[0] unless defined $t->[1];
+    }
+    my ($tp1, $tp1_why);
+    if (@missing1) {
+        $tp1_why = '源不可用（缺：' . join(',', @missing1) . '）';
+    }
+    else {
+        $tp1 = median($med{fees} * $af, $med{revenue} * $ar, $med{tvl} * $tvl) / $S;
+        push @rows, ['tp_method1', fmt($tp1), 'USD', '测算', '-', $NOW, $NOW,
+                     'inputs: peer_median_mult_fees,peer_median_mult_revenue,peer_median_mult_tvl,fees_30d,revenue_30d,tvl,supply_12m'];
+    }
+    push @rows, ['tp_method1', 'n.d.', 'USD', '测算', '-', $NOW, $NOW, $tp1_why] if !defined $tp1;
+
+    my @missing1f = ( !defined $S ? 'supply_12m' : () );
+    for my $t (['peer_median_mult_fees_fdv', $med{fees_fdv}], ['peer_median_mult_revenue_fdv', $med{revenue_fdv}],
+               ['peer_median_mult_tvl_fdv', $med{tvl_fdv}], ['fees_30d', $af], ['revenue_30d', $ar], ['tvl', $tvl]) {
+        push @missing1f, $t->[0] unless defined $t->[1];
+    }
+    my ($tp1f, $tp1f_why);
+    if (@missing1f) {
+        $tp1f_why = '源不可用（缺：' . join(',', @missing1f) . '）';
+    }
+    else {
+        $tp1f = median($med{fees_fdv} * $af, $med{revenue_fdv} * $ar, $med{tvl_fdv} * $tvl) / $S;
+        push @rows, ['tp_method1_fdv', fmt($tp1f), 'USD', '测算', '-', $NOW, $NOW,
+                     'inputs: peer_median_mult_fees_fdv,peer_median_mult_revenue_fdv,peer_median_mult_tvl_fdv,fees_30d,revenue_30d,tvl,supply_12m'];
+    }
+    push @rows, ['tp_method1_fdv', 'n.d.', 'USD', '测算', '-', $NOW, $NOW, $tp1f_why] if !defined $tp1f;
+
+    # method 2: the discounted one-period cash flow, the terminal value at the peer median
+    # market-cap-over-annualized-revenue multiple
+    my $medrev = $med{revenue};
+    my @missing2 = ( map { defined $ass{$_} ? () : $_ } qw(supply_12m revenue_growth holder_share discount_rate) );
+    push @missing2, 'peer_median_mult_revenue' unless defined $medrev;
+    push @missing2, 'revenue_30d' unless defined $ar;
+    my ($tp2, $tp2_why);
+    if (@missing2) {
+        $tp2_why = '源不可用（缺：' . join(',', @missing2) . '）';
+    }
+    else {
+        my $rev12 = $ar * (1 + $G / 100);
+        $tp2 = ($rev12 * ($HS / 100) + $rev12 * $medrev) / (1 + $R / 100) / $S;
+        push @rows, ['tp_method2', fmt($tp2), 'USD', '测算', '-', $NOW, $NOW,
+                     'inputs: supply_12m,revenue_growth,holder_share,discount_rate,revenue_30d,peer_median_mult_revenue'];
+    }
+    push @rows, ['tp_method2', 'n.d.', 'USD', '测算', '-', $NOW, $NOW, $tp2_why] if !defined $tp2;
+
+    # the target price: a ruling decides, otherwise the lower method, otherwise the only one with a result
+    my ($target, $target_why, $marker);
+    if ($ruling) {
+        my $follow = ($ruling->[5] // '') eq '1' ? $tp1 : $tp2;
+        my $which  = ($ruling->[5] // '') eq '1' ? 1 : 2;
+        if (defined $follow) { $target = $follow; $marker = "$ruling->[0]（裁定）" }
+        else { $target_why = "源不可用（缺：tp_method$which）" }
+    }
+    elsif (defined $tp1 && defined $tp2) {
+        $target = $tp1 < $tp2 ? $tp1 : $tp2;
+        $marker = '取两法中较低者';
+    }
+    elsif (defined $tp1 || defined $tp2) {
+        $target = defined $tp1 ? $tp1 : $tp2;
+        $marker = '只有第 ' . (defined $tp1 ? 1 : 2) . ' 法有结果';
+    }
+    else {
+        $target_why = '源不可用（缺：tp_method1,tp_method2）';
+    }
+    if (defined $target) {
+        push @rows, ['tp_target', fmt($target), 'USD', '测算', '-', $NOW, $NOW,
+                     "inputs: tp_method1,tp_method2；跟: $marker"];
+    }
+    else {
+        push @rows, ['tp_target', 'n.d.', 'USD', '测算', '-', $NOW, $NOW, $target_why];
+    }
+
+    # the divergence of the two methods, rounded to four decimals
+    my ($div, $div_why);
+    if (defined $tp1 && defined $tp2) {
+        my $lo = $tp1 < $tp2 ? $tp1 : $tp2;
+        if ($lo != 0) { $div = round4(abs($tp1 - $tp2) / $lo * 100) }
+        else { $div_why = '源不可用（较低的一法是 0）' }
+    }
+    else {
+        my @m;
+        push @m, 'tp_method1' unless defined $tp1;
+        push @m, 'tp_method2' unless defined $tp2;
+        $div_why = '源不可用（缺：' . join(',', @m) . '）';
+    }
+    push @rows, defined $div
+        ? ['tp_divergence', fmt($div), '%', '测算', '-', $NOW, $NOW, 'inputs: tp_method1,tp_method2']
+        : ['tp_divergence', 'n.d.', '%', '测算', '-', $NOW, $NOW, $div_why];
+
+    # the scenarios: the target price times the registered revenue and multiple ratios
+    my (%tpscen, %tpscen_why);
+    for my $name (qw(bear base bull)) {
+        my $row = $scen{$name};
+        if (!defined $target) { $tpscen_why{$name} = $target_why }
+        elsif (!$row) { $tpscen_why{$name} = "源不可用（缺：$name 情景）" }
+        else {
+            my ($rr, $mr) = split /,/, ($row->[5] // '1,1');
+            $tpscen{$name} = $target * num_of($rr) * num_of($mr);
+        }
+    }
+    for my $name (qw(bear base bull)) {
+        my $key = 'tp_' . $name;
+        push @rows, defined $tpscen{$name}
+            ? [$key, fmt($tpscen{$name}), 'USD', '测算', '-', $NOW, $NOW,
+               defined $scen{$name} ? "inputs: tp_target,$scen{$name}[0]" : '']
+            : [$key, 'n.d.', 'USD', '测算', '-', $NOW, $NOW, $tpscen_why{$name}];
+    }
+
+    # the upside of the base scenario against the current price
+    my $price = fnum($fm, 'price');
+    my ($up, $up_why);
+    if (defined $tpscen{base} && defined $price) {
+        $up = round4(($tpscen{base} - $price) / $price * 100);
+    }
+    else {
+        $up_why = defined $tpscen{base} ? '源不可用（缺：price）' : $tpscen_why{base};
+    }
+    push @rows, defined $up
+        ? ['upside_base', fmt($up), '%', '测算', '-', $NOW, $NOW, 'inputs: tp_base,price']
+        : ['upside_base', 'n.d.', '%', '测算', '-', $NOW, $NOW, $up_why];
+
+    my $band = !defined $up ? '无法评级（两法都没有结果）'
+        : $up > 15 ? '买入' : $up >= 5 ? '增持' : $up >= -5 ? '中性' : '减持';
+    my $content = $band eq '无法评级（两法都没有结果）'
+        ? "$band；$BAND_LINE"
+        : "$band（目标空间 " . fmt($up) . "%）；$BAND_LINE";
+
+    # what the calc is still missing, each with the command that registers it
+    my @miss_ass = grep { !$ass{$_} } qw(supply_12m revenue_growth holder_share discount_rate);
+    my @miss_scen = grep { !$scen{$_} } qw(bear base bull);
+    my @miss_sp = map { $_->[0] } grep { !$has_sp{ $_->[0] } } values %scen;
+    @miss_sp = sort @miss_sp;
+    my $needs_ruling = defined $tp1 && defined $tp2 && defined $div && $div > 20
+        && !(grep { ($_->[1] // '') eq 'ruling' && ($_->[11] // '') !~ /\A已被 / } judgments_rows($run));
+
+    return {
+        rows => \@rows, mult => \%mult, med => \%med, sample => \%sample, outliers => \%outliers,
+        tp1 => $tp1, tp1f => $tp1f, tp2 => $tp2, target => $target, marker => $marker,
+        div => $div, tpscen => \%tpscen, up => $up, band => $band, content => $content,
+        miss_ass => \@miss_ass, miss_scen => \@miss_scen, miss_sp => \@miss_sp,
+        needs_ruling => $needs_ruling,
+    };
+}
+
+# ---------------------------------------------------------------- calc: write one pass
+
+if ($action eq 'calc') {
+    usage_die() if @ARGV;
+    gate_fail('论点阶段还没完成：估值接在论点之后（next 会给出命令）') unless thesis_done_p();
+    gate_fail('估值阶段已完成，账本不再改写；要改估值，另起一个新运行') if valuation_done_p();
+    gate_fail(gate_peer()) unless peers_rows($run);
+
+    my $c = compute();
+    facts_upsert($run, @{ $c->{rows} });
+    my @cur_ratings = grep { ($_->[1] // '') eq 'rating' && ($_->[11] // '') eq '草稿，待分析师确认' } judgments_rows($run);
+    # the row keeps the thirteen-column shape of pipeline.md §1: the 论点 cell is '-' and the 内容 cell
+    # carries the band text (a later stage reads it there)
+    my ($vid) = judgments_append($run, ['rating', '-', $c->{content}, 'upside_base',
+                                        defined $c->{up} ? fmt($c->{up}) : '-', '12 个月后', '-',
+                                        'docs/SPEC.md:77', '-', 'tp_base;price', '草稿，待分析师确认', $NOW]);
+    for my $r (@cur_ratings) { # a recalculation supersedes the rating row before it
+        judgments_set_state($run, $r->[0], "已被 $vid 取代");
+    }
+    state_set($run, 'valuation_calc', 'ok');
+    reseal($run);
+
+    for my $r (@{ $c->{rows} }) { print "$r->[0]\t$r->[1]\t$r->[2]\n" }
+    print "rating\t$c->{band}\t-\n";
+    for my $k (@{ $c->{miss_ass} }) {
+        print "缺假设: $k：assumption $run_id add --key $k --value <数> --basis \"<依据>\"\n";
+    }
+    for my $n (@{ $c->{miss_scen} }) {
+        print "缺情景: $n：scenario $run_id add --name $n --text \"<经营假设>\" --revenue <比例> --multiple <比例> --facts <事实 key,…>\n";
+    }
+    for my $b (@{ $c->{miss_sp} }) {
+        print "情景缺路标: $b：signpost $run_id add --scenario $b --observe \"<观测量>\" --threshold \"<阈值>\" --at \"<时点>\"\n";
+    }
+    if ($c->{needs_ruling}) {
+        print "分歧超过两成、缺裁定：ruling $run_id add --follow <1|2> --reason \"<另一法为什么折价>\"\n";
+    }
+    exit 0;
+}
+
+# ---------------------------------------------------------------- gate
+
+if ($action eq 'gate') {
+    usage_die() if @ARGV;
+    gate_fail('论点阶段还没完成：估值接在论点之后（next 会给出命令）') unless thesis_done_p();
+
+    my @problems;
+    my $calced = (state_get($run, 'valuation_calc') // '') eq 'ok';
+    push @problems, '估值的脚本部分还没算过：先执行 valuation ' . $run_id unless $calced;
+
+    my $c;
+    if ($calced) {
+        $c = compute();
+        my $fm = fact_map();
+        for my $pair (['1', 'tp_method1'], ['2', 'tp_method2']) {
+            push @problems, "第 $pair->[0] 法没有结果行（既没有值、也没有 n.d.）：先执行 valuation $run_id"
+                unless $fm->{ $pair->[1] };
+        }
+        # the registration of this stage changed since the last pass: the rows the ledger holds and
+        # what the ledger's current inputs recompute to must agree, down to the note of who the target
+        # price follows and the rating row's text
+        my @mismatch;
+        my %stored;
+        for my $k (qw(tp_method1 tp_method1_fdv tp_method2 tp_target tp_bear tp_base tp_bull upside_base)) {
+            my $r = $fm->{$k};
+            $stored{$k} = ($r && $r->[1] ne 'n.d.') ? num_of($r->[1]) : undef;
+        }
+        my %recomp = (
+            tp_method1 => $c->{tp1}, tp_method1_fdv => $c->{tp1f}, tp_method2 => $c->{tp2},
+            tp_target => $c->{target}, tp_bear => $c->{tpscen}{bear}, tp_base => $c->{tpscen}{base},
+            tp_bull => $c->{tpscen}{bull}, upside_base => $c->{up},
+        );
+        for my $k (sort keys %recomp) {
+            my ($a, $b) = ($stored{$k}, $recomp{$k});
+            my $same = (!defined $a && !defined $b)
+                || (defined $a && defined $b && abs($a - $b) <= 1e-9 * (abs($a) > abs($b) ? abs($a) : abs($b)) + 1e-12);
+            push @mismatch, $k unless $same;
+        }
+        my $r = $fm->{tp_target};
+        # the marker is the note's tail: the byte-mode regex cannot stop at the next full-width
+        # ；because （ shares its leading bytes
+        my $stored_marker = $r && $r->[7] =~ /；跟: (.*)\z/ ? $1 : '';
+        if ($stored_marker ne ($c->{marker} // '')) {
+            push @mismatch, 'tp_target' unless grep { $_ eq 'tp_target' } @mismatch;
+        }
+        if (@mismatch) {
+            push @problems, '账本里的登记改了、估值没有重算（对不上的键：' . join(',', @mismatch)
+                . "）：先执行 valuation $run_id";
+        }
+        my ($cur_rating) = grep { ($_->[1] // '') eq 'rating' && ($_->[11] // '') eq '草稿，待分析师确认' } judgments_rows($run);
+        my $stored_content = $cur_rating ? ($cur_rating->[3] // '') : '';
+        if ($stored_content ne $c->{content}) {
+            push @problems, "评级与评级带不一致（账本里是 " . ($stored_content eq '' ? '没有评级行' : '另一档')
+                . "，按账本现值重算是 $c->{band}）：先执行 valuation $run_id";
+        }
+        if ($c->{needs_ruling}) {
+            push @problems, "两法目标价相差 " . fmt($c->{div}) . "%，超过两成，需要一条裁定：ruling $run_id"
+                . ' add --follow <1|2> --reason "<另一法为什么折价>"';
+        }
+        for my $n (@{ $c->{miss_scen} }) {
+            push @problems, "三档情景缺：$n：scenario $run_id add --name $n --text \"<经营假设>\""
+                . ' --revenue <比例> --multiple <比例> --facts <事实 key,…>';
+        }
+        for my $b (@{ $c->{miss_sp} }) { # one line a scenario, the command names that scenario's id
+            push @problems, "这些情景还没有路标：$b：signpost $run_id add --scenario $b"
+                . ' --observe "<观测量>" --threshold "<阈值>" --at "<时点>"';
+        }
+    }
+
+    if (@problems) {
+        print STDERR "GATE: $_\n" for @problems;
+        exit 3;
+    }
+
+    state_set($run, 'valuation', 'done');
+    reseal($run);
+    print "估值完成\n";
+    my @down;
+    for my $r (facts_rows($run)) {
+        push @down, $r->[0] if $r->[0] =~ /\A((p[0-9][0-9])?mult_|peer_median_mult_|tp_|upside_base)/
+            && $r->[7] =~ /源不可用/;
+    }
+    printf "源不可用: %s\n", join(', ', @down) if @down;
+    for my $r (active_of('assumption')) {
+        print "[待证据]: $r->[0]（$r->[4]）\n" if ($r->[11] // '') eq '待证据';
+    }
+    print "评级草稿: $c->{content} 草稿，待分析师确认\n";
+    exit 0;
+}
+
+usage_die();

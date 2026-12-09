@@ -17,7 +17,7 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 ## 启动三步
 
 1. `bash scripts/crypto_research_ctl.sh init "<问题原话>" --asset <ticker>`
-2. `bash scripts/crypto_research_ctl.sh next <运行编号>`（末行 `NEXT:` 照抄执行；末行 `DONE:` 即已实现范围——至论点阶段——走完）
+2. `bash scripts/crypto_research_ctl.sh next <运行编号>`（末行 `NEXT:` 照抄执行；末行 `DONE:` 即已实现范围——至估值阶段——走完）
 3. `bash scripts/crypto_research_ctl.sh facts <运行编号>`（每个数字的来源、端点与取数时间）
 
 ## 阶段
@@ -28,11 +28,11 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 | 行情 | 取现价、市值、供应量、日线与 BTC 基准，算收益、回撤、分位、波动率、beta | 现价有记录，否则退出 3 并指出缺现价 | 已实现 |
 | 基本面 | 供应量差额、TVL、费用与收入；解锁、通胀、价值捕获登记成主张 | 每项有值或有 `n.d.` 与理由；无主张的主题由闸门代写 `检索范围内未发现` | 已实现 |
 | 论点 | 论点、路标、催化日历，主张经 research 核验后导入 | 每条论点有已核验主张与路标 | 已实现 |
-| 估值 | 同业倍数、两法、三情景、评级 | 两法各有结果或明示 `源不可用` | 未实现 |
+| 估值 | 同业倍数、两法、三情景、评级 | 两法各有结果或明示 `源不可用` | 已实现 |
 | 风险 | 七类风险扫描 | 每类有发现或三态行 | 未实现 |
 | 报告 | 渲染报告与执行卡 | 报告闸门全过 | 未实现 |
 
-论点阶段已实现：`next` 在基本面完成后给核验命令，论点完成后停在 `DONE:`（上一行写明 `论点完成`；估值、风险、报告尚未实现）。
+论点阶段完成（打印 `论点完成`）后 `verify` 不再改写核验结果；估值阶段完成（打印 `估值完成`）后估值命令一律拒绝改写账本，`next` 停在一行 `DONE: 估值完成…` 上（写明风险、报告尚未实现）。
 
 ## 基本面命令
 
@@ -51,6 +51,16 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 4. 登记：`bash scripts/crypto_research_ctl.sh thesis <运行编号> add --text "<论点>" --claims <c 编号,…> [--facts <事实 key,…>]`（登记论点，打印编号 `tNN`）；`bash scripts/crypto_research_ctl.sh thesis <运行编号> drop --thesis <t 编号> --reason "<原因>"`（撤回，行留在账本里）；`bash scripts/crypto_research_ctl.sh signpost <运行编号> add --thesis <t 编号> --observe "<观测量>" --threshold "<阈值>" --at "<时点>"`（每条论点一个推翻它的路标）；`bash scripts/crypto_research_ctl.sh catalyst <运行编号> add --date <YYYY-MM-DD> --source "<URL 或文档名>" --text "<事件>" --impact <high|medium|low>`（催化日历）。`bash scripts/crypto_research_ctl.sh thesis <运行编号> list` 打印全部判断。
 5. 完成闸门：`bash scripts/crypto_research_ctl.sh thesis <运行编号> --done`（每条论点要有路标；核验成功时每条论点要引用至少一条 `已确认` 主张；没有催化时代写一行 `检索范围内未发现`；过了打印 `论点完成`）。
 
+## 估值阶段的命令
+
+模型按下面的顺序走；每一步的判据见 [references/valuation.md](references/valuation.md)。论点阶段没完成时估值命令一律退出 3；估值阶段完成之后写入命令同样退出 3。
+
+1. 登记同业：`bash scripts/crypto_research_ctl.sh peer <运行编号> add --coingecko <id> --llama <协议标识> --basis "<依据>"`（两个标识都对着数据提供方验一遍才入账；登记时取市值、完全稀释估值、TVL 与近 30 天、近一年的费用与收入，键带同业编号）。重复的标识拒绝。
+2. 登记：`bash scripts/crypto_research_ctl.sh assumption <运行编号> add --key <supply_12m|revenue_growth|holder_share|discount_rate> --value <数> --basis "<依据>" [--evidence <事实 key 或 c 编号>]`（四个估值假设逐项给依据，没有证据的标 `待证据`）；`bash scripts/crypto_research_ctl.sh scenario <运行编号> add --name <bear|base|bull> --text "<经营假设>" --revenue <比例> --multiple <比例> (--facts <事实 key,…> | --claims <c 编号,…>)`（三档情景，中性情景两个比例都是 1）；`bash scripts/crypto_research_ctl.sh ruling <运行编号> add --follow <1|2> --reason "<另一法为什么折价>"`（两法分歧超过 20% 时的裁定）。
+3. 情景的路标：`bash scripts/crypto_research_ctl.sh signpost <运行编号> add --scenario <b 编号> --observe "<观测量>" --threshold "<阈值>" --at "<时点>"`（`--thesis` 与 `--scenario` 给且只给一个；每个情景一条证实它在走的路标）。
+4. 脚本部分：`bash scripts/crypto_research_ctl.sh valuation <运行编号>`（只读账本算倍数、中位数、两法、情景价、评级；先打印本阶段写的行，再点名还缺什么并给出命令）。
+5. 完成闸门：`bash scripts/crypto_research_ctl.sh valuation <运行编号> --done`（两法各有结果或明示 `源不可用`；分歧超过 20% 要有裁定；三档情景各有路标；登记改了没有重算不放行；评级与评级带一致。过了打印 `估值完成`，点名 `源不可用` 与 `[待证据]` 的项，印出 `评级草稿`）。
+
 ## 联网冒烟
 
 `bash scripts/smoke.sh <ticker> [--llama <协议标识> --basis "<依据>"]`（默认 HYPE，协议标识默认 hyperliquid）：临时家目录、真实网络跑通 init → next 至基本面完成并打印事实表。冒烟在验证链之外，结果记入 [docs/design/data-sources.md](docs/design/data-sources.md) 第 4 节。
@@ -61,4 +71,5 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 - [references/market.md](references/market.md)：行情数据项、公式、来源优先级、`n.d.` 规则、`DISAGREE`
 - [references/fundamentals.md](references/fundamentals.md)：基本面数据项、协议标识规则、主张命令与完成闸门
 - [references/thesis.md](references/thesis.md)：论点、路标、催化的写法与判据，核验怎么走 research
+- [references/valuation.md](references/valuation.md)：同业怎么选、四个假设、三档情景、裁定与评级带
 - [docs/design/pipeline.md](docs/design/pipeline.md)：完整流水线设计；[docs/design/data-sources.md](docs/design/data-sources.md)：端点与可用性

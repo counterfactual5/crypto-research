@@ -13,6 +13,7 @@ our @EXPORT_OK = qw(
     table_get table_upsert state_get state_set facts_rows facts_upsert series_store
     claims_rows claims_append claims_pad claims_import_verify
     judgments_rows judgments_append judgments_set_state
+    peers_rows peers_append
     utc_now utc_from_epoch
 );
 
@@ -243,13 +244,15 @@ sub judgments_rows { # <run dir> -> every judgments.tsv row
 
 sub judgments_append { # <run dir> [row of 12 fields (type word, then the payload of pipeline.md §1), ...] ->
     # the allocated ids: one per entry, each with the next two-digit id of its kind (t thesis, s signpost,
-    # e catalyst) after the highest one of that kind present. The caller reseals once.
+    # e catalyst, a assumption, b scenario, r ruling, v rating) after the highest one of that kind
+    # present. The caller reseals once.
     my ($run, @new) = @_;
-    my %prefix_of = (thesis => 't', signpost => 's', catalyst => 'e');
+    my %prefix_of = (thesis => 't', signpost => 's', catalyst => 'e',
+                     assumption => 'a', scenario => 'b', ruling => 'r', rating => 'v');
     my @rows = judgments_rows($run);
     my %max;
     for my $r (@rows) {
-        if (($r->[0] // '') =~ /\A([tes])([0-9]{2})\z/) {
+        if (($r->[0] // '') =~ /\A([tesabrv])([0-9]{2})\z/) {
             my ($p, $n) = ($1, $2);
             $max{$p} = $n if !defined $max{$p} || $n > $max{$p};
         }
@@ -258,7 +261,7 @@ sub judgments_append { # <run dir> [row of 12 fields (type word, then the payloa
     for my $r (@new) {
         my $type = $r->[0];
         my $p = $prefix_of{$type};
-        die "ledger: unknown judgment type $type (thesis, signpost, catalyst)\n" unless defined $p;
+        die "ledger: unknown judgment type $type (thesis, signpost, catalyst, assumption, scenario, ruling, rating)\n" unless defined $p;
         my $n = ($max{$p} // 0) + 1;
         die "ledger: judgments.tsv cannot hold more than 99 of type $type (the id is two digits)\n" if $n > 99;
         $max{$p} = $n;
@@ -290,6 +293,34 @@ sub series_store { # <run dir> <name> [date, close, ...]: the daily table series
     my $content = join('', map { "$_->[0]\t$_->[1]\n" } @rows);
     write_atomic("$run/series/$name.tsv", $content);
     return scalar @rows;
+}
+
+sub peers_rows { # <run dir> -> every peers.tsv row (id, CoinGecko id, slug, basis)
+    my ($run) = @_;
+    return read_tsv("$run/peers.tsv");
+}
+
+sub peers_append { # <run dir> [row of 3 fields (CoinGecko id, slug, basis), ...] -> the allocated ids:
+    # one per entry, each with the next two-digit id (p01...) after the highest one present; the rows
+    # are append-only (a refused registration is the caller's job, never a rewrite here). The caller
+    # reseals once.
+    my ($run, @new) = @_;
+    my @rows = peers_rows($run);
+    my $max = 0;
+    for my $r (@rows) {
+        $max = $1 if defined $r->[0] && $r->[0] =~ /\Ap([0-9]{2})\z/ && $1 > $max;
+    }
+    my @ids;
+    for my $r (@new) {
+        my $n = $max + 1;
+        die "ledger: peers.tsv cannot hold more than 99 peers (the id is two digits)\n" if $n > 99;
+        $max = $n;
+        my $id = sprintf('p%02d', $n);
+        push @rows, [$id, @$r];
+        push @ids, $id;
+    }
+    write_atomic("$run/peers.tsv", join('', map { join("\t", @$_) . "\n" } @rows));
+    return @ids;
 }
 
 1;

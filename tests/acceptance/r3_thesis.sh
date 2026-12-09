@@ -424,7 +424,7 @@ t1_happy_path() {
     check_eq "T1 有催化时不代写" 0 "$(jrows "$f" catalyst | grep -c '检索范围内未发现')"
     check_judgments "T1 完成" "$f"
     do_next
-    check_re "T1 之后 next 给 DONE 或后续阶段的命令" "^(DONE:|NEXT: bash scripts/crypto_research_ctl\\.sh [a-z_]+ $RUN_ID_RE)\$" "$NEXT_LAST"
+    check_re "T1 之后 next 给 DONE 或后续阶段的命令" "^(DONE:.*|NEXT: bash scripts/crypto_research_ctl\\.sh [a-z_]+ $RUN_ID_RE)\$" "$NEXT_LAST"
     case "$NEXT_LAST" in DONE:*) check_has "T1 DONE 写明论点完成" "论点完成" "$NEXT_OUT" ;; esac
     cr facts "$RUN"
     check_eq "T1 facts 仍退出 0" 0 "$CR_RC"
@@ -537,7 +537,7 @@ t3_absent() {
     check_eq "T3 代写的催化只有一行" 1 "$(jrows "$f" catalyst | grep -c .)"
     check_judgments "T3" "$f"
     do_next
-    check_re "T3 核验源不可用也走到 DONE 或后续阶段" "^(DONE:|NEXT: bash scripts/crypto_research_ctl\\.sh [a-z_]+ $RUN_ID_RE)\$" "$NEXT_LAST"
+    check_re "T3 核验源不可用也走到 DONE 或后续阶段" "^(DONE:.*|NEXT: bash scripts/crypto_research_ctl\\.sh [a-z_]+ $RUN_ID_RE)\$" "$NEXT_LAST"
     # the default entry: the variable is not set and ~/.agents/skills/research is not there
     use_home3 "$WORK/home/t3b" ok ok ok
     unset CRYPTO_RESEARCH_RESEARCH

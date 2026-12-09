@@ -116,6 +116,19 @@ cr_rc "after the drop the gate passes on the ok verdict" 0
 cr_out "the gate prints 论点完成" '论点完成'
 cr_no_out "an ok verdict is not reported as 源不可用" '源不可用'
 
+# ---- once the thesis stage is done, verify no longer rewrites the verdict (pipeline.md §3)
+seal_before="$(cat "$home/$RUN_ID/seal")"
+claims_before="$(cat "$home/$RUN_ID/claims.tsv")"
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_rc "verify after the thesis stage is done exits 3" 3
+cr_out "the refusal carries the GATE line" '^GATE: 论点阶段已完成，核验结果不再改写；要补做核验，另起一个新运行$'
+cr_eq "verify after done leaves the claims untouched" "$claims_before" "$(cat "$home/$RUN_ID/claims.tsv")"
+cr_eq "verify after done leaves the seal untouched" "$seal_before" "$(cat "$home/$RUN_ID/seal")"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic unlocks --text "2027 年 5 月解锁 200 万枚" --source "https://docs.example/u" --date 2027-05
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_rc "verify stays 3 with a claim waiting for a verdict" 3
+cr_eq "the new claim stays 未核验" "未核验" "$(awk -F'\t' '$3 == "2027 年 5 月解锁 200 万枚" { print $6; exit }' "$home/$RUN_ID/claims.tsv")"
+
 # ---- the absent entry
 RUN_ID="$(new_run "核验单测 B")"
 cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "HIP 是供应量有上限的标准" --source "https://docs.example/hip"
