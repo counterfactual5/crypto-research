@@ -2,16 +2,21 @@
 # A failed assertion prints the case, the assertion, want and got, then exits the case subshell with 1: the later
 # assertions of a case usually depend on the earlier ones, so a case stops at its first failure.
 # State of a case: CR_CASE and CR_ROOT come from tests/run.sh; CR_OUT / CR_RC hold the last cr_run; CR_TMPDIRS
-# lists the directories cr_tmp made (tests/run.sh removes them when the case ends).
+# lists the directories cr_tmp made (tests/run.sh removes them when the case ends), and CR_TMPDIRS_FILE is the
+# manifest it writes them to as well, for the callers that run cr_tmp in a subshell of their own.
 
 CR_OUT=""; CR_RC=0; CR_TMPDIRS=()
 
 cr_root() { printf '%s\n' "$CR_ROOT"; }
 
-cr_tmp() { # -> a new empty directory under $TMPDIR
+cr_tmp() { # -> a new empty directory under $TMPDIR. The path is recorded twice: in CR_TMPDIRS, and in the
+           # manifest CR_TMPDIRS_FILE when the runner set one. A caller that takes the path through a command
+           # substitution runs this function in a subshell, and an array appended there does not survive; a line
+           # written to a file does.
     local d
     d="$(mktemp -d "${TMPDIR:-/tmp}/crypto-research-test.XXXXXX")" || return 1
     CR_TMPDIRS+=("$d")
+    if [[ -n "${CR_TMPDIRS_FILE:-}" ]]; then printf '%s\n' "$d" >> "$CR_TMPDIRS_FILE"; fi
     printf '%s\n' "$d"
 }
 

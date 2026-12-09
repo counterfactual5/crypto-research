@@ -38,8 +38,22 @@ CR_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 CTL="$CR_ROOT/scripts/crypto_research_ctl.sh"
 [[ -f "$CTL" ]] || { echo "cannot run: $CTL is missing" >&2; exit 2; }
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/crypto-research-r1.XXXXXX")" || exit 2
-trap 'rm -rf "$WORK"' EXIT
-trap 'rm -rf "$WORK"; exit 130' INT TERM
+# A probe that sources this one as a library (CR_R1_LIB=1) keeps its own EXIT trap: chain the old one instead
+# of replacing it, or the caller's cleanup never runs and both directories leak. trap -p prints the old
+# commands shell-quoted, so eval runs them as they were; the directory is baked into the text, so a second
+# source in the same shell cannot make an older trap remove the newer directory.
+cr_r1_prev="$(trap -p EXIT)"
+cr_r1_rm="rm -rf '$WORK'"
+# shellcheck disable=SC2064 # the text is expanded before it is set on purpose: it must not read $WORK at exit
+if [[ -n "$cr_r1_prev" ]]; then
+    cr_r1_prev="${cr_r1_prev#trap -- }"; cr_r1_prev="${cr_r1_prev% EXIT}"
+    cr_r1_trap="$cr_r1_rm; eval $cr_r1_prev"
+    trap "$cr_r1_trap" EXIT
+else
+    trap "$cr_r1_rm" EXIT
+fi
+# shellcheck disable=SC2064 # as above
+trap "$cr_r1_rm; exit 130" INT TERM
 mkdir -p "$WORK/fx" "$WORK/home"
 export HOME="$WORK/home" CRYPTO_RESEARCH_FETCH="bash $WORK/stub.sh"
 export http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9

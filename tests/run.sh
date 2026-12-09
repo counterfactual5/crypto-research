@@ -24,8 +24,14 @@ run_case() { # <case file>: exit 1 (after printing its output) when one of its a
     name="$(basename "$c" .sh)"
     out="$(
         export CR_CASE="$name"
-        cr_cleanup() { # removes what cr_tmp made; an empty array must not be expanded under set -u (bash 3.2)
+        export CR_TMPDIRS_FILE="$CR_TEST_HOME/tmpdirs.$name" # what cr_tmp made in subshells of this case
+        cr_cleanup() { # removes what cr_tmp made: the array of this shell and the manifest the subshells wrote;
+                       # an empty array must not be expanded under set -u (bash 3.2)
+            local d
             [[ ${#CR_TMPDIRS[@]} -gt 0 ]] && rm -rf "${CR_TMPDIRS[@]}"
+            if [[ -n "${CR_TMPDIRS_FILE:-}" && -f "$CR_TMPDIRS_FILE" ]]; then
+                while IFS= read -r d; do [[ -n "$d" ]] && rm -rf "$d"; done < "$CR_TMPDIRS_FILE"
+            fi
             return 0
         }
         trap cr_cleanup EXIT
