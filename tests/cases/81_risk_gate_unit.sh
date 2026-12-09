@@ -140,8 +140,9 @@ dependency	源不可用
 correlation	有记录" \
     "$(printf '%s\n' "$CR_OUT" | awk -F'\t' 'NF == 2')"
 
-# ---- next stops at DONE: without any risk command once the stage is done
+# ---- next stops at a DONE: line or hands over to a later stage, without any risk command once done
 cr_run bash "$ctl" next "$RUN_ID"
-cr_out "next stops at a DONE: line" '^DONE: 风险完成'
-cr_no_out "next no longer gives a NEXT: command" '^NEXT:'
+cr_out "next stops at a DONE: line or hands over to a later stage's command" \
+    "^(DONE:.*|NEXT: bash scripts/crypto_research_ctl\\.sh [a-z_]+ $RUN_ID.*)\$"
+cr_no_out "next no longer gives a risk command" 'NEXT: bash scripts/crypto_research_ctl.sh risk '
 cr_no_out "next no longer mentions the risk command" ' risk '

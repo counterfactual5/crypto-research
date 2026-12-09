@@ -1,0 +1,147 @@
+# 91_report_render_unit.sh — the report rendering on a run carried to 风险完成 (state seeded straight
+# through Ledger.pm): report <运行编号> exits 0, REPORT.md starts with `# <问题>`, carries the ten
+# headings verbatim and ends with 研究记录，不构成投资建议; the same ledger renders byte for byte the
+# same twice; every placeholder spelling renders to the exact string the contract works out from the
+# ledger tables — a valued raw fact row as 值 单位 [披露][nNN], one whose provider and endpoint has no
+# source row as bare [披露], a 测算 row as 值 单位 [测算] with a unitless value carrying no unit word,
+# an n.d. row as n.d.（理由）, a confirmed claim without a flag as （已确认）[披露][nNN], an unverified
+# one as （未核验）[媒体][nNN], a confirmed one with a flag as （已确认；标注）[媒体][nNN], the gate-written
+# 检索范围内未发现 row without a source number, and the judgment kinds thesis, signpost, scenario,
+# catalyst, assumption, ruling, rating and execution card each to the contract's shape; chapter 10
+# lists exactly the sources the body cites, one line each in the contract's format; a run without an
+# execution card renders chapter 8 as the single line （尚未登记执行卡）. Expected values are
+# hand-copied from docs/design/pipeline.md §3 (the sixth command surface, the placeholder rendering
+# and the chapter tables). Offline: the ledger is seeded through Ledger.pm, no fetches, no research.
+ctl="$(cr_root)/scripts/crypto_research_ctl.sh"
+tmp="$(cr_tmp)"
+home="$tmp/home"
+export CRYPTO_RESEARCH_HOME="$home"
+export CRYPTO_RESEARCH_FETCH="$tmp/no-such-fetch.sh"           # nothing here fetches
+export CRYPTO_RESEARCH_RESEARCH="$tmp/absent/research_ctl.sh"  # verify records 源不可用 without research
+
+chap() { awk -v h="## $2. " 'index($0, h) == 1 { on = 1; next } on && /^## / { exit } on' "$RUN_DIR/REPORT.md"; }
+chap_has() { # <assertion> <chapter> <ERE>: a line of that chapter matches
+    chap "$RUN_DIR/REPORT.md" "$2" | grep -Eq -- "$3" \
+        || cr_fail "$1" "want a line matching: $3" "in chapter $2"
+    printf 'ok   %s\n' "$1"
+}
+today="$(date -u +%F)"
+
+# ---- the fixture: a ledger carrying every placeholder kind, the run at 风险完成
+cr_run bash "$ctl" init "渲染单测：这份资产的报告" --asset HYPE
+RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"; RUN_DIR="$home/$RUN_ID"
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert claims_append judgments_append state_set reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    facts_upsert($run,
+        ["market_cap", 1000, "USD", "CoinGecko", "/api/v3/coins/hyperliquid", $TS, $TS, ""],
+        ["price", 55, "USD", "测算", "-", $TS, $TS, "inputs: price_binance,price_coingecko,price_llama"],
+        ["tp_target", 66, "USD", "测算", "-", $TS, $TS, "inputs: tp_method1,tp_method2"],
+        ["z_1d", 0.5, "-", "测算", "-", $TS, $TS, "inputs: closes"],
+        ["max_supply", "n.d.", "枚", "CoinGecko", "/api/v3/coins/{id}", $TS, $TS, "检索范围内未发现（响应无 max_supply）"],
+        ["non_circulating", 123, "枚", "测算", "-", $TS, $TS, "inputs: total_supply,circ_supply"]);
+    claims_append($run,
+        ["inflation", "年化排放约 2.7%", "https://docs.example/hip", "-", "已确认"],
+        ["unlocks", "回购开关存在", "https://docs.example/news", "-", "未核验"],
+        ["value_capture", "质押收益归协议", "质押文档", "-", "已确认"]);
+    Ledger::claims_import_verify($run, "c01", ["已确认", "research:r1/c01", "ok", "attested", "-"],
+        "c02", ["未核验", "-", "-", "-", "-"], "c03", ["已确认", "-", "pending", "press", "引句未核对"]);
+    claims_append($run, ["inflation", "检索范围内未发现", "闸门", "-", "检索范围内未发现"]);
+    # the uncited source: its own provider and endpoint, registered last so it takes n05, and no
+    # chapter text ever references it
+    facts_upsert($run, ["ath", 70, "USD", "CoinGecko", "/api/v3/coins/hyperliquid/history", $TS, $TS, ""]);
+    judgments_append($run,
+        ["thesis", "-", "论点一：费用增长支撑估值", "-", "-", "-", "-", "-", "-", "c01", "-", $TS],
+        ["signpost", "t01", "-", "近 30 天协议费用", "低于 1 亿美元", "每月 5 日公布后", "-", "-", "-", "t01", "-", $TS],
+        ["catalyst", "-", "下一次解锁", "-", "-", "-", "2027-03-01", "https://docs.example/unlock", "medium", "-", "-", $TS],
+        ["assumption", "-", "收入增速=20（依据：同行增速）", "revenue_growth", "20", "-", "-", "-", "-", "c01", "-", $TS],
+        ["scenario", "-", "base：延续现状", "revenue,multiple", "1,1", "12 个月后", "-", "-", "-", "tvl", "-", $TS],
+        ["ruling", "-", "目标价跟第 1 法；另一法折价的原因：费用口径更保守", "tp_method1,tp_method2", "1", "-", "-", "-", "-", "tp_method1;tp_method2", "-", $TS],
+        ["rating", "-", "买入（目标空间 20%）；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）", "upside_base", "20", "12 个月后", "-", "docs/SPEC.md:77", "-", "tp_base;price", "草稿，待分析师确认", $TS],
+        ["execution", "t01", "入场 50-52；证伪位 45；再评估 e01", "50-52", "45", "-", "-", "-", "-", "low_55d;s01;e01", "-", $TS]);
+    state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
+    reseal($run);
+    # a valued raw row whose provider and endpoint has no source row: written straight into the table,
+    # so the render must fall back to the bare [披露] without a source number
+    open my $h, ">>", "$run/facts.tsv" or die $!;
+    print {$h} "volume_24h\t9876543\tUSD\tBinance\t/api/v3/ticker\t$TS\t$TS\t\n";
+    close $h;
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "摘要：{{judgments:v01}}；执行 {{judgments:x01}}。"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 2 --text "商业模式：{{claims:c01}}；{{facts:market_cap}}。"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 3 --text "代币经济学：{{claims:c02}}；{{claims:c03}}；{{claims:c04}}；{{facts:max_supply}}；{{facts:non_circulating}}。"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 4 --text "行情：现价 {{facts:price}}；标准分 {{facts:z_1d}}；成交额 {{facts:volume_24h}}。"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 5 --text "估值：{{judgments:r01}}；{{judgments:a01}}；目标 {{facts:tp_target}}。"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 6 --text "情景：{{judgments:b01}}；路标 {{judgments:s01}}。"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 7 --text "风险见下表；催化 {{judgments:e01}}；论点 {{judgments:t01}}。"
+
+# ---- the render itself
+cr_run bash "$ctl" report "$RUN_ID"
+cr_rc "report exits 0" 0
+cr_file "REPORT.md is rendered into the run directory" "$RUN_DIR/REPORT.md"
+cr_eq "the first line is the question verbatim" "# 渲染单测：这份资产的报告" "$(head -n 1 "$RUN_DIR/REPORT.md")"
+cr_eq "the ten headings appear once each in order" \
+    "## 1. 投资摘要 ## 2. 资产与商业模式 ## 3. 代币经济学 ## 4. 行情与市场结构 ## 5. 估值与目标价 ## 6. 情景与路标 ## 7. 风险扫描 ## 8. 执行卡 ## 9. 覆盖范围与局限 ## 10. 来源" \
+    "$(grep -E '^## [0-9]+\. ' "$RUN_DIR/REPORT.md" | paste -sd' ' -)"
+cr_eq "the last line is the closing sentence" "研究记录，不构成投资建议" "$(grep -v '^[[:space:]]*$' "$RUN_DIR/REPORT.md" | tail -n 1)"
+cp "$RUN_DIR/REPORT.md" "$tmp/render1.md"
+cr_run bash "$ctl" report "$RUN_ID"
+cr_rc "rendering again exits 0" 0
+cr_eq "the same ledger renders byte for byte the same twice" "same" \
+    "$(cmp -s "$tmp/render1.md" "$RUN_DIR/REPORT.md" && echo same || echo differs)"
+cr_eq "no placeholder spelling survives into the report" 0 "$(grep -c '{{' "$RUN_DIR/REPORT.md")"
+
+# ---- every placeholder renders to the exact string the contract works out
+chap_has "a valued raw fact row renders 值 单位 [披露][nNN]" 2 '1000 美元 \[披露\]\[n01\]'
+chap_has "a raw row without a source row renders the bare [披露]" 4 '9876543 美元 \[披露\]'
+chap_has "a 测算 row renders 值 单位 [测算]" 4 '55 美元 \[测算\]'
+chap_has "a unitless value carries no unit word" 4 '0\.5 \[测算\]'
+chap_has "an n.d. row renders n.d.（理由）" 3 'n\.d\.（检索范围内未发现（响应无 max_supply））'
+chap_has "a confirmed claim without a flag renders （已确认）[披露][nNN]" 2 '年化排放约 2\.7%（已确认）\[披露\]\[n02\]'
+chap_has "an unverified claim renders （未核验）[媒体][nNN]" 3 '回购开关存在（未核验）\[媒体\]\[n03\]'
+chap_has "a confirmed claim with a flag renders （已确认；标注）[媒体][nNN]" 3 '质押收益归协议（已确认；引句未核对）\[媒体\]\[n04\]'
+chap_has "the gate-written row renders without a source number" 3 '检索范围内未发现（检索范围内未发现）\[媒体\]'
+chap_has "a thesis renders its text" 7 '论点 论点一：费用增长支撑估值。'
+chap_has "a signpost renders 观测量 阈值（时点）" 6 '近 30 天协议费用 低于 1 亿美元（每月 5 日公布后）'
+chap_has "a scenario renders 名称：经营假设（收入 r、倍数 m）" 6 'base：延续现状（收入 1、倍数 1）'
+chap_has "a catalyst renders its 内容" 7 '下一次解锁'
+chap_has "an assumption renders its 内容" 5 '收入增速=20（依据：同行增速）'
+chap_has "a ruling renders its 内容" 5 '目标价跟第 1 法；另一法折价的原因：费用口径更保守'
+chap_has "a rating renders its 内容" 1 '买入（目标空间 20%）；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）'
+chap_has "an execution card renders its 内容" 1 '入场 50-52；证伪位 45；再评估 e01'
+chap_has "chapter 8 leads with the card's 内容 verbatim" 8 '^入场 50-52；证伪位 45；再评估 e01$'
+chap_has "chapter 8's table carries the card fields" 8 '失效条件'
+
+# ---- chapter 10: exactly the cited sources, in the contract's format
+ch10="$(chap "$RUN_DIR/REPORT.md" 10)"
+cr_eq "chapter 10 lists exactly the sources the body cites" "[n01] [n02] [n03] [n04]" \
+    "$(for n in 1 2 3 4 5 6 7 8 9; do chap "$RUN_DIR/REPORT.md" "$n"; done | grep -o '\[n[0-9][0-9]\]' | sort -u | paste -sd' ' -)"
+cr_eq "chapter 10's first line is the contract's format for the first-hand row" \
+    "[n01] 〔一手〕CoinGecko · /api/v3/coins/hyperliquid · 发布日 -；检索于 2026-12-09 · -" \
+    "$(printf '%s\n' "$ch10" | sed -n 1p)"
+cr_eq "chapter 10's second line is the contract's format for a second-hand row with a url" \
+    "[n02] 〔二手〕- · https://docs.example/hip · 发布日 -；检索于 $today · https://docs.example/hip" \
+    "$(printf '%s\n' "$ch10" | sed -n 2p)"
+cr_eq "chapter 10's fourth line keeps a non-http source's url at -" \
+    "[n04] 〔二手〕- · 质押文档 · 发布日 -；检索于 $today · -" \
+    "$(printf '%s\n' "$ch10" | sed -n 4p)"
+cr_eq "chapter 10 has no line for the uncited ath source" 0 "$(printf '%s\n' "$ch10" | grep -c 'history')"
+
+# ---- a run without an execution card: chapter 8 is the single explanatory line
+cr_run bash "$ctl" init "渲染单测：没有执行卡" --asset HYPE
+RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"; RUN_DIR="$home/$RUN_ID"
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert judgments_append state_set reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    facts_upsert($run, ["price", 55, "USD", "测算", "-", $TS, $TS, "inputs: x"]);
+    judgments_append($run, ["thesis", "-", "论点一", "-", "-", "-", "-", "-", "-", "c01", "-", $TS]);
+    state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID"
+cr_rc "the card-less run renders exits 0" 0
+cr_eq "chapter 8 without a card is exactly the explanatory line" "1|（尚未登记执行卡）" \
+    "$(chap "$RUN_DIR/REPORT.md" 8 | grep -c .)|$(chap "$RUN_DIR/REPORT.md" 8 | grep .)"

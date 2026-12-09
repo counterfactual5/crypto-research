@@ -13,6 +13,7 @@ our @EXPORT_OK = qw(
     table_get table_upsert state_get state_set facts_rows facts_upsert series_store
     claims_rows claims_append claims_pad claims_import_verify
     judgments_rows judgments_append judgments_set_state
+    narrative_rows narrative_set
     peers_rows peers_append
     risks_rows risks_write sources_rows sources_append
     utc_now utc_from_epoch
@@ -274,15 +275,15 @@ sub judgments_rows { # <run dir> -> every judgments.tsv row
 
 sub judgments_append { # <run dir> [row of 12 fields (type word, then the payload of pipeline.md §1), ...] ->
     # the allocated ids: one per entry, each with the next two-digit id of its kind (t thesis, s signpost,
-    # e catalyst, a assumption, b scenario, r ruling, v rating) after the highest one of that kind
-    # present. The caller reseals once.
+    # e catalyst, a assumption, b scenario, r ruling, v rating, x execution card) after the highest one
+    # of that kind present. The caller reseals once.
     my ($run, @new) = @_;
     my %prefix_of = (thesis => 't', signpost => 's', catalyst => 'e',
-                     assumption => 'a', scenario => 'b', ruling => 'r', rating => 'v');
+                     assumption => 'a', scenario => 'b', ruling => 'r', rating => 'v', execution => 'x');
     my @rows = judgments_rows($run);
     my %max;
     for my $r (@rows) {
-        if (($r->[0] // '') =~ /\A([tesabrv])([0-9]{2})\z/) {
+        if (($r->[0] // '') =~ /\A([tesabrvx])([0-9]{2})\z/) {
             my ($p, $n) = ($1, $2);
             $max{$p} = $n if !defined $max{$p} || $n > $max{$p};
         }
@@ -291,7 +292,7 @@ sub judgments_append { # <run dir> [row of 12 fields (type word, then the payloa
     for my $r (@new) {
         my $type = $r->[0];
         my $p = $prefix_of{$type};
-        die "ledger: unknown judgment type $type (thesis, signpost, catalyst, assumption, scenario, ruling, rating)\n" unless defined $p;
+        die "ledger: unknown judgment type $type (thesis, signpost, catalyst, assumption, scenario, ruling, rating, execution)\n" unless defined $p;
         my $n = ($max{$p} // 0) + 1;
         die "ledger: judgments.tsv cannot hold more than 99 of type $type (the id is two digits)\n" if $n > 99;
         $max{$p} = $n;
@@ -314,6 +315,21 @@ sub judgments_set_state { # <run dir> <id> <状态 text>: rewrites that row's �
     die "ledger: no judgment with id $id\n" unless $hit;
     write_atomic("$run/judgments.tsv", join('', map { join("\t", @$_) . "\n" } @rows));
     return 1;
+}
+
+sub narrative_rows { # <run dir> -> every narrative.tsv row (chapter, text, registered at)
+    my ($run) = @_;
+    return read_tsv("$run/narrative.tsv");
+}
+
+sub narrative_set { # <run dir> <chapter> <text> <registered at>: one row per chapter (1-7), the last
+    # write wins — an existing chapter's row is replaced in place, a new one is appended. The caller
+    # reseals once.
+    my ($run, $chapter, $text, $at) = @_;
+    die "ledger: narrative chapter must be 1 to 7: $chapter\n" unless $chapter =~ /\A[1-7]\z/;
+    die "ledger: narrative text must not carry a tab or a line break\n" if $text =~ /\t/ || $text =~ /\n/;
+    die "ledger: narrative text must not be empty\n" if $text eq '';
+    return table_upsert($run, 'narrative.tsv', [$chapter, $text, $at]);
 }
 
 sub series_store { # <run dir> <name> [date, close, ...]: the daily table series/<name>.tsv
