@@ -300,7 +300,8 @@ g4_tried_path() {
     do_cmd
     check_eq "G4 日线两个来源都取不到时行情仍退出 0（现价有记录）" 0 "$CMD_RC"
     check_eq "G4 closes 是 n.d." "n.d." "$(ff "$dir" closes 2)"
-    check_eq "G4 closes 的端点列是实际请求的两个路径" "/api/v3/klines,/api/v3/coins/hyperliquid/market_chart" "$(ff "$dir" closes 5)"
+    check_eq "G4 closes 的端点列仍是模板写法" "/api/v3/klines,/api/v3/coins/{id}/market_chart" "$(ff "$dir" closes 5)"
+    check_re "G4 closes 的理由按顺序列出实际请求的两个路径" '^Binance /api/v3/klines：.+；CoinGecko /api/v3/coins/hyperliquid/market_chart：.+' "$(ff "$dir" closes 8)"
     note="$(ff "$dir" closes 8)"
     check_has "G4 closes 的理由写了 Binance 的实际路径" "Binance /api/v3/klines：" "$note"
     check_has "G4 closes 的理由写了 CoinGecko 的实际路径" "CoinGecko /api/v3/coins/hyperliquid/market_chart：" "$note"

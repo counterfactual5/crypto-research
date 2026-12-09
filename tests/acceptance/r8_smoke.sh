@@ -12,11 +12,13 @@
 #   S1 seven stages     with the stub's three peers the smoke ends with DONE: 报告完成, says that it is canned
 #                       content and that it took the unverified degrade, reports the facts count, the chapters and
 #                       the last line; its temporary home is gone; a research home set beforehand is not touched;
-#                       peers the sources do not know are reported one by one and the smoke stops honestly
+#                       peers the sources do not know are reported one by one and the smoke stops honestly; with
+#                       some peers known and some not it goes on with the ones it got
 #   S2 usage            --peers mistakes, an unknown option, a second ticker: exit 2, nothing left behind
 #   S3 stopped early    an asset the sources do not know: the smoke fails, still ends with its banner, leaves nothing
 #   S4 documents        docs/design/data-sources.md §4 holds the dated live run; docs/SPEC.md, SKILL.md and
 #                       docs/design/pipeline.md state the new stop
+#   S5 interrupted      Ctrl-C in the middle of a run: exit 130, still ends with its banner, leaves nothing
 shopt -s nullglob
 export LC_ALL=C
 # CR_R6_LIB=1 makes the R6 probe (and through it the earlier ones) define its functions and stop before its scenarios
@@ -150,6 +152,16 @@ s1_seven_stages() {
     check_re "S1 停在估值阶段并写明还没有同业" '^GATE: 估值还没有同业' "$SMOKE_OUT"
     check_eq "S1 同业登记不上时也以冒烟用的固定内容收尾" "$BANNER" "$(last_line "$SMOKE_OUT")"
     check_eq "S1 用户预置的家目录这一次也没被改动" "$before" "$(tree_digest "$USER_HOME")"
+
+    # some peers known, some not: the ones that fail are reported one by one, the valuation goes on with the rest
+    smoke HYPE --peers peera:peer-a,uniswap:uniswap,lido-dao:lido
+    check_eq "S1 同业只登记上一部分时冒烟仍以 0 结束" 0 "$SMOKE_RC"
+    check_eq "S1 同业只登记上一部分时最后一条指令是 DONE: 报告完成" "DONE: 报告完成，七个阶段都已过闸" "$(last_route "$SMOKE_OUT")"
+    check_eq "S1 两个没登记上的同业各报了一次" "2" "$(printf '%s\n' "$SMOKE_OUT" | /usr/bin/grep -c '没有登记上')"
+    check_re "S1 登记上的那个同业进了事实表" '^p01_' "$SMOKE_OUT"
+    check_nore "S1 事实表里没有第二个同业的行" '^p0[23]_' "$SMOKE_OUT"
+    check_eq "S1 同业只登记上一部分时用户预置的家目录没被改动" "$before" "$(tree_digest "$USER_HOME")"
+    check_eq "S1 同业只登记上一部分时也没有留下临时目录" "$n0" "$(smoke_dirs)"
 }
 
 s2_usage() {
@@ -201,6 +213,59 @@ s4_documents() {
     check_re "S4 pipeline.md 写了冒烟把 research 入口指到不存在的路径" 'smoke\.sh.*不存在的路径' "$text"
 }
 
+# ---------------------------------------------------------------- S5: interrupted in the middle of a run
+
+write_launcher() { # a launcher in the probe's own work directory: smoke.sh in a process group of its own, with
+                   # SIGINT and SIGTERM deliverable. A non-interactive shell starts a background job with SIGINT
+                   # ignored, and a signal ignored on entry cannot be trapped; a blocked signal mask survives
+                   # exec as well. Neither can be undone from the probe's own bash, so perl resets both before it
+                   # hands over: perl core POSIX only (AGENTS.md: perl core modules, no python, no jq).
+    cat > "$WORK/launch_int.sh" <<'LAUNCH'
+#!/usr/bin/env bash
+exec perl -MPOSIX -e 'my $s = POSIX::SigSet->new(POSIX::SIGINT(), POSIX::SIGTERM());
+    POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), $s); $SIG{INT} = "DEFAULT"; $SIG{TERM} = "DEFAULT";
+    POSIX::setpgid(0, 0); exec @ARGV;' bash "$1/scripts/smoke.sh" HYPE --peers peera:peer-a,peerb:peer-b,peerc:peer-c
+LAUNCH
+}
+
+s5_interrupted() {
+    local before n0 log pid tries rc home out
+    use_home4 "$WORK/home/s5" ok ok ok
+    make_user_home
+    before="$(tree_digest "$USER_HOME")"; n0="$(smoke_dirs)"
+    write_launcher
+    log="$WORK/s5.log"
+    env CRYPTO_RESEARCH_HOME="$USER_HOME" https_proxy="$DEAD_PROXY" http_proxy="$DEAD_PROXY" \
+        all_proxy="$DEAD_PROXY" bash "$WORK/launch_int.sh" "$CR_ROOT" >"$log" 2>&1 &
+    pid=$!
+    # the signal goes once the smoke is past mktemp: the 运行 line names its temporary home
+    tries=300 # 30 s at most for that line to show up
+    while [[ "$tries" -gt 0 ]]; do
+        /usr/bin/grep -q '^运行 ' "$log" 2>/dev/null && break
+        tries=$((tries - 1)); sleep 0.1
+    done
+    kill -INT -- "-$pid" 2>/dev/null || true # what a terminal sends to the whole foreground group on Ctrl-C
+    tries=100 # 10 s at most for it to stop
+    while [[ "$tries" -gt 0 ]]; do
+        kill -0 "$pid" 2>/dev/null || break
+        tries=$((tries - 1)); sleep 0.1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -KILL -- "-$pid" 2>/dev/null || true # a smoke that did not stop must not hang the probe
+    fi
+    wait "$pid"; rc=$?
+    out="$(cat "$log")"
+    check_eq "S5 中断后冒烟以 130 结束" 130 "$rc"
+    check_eq "S5 中断后末行仍是冒烟用的固定内容" "$BANNER" "$(last_line "$out")"
+    check_eq "S5 中断后固定内容这句话首尾各一次" "2" "$(banner_count "$out")"
+    check_nore "S5 中断后没有打印 DONE" '^DONE:' "$out"
+    home="$(smoke_home "$out")"
+    if [[ -z "$home" || ! -e "$home" ]]; then ok "S5 中断后没有留下临时家目录"
+    else notok "S5 中断后没有留下临时家目录" "home read: '$home'"; fi
+    check_eq "S5 中断后没有留下临时目录" "$n0" "$(smoke_dirs)"
+    check_eq "S5 中断后用户预置的家目录没被改动" "$before" "$(tree_digest "$USER_HOME")"
+}
+
 # ---------------------------------------------------------------- main
 
 if [[ "${CR_R8_LIB:-}" == 1 ]]; then return 0 2>/dev/null || exit 0; fi
@@ -219,6 +284,7 @@ else
     s2_usage
     s3_stopped_early
     s4_documents
+    s5_interrupted
 fi
 printf '# %d assertions, %d failed\n' "$N" "$FAILED"
 [[ "$FAILED" -eq 0 ]]

@@ -1,4 +1,4 @@
-# market.md — 行情阶段的数据项、公式与换源
+# market.md — 边界：回答行情阶段取哪些数据项、怎么算、来源优先级与 `n.d.` 的规则；不回答：估值怎么用这些数（valuation.md）与表的列（ledger.md）
 
 边界：本文件只讲行情阶段（`scripts/market/`）。账本与退出码在 [ledger.md](ledger.md)；端点可用性实测在 `docs/design/data-sources.md` §1（要看某个端点长什么样先读那里）；完整口径在 `docs/design/pipeline.md` §2 与 §4。
 

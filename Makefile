@@ -1,6 +1,6 @@
 # Makefile — the verify entry of the repository. docs/SPEC.md and AGENTS.md record `make verify` only:
 # new checks go into these targets, never into a second command.
-SHELLS := scripts/crypto_research_ctl.sh tests/run.sh tests/run_acceptance.sh tests/lib.sh \
+SHELLS := scripts/crypto_research_ctl.sh tests/run.sh tests/run_acceptance.sh tests/lib.sh tests/doc_links.sh \
           $(wildcard scripts/*/*.sh) $(wildcard tests/cases/*.sh) $(wildcard tests/acceptance/*.sh)
 PERLS := $(wildcard scripts/*.pl scripts/*/*.pl scripts/*/*.pm)
 
@@ -16,6 +16,7 @@ lint:
 	@for f in $(SHELLS); do bash -n "$$f" || exit 1; /bin/bash -n "$$f" || exit 1; done
 	@for f in $(PERLS); do perl -Iscripts/ledger -Iscripts/fetch -Iscripts/market -c "$$f" >/dev/null || exit 1; done
 	@if command -v shellcheck >/dev/null 2>&1; then shellcheck --shell=bash -S warning $(SHELLS); else echo "lint: shellcheck not installed, skipped"; fi
+	@bash tests/doc_links.sh # every relative link in SKILL.md, references/ and docs/design/ resolves
 
 test:
 	bash tests/run.sh

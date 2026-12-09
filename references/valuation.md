@@ -1,4 +1,4 @@
-# 估值：同业、假设、情景、裁定与评级
+# valuation.md — 边界：回答同业怎么选、四个假设、三档情景、裁定与评级带；不回答：两法的公式细节（docs/design/pipeline.md 第 7 节）与风险怎么写（risk.md）
 
 估值阶段产出五样东西：同业集、四个假设、三档情景（各带路标）、（分歧时的）裁定、评级草稿。它们全部经命令入账：同业进 `peers.tsv` 与 `facts.tsv`，其余进 `judgments.tsv`。本文写每一样的判据；口径与公式见 `docs/design/pipeline.md` 第 7 节，出处见第 11 节。
 

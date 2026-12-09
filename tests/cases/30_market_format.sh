@@ -14,12 +14,12 @@ col() { # <run dir> <key> <column>: the first facts row with that key, that colu
 walk_market() { # <home dir> <variant> [fail list]: init -> scope -> market; sets RUN_ID and RUN_DIR
     use_home "$1" "$2" "${3:-}"
     cr_run bash "$CTL" init "格式检查" --asset HYPE
-    cr_rc "init 退出 0（$2）" 0
+    cr_rc "init 退出 0（$2${3:+，$3}）" 0
     RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
     cr_run bash "$CTL" scope "$RUN_ID"
-    cr_rc "scope 退出 0（$2）" 0
+    cr_rc "scope 退出 0（$2${3:+，$3}）" 0
     cr_run bash "$CTL" market "$RUN_ID"
-    cr_rc "market 退出 0（$2）" 0
+    cr_rc "market 退出 0（$2${3:+，$3}）" 0
     RUN_DIR="$1/$RUN_ID"
 }
 

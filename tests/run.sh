@@ -17,8 +17,10 @@ cleanup() { rm -rf "$CR_TEST_HOME"; }
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT TERM
 
-run_case() { # <case file>: exit 1 (after printing its output) when one of its assertions failed
-    local c="$1" name out rc
+run_case() { # <case file>: exit 1 (after printing its output) when one of its assertions failed, when
+    # the case ran no assertion at all, or when one assertion name sits on two assertions (a name that
+    # describes two different checks is how a misnamed assertion hides; pipeline.md §12)
+    local c="$1" name out rc n_ok dups
     name="$(basename "$c" .sh)"
     out="$(
         export CR_CASE="$name"
@@ -32,7 +34,17 @@ run_case() { # <case file>: exit 1 (after printing its output) when one of its a
         . "$c"
     )"; rc=$?
     if [[ "$rc" -eq 0 ]]; then
-        printf 'pass %s (%s assertions)\n' "$name" "$(printf '%s\n' "$out" | grep -c '^ok   ')"
+        n_ok="$(printf '%s\n' "$out" | grep -c '^ok   ')"
+        if [[ "$n_ok" -eq 0 ]]; then
+            printf 'FAIL %s (no assertion ran)\n' "$name"
+            return 1
+        fi
+        dups="$(printf '%s\n' "$out" | grep '^ok   ' | sed 's/^ok   //' | sort | uniq -d | paste -sd'|' -)"
+        if [[ -n "$dups" ]]; then
+            printf 'FAIL %s (one assertion name on two assertions: %s)\n' "$name" "$dups"
+            return 1
+        fi
+        printf 'pass %s (%s assertions)\n' "$name" "$n_ok"
     else
         printf 'FAIL %s\n' "$name"
         printf '%s\n' "$out" | grep -v '^ok   '

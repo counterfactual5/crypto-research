@@ -1,4 +1,4 @@
-# fundamentals.md — 基本面阶段的数据项、协议标识、主张与闸门
+# fundamentals.md — 边界：回答基本面阶段的数据项、协议标识规则、主张命令与完成闸门；不回答：主张怎么核验（thesis.md）与同业怎么取数（valuation.md）
 
 边界：本文件只讲基本面阶段（`scripts/fundamentals/` 与 `scripts/claims/`，含 claims.tsv 的列）。账本、封条与退出码在 [ledger.md](ledger.md)；行情阶段的供应量三行在 [market.md](market.md)；端点可用性实测在 `docs/design/data-sources.md` §2 与 §3；完整口径在 `docs/design/pipeline.md` §3 与 §5。
 

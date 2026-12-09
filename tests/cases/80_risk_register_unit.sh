@@ -79,9 +79,9 @@ seed() { # <beta value>: a fresh run carried to 估值完成; beta_90d/corr_90d/
     cr_run bash "$ctl" thesis "$RUN_ID" add --text "论点一" --claims c01
     cr_run bash "$ctl" signpost "$RUN_ID" add --thesis t01 --observe "费用" --threshold "低于 1 亿" --at "月初"
     cr_run bash "$ctl" thesis "$RUN_ID" --done
-    cr_rc "the thesis gate passes" 0
+    cr_rc "the thesis gate passes (beta $1)" 0
     cr_run bash "$ctl" valuation "$RUN_ID"
-    cr_rc "the valuation script part runs" 0
+    cr_rc "the valuation script part runs (beta $1)" 0
     cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 8.03 --basis "12 个月后的流通量" --evidence circ_supply
     cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "下滑两成" --revenue 0.8 --multiple 0.8 --facts tvl
     cr_run bash "$ctl" scenario "$RUN_ID" add --name base --text "延续" --revenue 1 --multiple 1 --facts tvl
@@ -90,9 +90,9 @@ seed() { # <beta value>: a fresh run carried to 估值完成; beta_90d/corr_90d/
     cr_run bash "$ctl" signpost "$RUN_ID" add --scenario b02 --observe "费用" --threshold "低于 1 亿" --at "月初"
     cr_run bash "$ctl" signpost "$RUN_ID" add --scenario b03 --observe "费用" --threshold "低于 1 亿" --at "月初"
     cr_run bash "$ctl" valuation "$RUN_ID"
-    cr_rc "the recalc exits 0" 0
+    cr_rc "the recalc exits 0 (beta $1)" 0
     cr_run bash "$ctl" valuation "$RUN_ID" --done
-    cr_rc "the valuation gate passes" 0
+    cr_rc "the valuation gate passes (beta $1)" 0
 }
 
 seed "1.2"

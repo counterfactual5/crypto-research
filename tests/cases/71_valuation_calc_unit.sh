@@ -25,12 +25,12 @@ finish_thesis() { # claim, verify (源不可用), thesis t01 with s01, the gate
     cr_run bash "$ctl" thesis "$RUN_ID" add --text "论点一" --claims c01
     cr_run bash "$ctl" signpost "$RUN_ID" add --thesis t01 --observe "费用" --threshold "低于 1 亿" --at "月初"
     cr_run bash "$ctl" thesis "$RUN_ID" --done
-    cr_rc "the thesis gate passes" 0
+    cr_rc "the thesis gate passes ($q)" 0
 }
 seed_thesis_done() { # <question> <seed perl file>: init, the seed, then finish_thesis
     local q="$1" seedf="$2"
     cr_run bash "$ctl" init "$q" --asset HYPE
-    cr_rc "init exits 0" 0
+    cr_rc "init exits 0 ($q)" 0
     RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"; RUN_DIR="$home/$RUN_ID"
     # the seed file is do'd: it sees $run as the package global (do shares globals, not lexicals)
     perl -I"$CR_ROOT/scripts/ledger" -e '
@@ -221,7 +221,7 @@ cr_eq "method 1 = 730 / 80.3" "$(g 730/80.3)" "$(fcol tp_method1)"
 cr_eq "method 2 without its three assumptions is n.d." "n.d." "$(fcol tp_method2)"
 cr_has "method 2's reason names the three assumptions" "$RUN_DIR/facts.tsv" \
     '^tp_method2\tn\.d\..*源不可用（缺：revenue_growth,holder_share,discount_rate）'
-cr_eq "the target follows the only method with a result" "$(g 730/80.3)" "$(fcol tp_target)"
+cr_eq "the target follows the only method with a result (run C)" "$(g 730/80.3)" "$(fcol tp_target)"
 cr_has "the note says only method 1 has a result" "$RUN_DIR/facts.tsv" '^tp_target\t.*只有第 1 法有结果'
 cr_eq "one method means no divergence" "n.d." "$(fcol tp_divergence)"
 
@@ -236,7 +236,7 @@ for edge in "15 增持 11.5" "5 增持 10.5" "-5 中性 9.5" "-6 减持 9.4"; do
     s="$(perl -e 'printf "%.17g", 803 / $ARGV[0]' -- "$div")"
     cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value "$s" --basis "解出目标空间 $pct%"
     cr_run bash "$ctl" valuation "$RUN_ID"
-    cr_rc "the calc for the $band edge exits 0" 0
+    cr_rc "the calc for the $pct% edge exits 0" 0
     cr_eq "upside $pct lands on $pct" "$pct" "$(fcol upside_base)"
     cr_eq "upside $pct rates $band" "$band" "$(printf '%s\n' "$(cur_rating)" | cut -f4 | sed 's/（.*//')"
 done
@@ -289,7 +289,7 @@ cr_eq "the revenue median of 2.5 and 20" "$(g 11.25)" "$(fcol peer_median_mult_r
 cr_eq "tp_method1 = median(730, 1642.5, 2500) / 3, not the fees or the tvl cap alone" "$(g 547.5)" "$(fcol tp_method1)"
 cr_eq "tp_method1_fdv = median(1095, 2463.75, 3750) / 3" "$(g 821.25)" "$(fcol tp_method1_fdv)"
 cr_eq "method 2 stays n.d. without its assumptions" "n.d." "$(fcol tp_method2)"
-cr_eq "the target follows the only method with a result" "$(g 547.5)" "$(fcol tp_target)"
+cr_eq "the target follows the only method with a result (run E)" "$(g 547.5)" "$(fcol tp_target)"
 
 # ---- run F: no peer has a revenue row: the revenue median is n.d., and with it method 1 (it needs all
 # three medians) and method 2 (its terminal value is the revenue median), whatever the assumptions say

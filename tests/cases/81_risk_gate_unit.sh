@@ -15,9 +15,11 @@ export CRYPTO_RESEARCH_FETCH="$tmp/no-such-fetch.sh"           # nothing here fe
 export CRYPTO_RESEARCH_RESEARCH="$tmp/absent/research_ctl.sh"  # verify records 源不可用 without research
 
 script_count() { awk -F'\t' '$2 == "有记录" && $4 ~ /^facts:/ { c[$1]++ } END { print (c["correlation"] + 0) " " (c["liquidity"] + 0) }' "$RUN_DIR/risks.tsv"; }
-finding() { # <category> <text>: one finding under the thesis t01
+FINDING_N=0
+finding() { # <category> <text>: one finding under the thesis t01; the number keeps the name unique
+    FINDING_N=$((FINDING_N + 1))
     cr_run bash "$ctl" risk "$RUN_ID" add --category "$1" --text "$2" --source "https://docs.example/$1" --severity high --thesis t01
-    cr_rc "registering the $1 finding exits 0" 0
+    cr_rc "registering the $1 finding #$FINDING_N exits 0" 0
 }
 
 # ---- the walk to 估值完成 (facts, peers and state through Ledger.pm, then the claims/thesis/valuation walks)
