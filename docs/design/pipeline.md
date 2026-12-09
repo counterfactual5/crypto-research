@@ -205,7 +205,7 @@
 
 `price` 是测算项：可得的 `price_*` 的中位数，`inputs` 列出用了哪几个；只有一个来源时备注 `单源`。`btc_price` 同。
 
-`closes` 两个来源都取不到时是 `n.d.`：端点列写实际请求的两个路径（`/api/v3/klines,/api/v3/coins/<id>/market_chart`），理由里逐个来源写路径与原因。coins 端点各项（`market_cap` 到 `volume_24h`）的端点列保持模板写法 `/api/v3/coins/{id}`。
+`closes` 两个来源都取不到时是 `n.d.`：端点列保留模板 `/api/v3/klines,/api/v3/coins/{id}/market_chart`，理由里逐个来源写实际请求路径与原因。coins 端点各项（`market_cap` 到 `volume_24h`）的端点列保持模板写法 `/api/v3/coins/{id}`。
 
 测算项。全部在同一根 `closes` 序列上算，窗口都写进名字里；窗口不够就记 `n.d.`，理由 `历史不足（现有 N 根，需要 M 根）`（N、M 按收盘根数计）。`ret_*` 与 `btc_ret_*` 按表里的价格比；波动率、beta、相关系数与标准分用对数收益，标准差按总体（除以 n）计。
 

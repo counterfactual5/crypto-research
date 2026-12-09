@@ -48,6 +48,12 @@ while (@ARGV) {
 die $usage if $opt_done && ($opt_llama ne '' || $opt_basis ne '');
 die "fundamentals_calc: --llama needs --basis\n" if $opt_llama ne '' && $opt_basis eq '';
 
+# the thesis stage cites these rows: once it is done the ledger no longer takes a new set of them
+# (docs/design/pipeline.md §3 — the same rule the valuation, risk and report stages follow);
+# claim add / claim list are the analyst's own bookkeeping and stay open
+gate_fail('论点阶段已完成，基本面不再改写；要改基本面，另起一个新运行')
+    if (state_get($run, 'thesis') // '') eq 'done';
+
 # ---------------------------------------------------------------- the completion gate
 
 if ($opt_done) {

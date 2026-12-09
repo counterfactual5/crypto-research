@@ -165,9 +165,9 @@ cr_rc "an id with an illegal character is a usage error" 2
 cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama 'bad/slug' --basis "依据"
 cr_rc "a slug with an illegal character is a usage error" 2
 cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama peer-a --basis ""
-cr_rc "an empty basis is refused" 1
+cr_rc "an empty basis is refused (peer add)" 1
 cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama peer-a --basis "$(printf 'a\tb')"
-cr_rc "a tab in the basis is refused" 1
+cr_rc "a tab in the basis is refused (peer add)" 1
 cr_eq "the refused peers wrote nothing" "$before" "$(cat "$RUN_DIR/peers.tsv"; cat "$RUN_DIR/seal")"
 
 # ---- assumption add: rows, supersede, usage errors and refusals
@@ -207,9 +207,9 @@ cr_rc "discount_rate of zero is a usage error" 2
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 1
 cr_rc "an assumption without a basis is refused" 1
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 1 --basis "" --evidence circ_supply
-cr_rc "an empty basis is refused" 1
+cr_rc "an empty basis is refused (assumption add)" 1
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 1 --basis "$(printf 'a\tb')"
-cr_rc "a tab in the basis is refused" 1
+cr_rc "a tab in the basis is refused (assumption add)" 1
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 1 --basis "随手写的" --evidence nosuchkey
 cr_rc "evidence naming an unknown fact is refused" 1
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 1 --basis "随手写的" --evidence c99

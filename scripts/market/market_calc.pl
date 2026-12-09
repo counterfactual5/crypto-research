@@ -8,7 +8,7 @@
 use strict;
 use warnings;
 use JSON::PP ();
-use Ledger qw(table_get table_upsert state_set reseal series_store utc_now utc_from_epoch);
+use Ledger qw(table_get table_upsert state_get state_set reseal series_store utc_now utc_from_epoch);
 use Fetch qw(fetch_json);
 use MarketMath qw(median mean pstd logret beta_corr max_of min_of);
 
@@ -27,6 +27,10 @@ my $cg_id  = table_get($run, 'scope.tsv', 'coingecko_id');
 gate_fail('范围阶段未完成：scope.tsv 还没有 coingecko_id（先照 next 执行范围阶段）')
     unless defined $cg_id && $cg_id ne '';
 gate_fail('scope.tsv 还没有 ticker 行') unless defined $ticker && $ticker ne '';
+# the thesis stage cites these rows: once it is done the ledger no longer takes a new set of them
+# (docs/design/pipeline.md §3 — the same rule the valuation, risk and report stages follow)
+gate_fail('论点阶段已完成，行情不再改写；要更新行情，另起一个新运行')
+    if (state_get($run, 'thesis') // '') eq 'done';
 
 my $NOW = utc_now();
 
@@ -275,8 +279,10 @@ if ($cl_rows) { push @rows, row('closes', scalar @$cl_rows, '点', $cl_src, $cl_
 else {
     my @tried = (['Binance', '/api/v3/klines'], ['CoinGecko', '/api/v3/coins/{id}/market_chart']);
     my @reasons;
-    push @reasons, $f_kl->{class} eq 'ok' ? '检索范围内未发现（响应无可用 klines）' : $f_kl->{reason};
-    push @reasons, $f_chart->{class} eq 'ok' ? '检索范围内未发现（响应无可用 prices）' : $f_chart->{reason};
+    push @reasons, 'Binance /api/v3/klines：'
+        . ($f_kl->{class} eq 'ok' ? '检索范围内未发现（响应无可用 klines）' : $f_kl->{reason});
+    push @reasons, "CoinGecko /api/v3/coins/$cg_id/market_chart："
+        . ($f_chart->{class} eq 'ok' ? '检索范围内未发现（响应无可用 prices）' : $f_chart->{reason});
     $cl_reason = join('；', @reasons);
     push @rows, nd_row('closes', '点', \@tried, $cl_reason);
 }

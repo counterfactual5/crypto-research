@@ -15,7 +15,7 @@ home="$(cr_tmp)/home-empty"
 use_home "$home" ok
 export CRYPTO_RESEARCH_FETCH="bash $fake"
 cr_run bash "$CTL" init "一个没有候选的资产" --asset NOPE
-cr_rc "init exits 0" 0
+cr_rc "init exits 0 (no candidate at all)" 0
 RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
 cr_run bash "$CTL" scope "$RUN_ID"
 cr_rc "scope with an empty candidate list exits 3" 3
@@ -30,7 +30,7 @@ home="$(cr_tmp)/home-id"
 use_home "$home" ok
 export CRYPTO_RESEARCH_FETCH="bash $WORK/stub.sh" # use_home does not reset the fetch command
 cr_run bash "$CTL" init "点名一个不在候选里的 id" --asset HYPE
-cr_rc "init exits 0" 0
+cr_rc "init exits 0 (--id outside the candidates)" 0
 RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
 cr_run bash "$CTL" scope "$RUN_ID" --id hypetoken
 cr_rc "--id outside the symbol-matching candidates exits 3" 3
@@ -41,7 +41,7 @@ cr_eq "still no coingecko_id written" "" "$(awk -F'\t' '$1 == "coingecko_id" { p
 home="$(cr_tmp)/home-id2"
 use_home "$home" ambiguous
 cr_run bash "$CTL" init "两个候选共用一个 ticker" --asset HYPE
-cr_rc "init exits 0" 0
+cr_rc "init exits 0 (two candidates share a ticker)" 0
 RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
 cr_run bash "$CTL" scope "$RUN_ID"
 cr_rc "several candidates refuse without --id" 3
