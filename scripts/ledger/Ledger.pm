@@ -14,6 +14,7 @@ our @EXPORT_OK = qw(
     claims_rows claims_append claims_pad claims_import_verify
     judgments_rows judgments_append judgments_set_state
     peers_rows peers_append
+    risks_rows risks_write sources_rows sources_append
     utc_now utc_from_epoch
 );
 
@@ -160,7 +161,27 @@ sub table_upsert { # <run dir> <table file> [row, ...]: rows with an existing fi
         push @rows, [@$r] unless $done;
     }
     write_atomic("$run/$table", join('', map { join("\t", @$_) . "\n" } @rows));
+    # a fact that carries a value from a named provider puts its endpoint into sources.tsv (once per
+    # provider and endpoint); a 测算 row and an n.d. row are nobody's source (docs/design/pipeline.md
+    # §1). The hook sits here because every writer of facts.tsv comes through this sub
+    if ($table eq 'facts.tsv') {
+        my @src = grep { defined } map { _source_of_fact($_) } @new;
+        sources_append($run, @src) if @src;
+    }
     return scalar @rows;
+}
+
+sub _source_of_fact { # a facts.tsv row -> the sources.tsv row it stands for (6 fields), nothing for a
+    # 测算 row, an n.d. row or a row without an endpoint. The endpoint is kept without its query string:
+    # the same interface asked for another id is still one source
+    my ($r) = @_;
+    return unless defined $r->[1] && $r->[1] ne 'n.d.' && ($r->[3] // '') ne '' && ($r->[3] // '') ne '测算';
+    my $endpoint = $r->[4] // '';
+    $endpoint =~ s/\?.*\z//;
+    return if $endpoint eq '' || $endpoint eq '-';
+    my $retrieved = substr($r->[5] // '', 0, 10);
+    $retrieved = '-' unless $retrieved =~ /\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z/;
+    return ['一手', $r->[3], $endpoint, '-', $retrieved, '-'];
 }
 
 sub state_get { my ($run, $key) = @_; return table_get($run, 'state.tsv', $key) }
@@ -208,6 +229,15 @@ sub claims_append { # <run dir> [row of 5 fields (topic, text, source, date, sta
         push @row, '-' while @row < $width;
         push @rows, \@row;
         push @ids, $id;
+        # the claim's source goes into sources.tsv as a second-hand one: nothing here marks it as
+        # first-hand, so the weaker tier is taken (docs/design/pipeline.md §1). A row the fundamentals
+        # gate wrote for a topic nobody registered a claim for carries 闸门 where a source would be:
+        # it is a statement that nothing was found, not somebody's document
+        my $src = $r->[2] // '';
+        if ($src ne '' && $src ne '闸门') {
+            my $url = $src =~ /\Ahttp/ ? $src : '-';
+            sources_append($run, ['二手', '-', $src, '-', substr(utc_now(), 0, 10), $url]);
+        }
     }
     write_atomic("$run/claims.tsv", join('', map { join("\t", @$_) . "\n" } @rows));
     return @ids;
@@ -320,6 +350,53 @@ sub peers_append { # <run dir> [row of 3 fields (CoinGecko id, slug, basis), ...
         push @ids, $id;
     }
     write_atomic("$run/peers.tsv", join('', map { join("\t", @$_) . "\n" } @rows));
+    return @ids;
+}
+
+sub risks_rows { # <run dir> -> every risks.tsv row (category, state, text, source, severity, theses, registered at)
+    my ($run) = @_;
+    return read_tsv("$run/risks.tsv");
+}
+
+sub risks_write { # <run dir> [row of 7 fields, ...]: the whole table as the caller has worked it out —
+    # the caller reads the rows, keeps what stays and appends or replaces; the table is written as
+    # given, an empty list writes an empty file. The caller reseals once.
+    my ($run, @rows) = @_;
+    write_atomic("$run/risks.tsv", join('', map { join("\t", @$_) . "\n" } @rows));
+    return scalar @rows;
+}
+
+sub sources_rows { # <run dir> -> every sources.tsv row (id, tier, publisher, document, published, retrieved, url)
+    my ($run) = @_;
+    return read_tsv("$run/sources.tsv");
+}
+
+sub sources_append { # <run dir> [row of 6 fields (tier, publisher, document, published, retrieved, url), ...]
+    # -> the ids of the rows that were new. A row is the same source as one already in the table when
+    # tier, publisher, document and url all match: it is not written twice. Ids run n01, n02... in the
+    # order of registration. Rows that were in the ledger before this table existed are not backfilled.
+    my ($run, @new) = @_;
+    my @rows = sources_rows($run);
+    my %seen;
+    for my $r (@rows) {
+        $seen{ join("\t", map { $r->[$_] // '' } 1, 2, 3, 6) } = 1;
+    }
+    my $max = 0;
+    for my $r (@rows) {
+        $max = $1 if defined $r->[0] && $r->[0] =~ /\An([0-9]{2})\z/ && $1 > $max;
+    }
+    my @ids;
+    for my $r (@new) {
+        my $key = join("\t", map { $r->[$_] // '' } 0, 1, 2, 5);
+        next if $seen{$key}++;
+        my $n = $max + 1;
+        die "ledger: sources.tsv cannot hold more than 99 sources (the id is two digits)\n" if $n > 99;
+        $max = $n;
+        my $id = sprintf('n%02d', $n);
+        push @rows, [$id, @$r];
+        push @ids, $id;
+    }
+    write_atomic("$run/sources.tsv", join('', map { join("\t", @$_) . "\n" } @rows)) if @ids;
     return @ids;
 }
 
