@@ -31,6 +31,10 @@ usage: crypto_research_ctl.sh init "<问题>" --asset <ticker>
        crypto_research_ctl.sh scenario <运行编号> add --name <bear|base|bull> --text "<经营假设>" --revenue <比例> --multiple <比例> (--facts <事实 key,…> | --claims <c 编号,…>)
        crypto_research_ctl.sh ruling <运行编号> add --follow <1|2> --reason "<另一法为什么折价>"
        crypto_research_ctl.sh valuation <运行编号> | --done
+       crypto_research_ctl.sh risk <运行编号> add --category <contracts|regulatory|concentration|unlocks|liquidity|dependency|correlation> --text "<发现>" --source "<URL 或文档名>" --severity <high|medium|low> --thesis <t 编号,…>
+       crypto_research_ctl.sh risk <运行编号> cover --category <类别> --state <检索范围内未发现|源不可用> --checked "<实际查过的来源>"
+       crypto_research_ctl.sh risk <运行编号> | --done
+       crypto_research_ctl.sh sources <运行编号>
        crypto_research_ctl.sh facts <运行编号>
        crypto_research_ctl.sh version | help
 EOF
@@ -127,12 +131,14 @@ case "$sub" in
         [[ "${#ticker}" -le 20 ]] || { echo "error: ticker 只能是 1-20 个字母或数字: $ticker" >&2; exit 2; }
         lock_take "$home/.lock" # the home lock guards the run id allocation
         ledger_out init "$home" "$q" "$ticker" ;;
-    next|scope|market|facts|fundamentals|claim|verify|thesis|signpost|catalyst|peer|assumption|scenario|ruling|valuation)
+    next|scope|market|facts|fundamentals|claim|verify|thesis|signpost|catalyst|peer|assumption|scenario|ruling|valuation|risk|sources)
         case "$sub" in
             next|market|facts|verify) [[ $# -eq 1 ]] || die_usage ;;
             scope) [[ $# -ge 1 && $# -le 3 ]] || die_usage ;;
             fundamentals) [[ $# -ge 1 ]] || die_usage ;;
             valuation) [[ $# -ge 1 && $# -le 2 ]] || die_usage ;;
+            risk) [[ $# -ge 1 ]] || die_usage ;;
+            sources) [[ $# -eq 1 ]] || die_usage ;;
             claim|thesis|signpost|catalyst|peer|assumption|scenario|ruling) [[ $# -ge 2 ]] || die_usage ;;
         esac
         run_id="$1"; shift
@@ -190,9 +196,16 @@ case "$sub" in
                     fi
                     exit 0
                 fi
+                # the risk stage: the findings and coverage rows of seven categories, then the gate
+                rst="$(printf '%s\n' "$st" | awk -F'\t' '$1 == "risk" { print $2; exit }')"
+                if [[ "$rst" != "done" ]]; then
+                    echo "阶段：风险（七类逐类的发现与三态覆盖）"
+                    echo "NEXT: bash scripts/crypto_research_ctl.sh risk $run_id --done"
+                    exit 0
+                fi
                 # every implemented stage is done: one DONE: line that says what was completed and that
                 # the stages after it are not built yet (docs/design/pipeline.md §3)
-                echo "DONE: 估值完成，R4 到此为止（风险、报告尚未实现）" ;;
+                echo "DONE: 风险完成，R5 到此为止（报告尚未实现）" ;;
             scope)
                 opt_id=""
                 if [[ $# -eq 2 && "$1" == "--id" ]]; then opt_id="$2"
@@ -505,6 +518,66 @@ case "$sub" in
                 else
                     die_usage
                 fi ;;
+            risk)
+                # the run id is shifted off already: nothing left is the list, a --done left is the gate.
+                # The vocabulary and the empty-or-broken fields are checked here and again in the perl
+                # (two layers validate); which theses exist is the perl's to say.
+                if [[ $# -eq 0 ]]; then
+                    exec bash "$here/scripts/risk/risk.sh" "$RUN_DIR" list
+                elif [[ $# -eq 1 && "$1" == "--done" ]]; then
+                    exec bash "$here/scripts/risk/risk.sh" "$RUN_DIR" gate
+                else
+                    ract="${1:-}"; shift
+                    case "$ract" in add|cover) ;; *) die_usage ;; esac
+                    rcat="" rtext="" rsource="" rsev="" rtheses="" rstate="" rchecked=""
+                    while [[ $# -gt 0 ]]; do
+                        case "$1" in
+                            --category) [[ $# -ge 2 ]] || die_usage; rcat="$2"; shift 2 ;;
+                            --category=*) rcat="${1#--category=}"; shift ;;
+                            --text) [[ $# -ge 2 ]] || die_usage; rtext="$2"; shift 2 ;;
+                            --text=*) rtext="${1#--text=}"; shift ;;
+                            --source) [[ $# -ge 2 ]] || die_usage; rsource="$2"; shift 2 ;;
+                            --source=*) rsource="${1#--source=}"; shift ;;
+                            --severity) [[ $# -ge 2 ]] || die_usage; rsev="$2"; shift 2 ;;
+                            --severity=*) rsev="${1#--severity=}"; shift ;;
+                            --thesis) [[ $# -ge 2 ]] || die_usage; rtheses="$2"; shift 2 ;;
+                            --thesis=*) rtheses="${1#--thesis=}"; shift ;;
+                            --state) [[ $# -ge 2 ]] || die_usage; rstate="$2"; shift 2 ;;
+                            --state=*) rstate="${1#--state=}"; shift ;;
+                            --checked) [[ $# -ge 2 ]] || die_usage; rchecked="$2"; shift 2 ;;
+                            --checked=*) rchecked="${1#--checked=}"; shift ;;
+                            *) die_usage ;;
+                        esac
+                    done
+                    case "$rcat" in
+                        contracts|regulatory|concentration|unlocks|liquidity|dependency|correlation) ;;
+                        *) echo "error: --category 只能是 contracts|regulatory|concentration|unlocks|liquidity|dependency|correlation: $rcat" >&2; exit 2 ;;
+                    esac
+                    if [[ "$ract" == add ]]; then
+                        case "$rsev" in
+                            high|medium|low) ;;
+                            '') refused "发现缺严重度（--severity high、medium 或 low），拒绝登记" ;;
+                            *) echo "error: --severity 只能是 high、medium 或 low: $rsev" >&2; exit 2 ;;
+                        esac
+                        case "$rtext" in ''|*$'\t'*|*$'\n'*) refused "发现缺文本，或文本带制表符/换行，拒绝登记" ;; esac
+                        case "$rsource" in ''|*$'\t'*|*$'\n'*) refused "发现缺来源，或来源带制表符/换行，拒绝登记" ;; esac
+                        [[ -n "$rtheses" ]] || refused "发现要点名所影响的论点：--thesis <t 编号,…>"
+                        case "$rtheses" in ,*|*,|*,,*) refused "论点清单里有空项：$rtheses" ;; esac
+                        exec bash "$here/scripts/risk/risk.sh" "$RUN_DIR" add --category "$rcat" --text "$rtext" \
+                            --source "$rsource" --severity "$rsev" --thesis "$rtheses"
+                    else
+                        case "$rstate" in
+                            检索范围内未发现|源不可用) ;;
+                            *) echo "error: --state 只能是 检索范围内未发现 或 源不可用: $rstate" >&2; exit 2 ;;
+                        esac
+                        case "$rchecked" in ''|*$'\t'*|*$'\n'*) refused "覆盖行缺 --checked（实际查过的来源），或它带制表符/换行，拒绝登记" ;; esac
+                        exec bash "$here/scripts/risk/risk.sh" "$RUN_DIR" cover --category "$rcat" --state "$rstate" \
+                            --checked "$rchecked"
+                    fi
+                fi ;;
+            sources)
+                # the sources table as the ledger holds it (nothing printed when it does not exist yet)
+                exec bash "$here/scripts/risk/risk.sh" "$RUN_DIR" sources ;;
         esac ;;
     *) die_usage ;;
 esac

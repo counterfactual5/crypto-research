@@ -17,7 +17,7 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 ## 启动三步
 
 1. `bash scripts/crypto_research_ctl.sh init "<问题原话>" --asset <ticker>`
-2. `bash scripts/crypto_research_ctl.sh next <运行编号>`（末行 `NEXT:` 照抄执行；末行 `DONE:` 即已实现范围——至估值阶段——走完）
+2. `bash scripts/crypto_research_ctl.sh next <运行编号>`（末行 `NEXT:` 照抄执行；末行 `DONE:` 即已实现范围——至风险阶段——走完）
 3. `bash scripts/crypto_research_ctl.sh facts <运行编号>`（每个数字的来源、端点与取数时间）
 
 ## 阶段
@@ -29,10 +29,10 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 | 基本面 | 供应量差额、TVL、费用与收入；解锁、通胀、价值捕获登记成主张 | 每项有值或有 `n.d.` 与理由；无主张的主题由闸门代写 `检索范围内未发现` | 已实现 |
 | 论点 | 论点、路标、催化日历，主张经 research 核验后导入 | 每条论点有已核验主张与路标 | 已实现 |
 | 估值 | 同业倍数、两法、三情景、评级 | 两法各有结果或明示 `源不可用` | 已实现 |
-| 风险 | 七类风险扫描 | 每类有发现或三态行 | 未实现 |
+| 风险 | 七类风险扫描 | 七类每类有发现、覆盖行或脚本行 | 已实现 |
 | 报告 | 渲染报告与执行卡 | 报告闸门全过 | 未实现 |
 
-论点阶段完成（打印 `论点完成`）后 `verify` 不再改写核验结果；估值阶段完成（打印 `估值完成`）后估值命令一律拒绝改写账本，`next` 停在一行 `DONE: 估值完成…` 上（写明风险、报告尚未实现）。
+论点阶段完成（打印 `论点完成`）后 `verify` 不再改写核验结果；估值阶段完成（打印 `估值完成`）后估值命令一律拒绝改写账本，`next` 接着给风险闸门；风险阶段完成（打印 `风险完成`）后风险写入命令一律拒绝改写账本，`next` 停在一行 `DONE: 风险完成…` 上（写明报告尚未实现）。
 
 ## 基本面命令
 
@@ -61,6 +61,16 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 4. 脚本部分：`bash scripts/crypto_research_ctl.sh valuation <运行编号>`（只读账本算倍数、中位数、两法、情景价、评级；先打印本阶段写的行，再点名还缺什么并给出命令）。
 5. 完成闸门：`bash scripts/crypto_research_ctl.sh valuation <运行编号> --done`（两法各有结果或明示 `源不可用`；分歧超过 20% 要有裁定；三档情景各有路标；登记改了没有重算不放行；评级与评级带一致。过了打印 `估值完成`，点名 `源不可用` 与 `[待证据]` 的项，印出 `评级草稿`）。
 
+## 风险阶段的命令
+
+模型按下面的顺序走；每一步的判据见 [references/risk.md](references/risk.md)。估值阶段没完成时风险命令一律退出 3；风险阶段完成之后写入命令（add、cover、闸门）同样退出 3，`risk` 与 `sources` 两个读命令仍可用。
+
+1. 登记：`bash scripts/crypto_research_ctl.sh risk <运行编号> add --category <contracts|regulatory|concentration|unlocks|liquidity|dependency|correlation> --text "<发现>" --source "<URL 或文档名>" --severity <high|medium|low> --thesis <t 编号,…>`（七类逐类给发现；严重度按对所论点的影响定；同一类可以多条）。
+2. 覆盖行：`bash scripts/crypto_research_ctl.sh risk <运行编号> cover --category <类别> --state <检索范围内未发现|源不可用> --checked "<实际查过的来源>"`（`--checked` 是必填的自述，写实际查过的来源；`有记录` 不由人登记）。
+3. 脚本行不用登记：`beta_90d` 与 `corr_90d` 都是数字时脚本给 correlation 一行，`volume_24h` 是数字时给 liquidity 一行；对这两类登记覆盖行是拒绝（脚本行优先）。
+4. 看表：`bash scripts/crypto_research_ctl.sh risk <运行编号>`（先原样打印 risks.tsv，再打印七类的覆盖表）；`bash scripts/crypto_research_ctl.sh sources <运行编号>`（原样打印 sources.tsv，编号就是报告里的 `[n]`）。
+5. 完成闸门：`bash scripts/crypto_research_ctl.sh risk <运行编号> --done`（七类每类有发现、覆盖行或脚本行。闸门不代写：有类别没着落就点名并逐条给出 cover 命令，`检索范围内未发现` 必须查过之后由人自己登记。过了打印 `风险完成` 与三态的类数；之后 `next` 停在一行 `DONE: 风险完成…` 上，写明报告尚未实现）。
+
 ## 联网冒烟
 
 `bash scripts/smoke.sh <ticker> [--llama <协议标识> --basis "<依据>"]`（默认 HYPE，协议标识默认 hyperliquid）：临时家目录、真实网络跑通 init → next 至基本面完成并打印事实表。冒烟在验证链之外，结果记入 [docs/design/data-sources.md](docs/design/data-sources.md) 第 4 节。
@@ -72,4 +82,5 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 - [references/fundamentals.md](references/fundamentals.md)：基本面数据项、协议标识规则、主张命令与完成闸门
 - [references/thesis.md](references/thesis.md)：论点、路标、催化的写法与判据，核验怎么走 research
 - [references/valuation.md](references/valuation.md)：同业怎么选、四个假设、三档情景、裁定与评级带
+- [references/risk.md](references/risk.md)：七类风险扫描、发现的写法、覆盖行与两条脚本行、闸门
 - [docs/design/pipeline.md](docs/design/pipeline.md)：完整流水线设计；[docs/design/data-sources.md](docs/design/data-sources.md)：端点与可用性
