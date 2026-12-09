@@ -31,6 +31,7 @@
 | DefiLlama | `/summary/fees/{slug}?dataType=dailyRevenue` | 日收入序列 | 200 | 约 72 万 B | 口径（费用、收入、协议收入）逐项标明 |
 | DefiLlama | `/emission/{slug}` | 排放与解锁 | 402 | 66 B | 要付费计划，不做；解锁走主张 |
 | DefiLlama | `/search-protocol/{query}` | 按名称查协议标识 | 404 | 15 B | Route not found：没有查 slug 的小接口，slug 由范围阶段登记 |
+| CoinGecko | `/api/v3/coins/markets?vs_currency=usd&ids=…` | 同业的市值与完全稀释估值 | 200 | 约 0.8 KB 一个 | 2026-12-09 实测 5 个资产约 3.8 KB，字段 `market_cap`、`fully_diluted_valuation`、`circulating_supply`、`total_volume`；估值阶段登记同业时用，id 不在响应里就是没有这个 id |
 
 ## 3. 实测中看到的事实
 
