@@ -18,7 +18,7 @@ usage: crypto_research_ctl.sh init "<问题>" --asset <ticker>
        crypto_research_ctl.sh scope <运行编号> [--id <coingecko id>]
        crypto_research_ctl.sh market <运行编号>
        crypto_research_ctl.sh fundamentals <运行编号> [--llama <协议标识> --basis "<依据>"] | --done
-       crypto_research_ctl.sh claim <运行编号> add --topic <inflation|unlocks|value_capture> --text "<主张>" --source "<URL 或文档名>" [--date <YYYY-MM 或 YYYY-MM-DD>] [--note "<备注>"]
+       crypto_research_ctl.sh claim <运行编号> add --topic <inflation|unlocks|value_capture|buyback_execution|event_approval|event_execution|event_impact> --text "<主张>" --source "<URL 或文档名>" [--date <YYYY-MM 或 YYYY-MM-DD>] [--note "<备注>"]
        crypto_research_ctl.sh claim <运行编号> list
        crypto_research_ctl.sh verify <运行编号>
        crypto_research_ctl.sh thesis <运行编号> add --text "<论点>" --claims <c 编号,…> [--facts <事实 key,…>]
@@ -26,11 +26,11 @@ usage: crypto_research_ctl.sh init "<问题>" --asset <ticker>
        crypto_research_ctl.sh thesis <运行编号> list | --done
        crypto_research_ctl.sh signpost <运行编号> add (--thesis <t 编号> | --scenario <b 编号>) --observe "<观测量>" --threshold "<阈值>" --at "<时点>"
        crypto_research_ctl.sh catalyst <运行编号> add --date <YYYY-MM-DD> --source "<URL 或文档名>" --text "<事件>" --impact <high|medium|low>
-       crypto_research_ctl.sh peer <运行编号> add --coingecko <id> --llama <协议标识> --basis "<依据>"
+       crypto_research_ctl.sh peer <运行编号> add --coingecko <id> --llama <协议标识> --basis "<依据>" [--paprika <CoinPaprika id>]   (the three options repeat, in that order, for several peers)
        crypto_research_ctl.sh assumption <运行编号> add --key <supply_12m|revenue_growth|holder_share|discount_rate> --value <数> --basis "<依据>" [--evidence <事实 key 或 c 编号>]
        crypto_research_ctl.sh scenario <运行编号> add --name <bear|base|bull> --text "<经营假设>" --revenue <比例> --multiple <比例> (--facts <事实 key,…> | --claims <c 编号,…>)
        crypto_research_ctl.sh ruling <运行编号> add --follow <1|2> --reason "<另一法为什么折价>"
-       crypto_research_ctl.sh valuation <运行编号> | --done
+       crypto_research_ctl.sh valuation <运行编号> [--window <30d|90d|365d>] | --done
        crypto_research_ctl.sh risk <运行编号> add --category <contracts|regulatory|concentration|unlocks|liquidity|dependency|correlation> --text "<发现>" --source "<URL 或文档名>" --severity <high|medium|low> --thesis <t 编号,…>
        crypto_research_ctl.sh risk <运行编号> cover --category <类别> --state <检索范围内未发现|源不可用> --checked "<实际查过的来源>"
        crypto_research_ctl.sh risk <运行编号> | --done
@@ -140,7 +140,8 @@ case "$sub" in
             next|market|facts|verify) [[ $# -eq 1 ]] || die_usage ;;
             scope) [[ $# -ge 1 && $# -le 3 ]] || die_usage ;;
             fundamentals) [[ $# -ge 1 ]] || die_usage ;;
-            valuation|report) [[ $# -ge 1 && $# -le 2 ]] || die_usage ;;
+            valuation) [[ $# -ge 1 && $# -le 3 ]] || die_usage ;;
+            report) [[ $# -ge 1 && $# -le 2 ]] || die_usage ;;
             risk|narrative) [[ $# -ge 1 ]] || die_usage ;;
             sources) [[ $# -eq 1 ]] || die_usage ;;
             claim|thesis|signpost|catalyst|peer|assumption|scenario|ruling|execution) [[ $# -ge 2 ]] || die_usage ;;
@@ -192,10 +193,10 @@ case "$sub" in
                 if [[ "$vst" != "done" ]]; then
                     vc="$(printf '%s\n' "$st" | awk -F'\t' '$1 == "valuation_calc" { print $2; exit }')"
                     if [[ "$vc" != "ok" ]]; then
-                        echo "阶段：估值（同业集、倍数、两法、三情景、评级草稿）"
+                        echo "阶段：估值（同业集、倍数、两法、三情景、评级）"
                         echo "NEXT: bash scripts/crypto_research_ctl.sh valuation $run_id"
                     else
-                        echo "阶段：估值（同业集、倍数、两法、三情景、评级草稿）"
+                        echo "阶段：估值（同业集、倍数、两法、三情景、评级）"
                         echo "NEXT: bash scripts/crypto_research_ctl.sh valuation $run_id --done"
                     fi
                     exit 0
@@ -284,8 +285,8 @@ case "$sub" in
                     esac
                 done
                 case "$topic" in
-                    inflation|unlocks|value_capture) ;;
-                    *) echo "error: --topic 只能是 inflation、unlocks 或 value_capture: $topic" >&2; exit 2 ;;
+                    inflation|unlocks|value_capture|buyback_execution|event_approval|event_execution|event_impact) ;;
+                    *) echo "error: --topic 不在支持清单（见 help）： $topic" >&2; exit 2 ;;
                 esac
                 case "$text" in ''|*$'\t'*|*$'\n'*) refused "主张文本为空或带制表符/换行，拒绝登记" ;; esac
                 case "$source" in ''|*$'\t'*|*$'\n'*) refused "主张缺来源或来源带制表符/换行，拒绝登记" ;; esac
@@ -379,7 +380,7 @@ case "$sub" in
             catalyst)
                 action="${1:-}"; shift
                 [[ "$action" == add ]] || die_usage
-                cdate="" source="" text="" impact=""
+                cdate="" source="" text="" impact="" progress="unknown" evidence="" observe=""
                 while [[ $# -gt 0 ]]; do
                     case "$1" in
                         --date) [[ $# -ge 2 ]] || die_usage; cdate="$2"; shift 2 ;;
@@ -390,6 +391,10 @@ case "$sub" in
                         --text=*) text="${1#--text=}"; shift ;;
                         --impact) [[ $# -ge 2 ]] || die_usage; impact="$2"; shift 2 ;;
                         --impact=*) impact="${1#--impact=}"; shift ;;
+                        --progress|--evidence|--observe)
+                            [[ $# -ge 2 ]] || die_usage
+                            case "$1" in --progress) progress="$2" ;; --evidence) evidence="$2" ;; --observe) observe="$2" ;; esac
+                            shift 2 ;;
                         *) die_usage ;;
                     esac
                 done
@@ -406,11 +411,58 @@ case "$sub" in
                 esac
                 case "$source" in ''|*$'\t'*|*$'\n'*) refused "催化缺来源或来源带制表符/换行，拒绝登记" ;; esac
                 case "$text" in ''|*$'\t'*|*$'\n'*) refused "催化缺事件文本或文本带制表符/换行，拒绝登记" ;; esac
-                exec bash "$here/scripts/thesis/thesis.sh" "$RUN_DIR" catalyst --date "$cdate" --source "$source" --text "$text" --impact "$impact" ;;
+                exec bash "$here/scripts/thesis/thesis.sh" "$RUN_DIR" catalyst --date "$cdate" --source "$source" --text "$text" --impact "$impact" --progress "$progress" --evidence "$evidence" --observe "$observe" ;;
             peer)
                 action="${1:-}"; shift
                 [[ "$action" == add ]] || die_usage
-                cg="" slug="" basis="" have_cg=0 have_slug=0 have_basis=0
+                # several peers in one command: --coingecko <id> --llama <协议标识> --basis "<依据>" repeated in
+                # that order, and one /coins/markets request carries every id. Pairing by position would
+                # register one coin's id with another coin's slug, so the order is enforced and an option out
+                # of place is a usage error. A single group keeps the order-free parsing below, unchanged.
+                n_cg=0
+                for p_a in "$@"; do case "$p_a" in --coingecko|--coingecko=*) n_cg=$((n_cg + 1)) ;; esac; done
+                if [[ "$n_cg" -gt 1 ]]; then
+                    p_args=(); n_groups=0; p_have_paprika=0
+                    while [[ $# -gt 0 ]]; do
+                        p_cg="" p_slug="" p_basis="" p_paprika=""
+                        for p_name in --coingecko --llama --basis; do
+                            [[ $# -ge 1 ]] || die_usage
+                            case "$1" in
+                                "$p_name") [[ $# -ge 2 ]] || die_usage; p_val="$2"; shift 2 ;;
+                                "$p_name"=*) p_val="${1#$p_name=}"; shift ;;
+                                *) die_usage ;;
+                            esac
+                            case "$p_name" in
+                                --coingecko) p_cg="$p_val" ;;
+                                --llama) p_slug="$p_val" ;;
+                                --basis) p_basis="$p_val" ;;
+                            esac
+                        done
+                        case "$p_cg" in *[!A-Za-z0-9_-]*) echo "error: --coingecko 只能是字母、数字、- 或 _: $p_cg" >&2; exit 2 ;; esac
+                        case "$p_slug" in *[!A-Za-z0-9_-]*) echo "error: --llama 只能是字母、数字、- 或 _: $p_slug" >&2; exit 2 ;; esac
+                        case "$p_basis" in ''|*$'\t'*|*$'\n'*) refused "依据为空或带制表符/换行，拒绝登记" ;; esac
+                        p_args+=(--coingecko "$p_cg" --llama "$p_slug" --basis "$p_basis")
+                        n_groups=$((n_groups + 1))
+                        if [[ $# -gt 0 ]]; then
+                            case "$1" in
+                                --paprika) [[ $# -ge 2 ]] || die_usage; p_paprika="$2"; shift 2 ;;
+                                --paprika=*) p_paprika="${1#--paprika=}"; shift ;;
+                                *) p_paprika="" ;;
+                            esac
+                            if [[ -n "$p_paprika" ]]; then
+                                case "$p_paprika" in *[!A-Za-z0-9_-]*) echo "error: --paprika 只能是字母、数字、- 或 _: $p_paprika" >&2; exit 2 ;; esac
+                                p_have_paprika=1
+                                p_args+=(--paprika "$p_paprika")
+                            fi
+                        fi
+                    done
+                    [[ "$n_groups" -ge 1 ]] || die_usage
+                    if [[ "$p_have_paprika" -eq 1 ]]; then
+                        echo "error: --paprika 只在一次登记一个同业时给：一次给多组时整批走 CoinGecko 的一个请求" >&2; exit 2
+                    fi
+                    exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" peer add "${p_args[@]}"
+                fi
+                cg="" slug="" basis="" paprika="" have_cg=0 have_slug=0 have_basis=0 have_paprika=0
                 while [[ $# -gt 0 ]]; do
                     case "$1" in
                         --coingecko) [[ $# -ge 2 ]] || die_usage; cg="$2"; have_cg=1; shift 2 ;;
@@ -419,15 +471,23 @@ case "$sub" in
                         --llama=*) slug="${1#--llama=}"; have_slug=1; shift ;;
                         --basis) [[ $# -ge 2 ]] || die_usage; basis="$2"; have_basis=1; shift 2 ;;
                         --basis=*) basis="${1#--basis=}"; have_basis=1; shift ;;
+                        --paprika) [[ $# -ge 2 ]] || die_usage; paprika="$2"; have_paprika=1; shift 2 ;;
+                        --paprika=*) paprika="${1#--paprika=}"; have_paprika=1; shift ;;
                         *) die_usage ;;
                     esac
                 done
                 # both identifiers and the basis are mandatory; an identifier outside the letter/digit/-
-                # /_ set is a usage error, an empty or tab-bearing basis is a refusal (pipeline.md §3)
+                # /_ set is a usage error, an empty or tab-bearing basis is a refusal (pipeline.md §3).
+                # --paprika is optional: the CoinPaprika id of the same coin, read only when CoinGecko
+                # does not answer.
                 [[ "$have_cg" -eq 1 && "$have_slug" -eq 1 && "$have_basis" -eq 1 ]] || die_usage
                 case "$cg" in *[!A-Za-z0-9_-]*) echo "error: --coingecko 只能是字母、数字、- 或 _: $cg" >&2; exit 2 ;; esac
                 case "$slug" in *[!A-Za-z0-9_-]*) echo "error: --llama 只能是字母、数字、- 或 _: $slug" >&2; exit 2 ;; esac
+                case "$paprika" in *[!A-Za-z0-9_-]*) echo "error: --paprika 只能是字母、数字、- 或 _: $paprika" >&2; exit 2 ;; esac
                 case "$basis" in ''|*$'\t'*|*$'\n'*) refused "依据为空或带制表符/换行，拒绝登记" ;; esac
+                if [[ "$have_paprika" -eq 1 ]]; then
+                    exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" peer add --coingecko "$cg" --llama "$slug" --basis "$basis" --paprika "$paprika"
+                fi
                 exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" peer add --coingecko "$cg" --llama "$slug" --basis "$basis" ;;
             assumption)
                 action="${1:-}"; shift
@@ -524,6 +584,9 @@ case "$sub" in
                 # the run id is shifted off already: nothing left is the calc, a --done left is the gate
                 if [[ $# -eq 0 ]]; then
                     exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" calc
+                elif [[ $# -eq 2 && "$1" == "--window" ]]; then
+                    case "$2" in 30d|90d|365d) ;; *) die_usage ;; esac
+                    exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" calc --window "$2"
                 elif [[ $# -eq 1 && "$1" == "--done" ]]; then
                     exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" gate
                 else

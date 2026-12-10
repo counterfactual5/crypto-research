@@ -1,7 +1,7 @@
 # 72_valuation_gate_unit.sh — the valuation gate (valuation <run> --done) and the stage's write
 # discipline: the gate refusing while the script part has not run, the auto-named missing scenarios,
 # the signpost line, the "registered but not recalculated" refusal with the keys it names, the pass
-# path (估值完成, the 评级草稿 line, the state row), and every valuation write command exiting 3 with
+# path (估值完成, the 评级 line, the state row), and every valuation write command exiting 3 with
 # the GATE line once the stage is done with the seal untouched. Expected texts are the GATE messages of
 # docs/design/pipeline.md §3. Offline: the ledger is seeded through Ledger.pm, no fetches, no research.
 ctl="$(cr_root)/scripts/crypto_research_ctl.sh"
@@ -56,7 +56,7 @@ cr_rc "the thesis gate passes" 0
 cr_run bash "$ctl" valuation "$RUN_ID" --done
 cr_rc "the gate without a calc exits 3" 3
 cr_out "the gate says the script part has not run" '^GATE: 估值的脚本部分还没算过：先执行 valuation '
-cr_run bash "$ctl" valuation "$RUN_ID"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
 cr_rc "the script part exits 0" 0
 cr_out "the first calc lists the missing assumptions" '^缺假设: supply_12m：assumption '
 cr_out "the first calc lists the missing scenarios" '^缺情景: bear：scenario '
@@ -101,12 +101,12 @@ cr_rc "the gate with everything registered but not recalculated exits 3" 3
 cr_out "the mismatch line is there again" '^GATE: 账本里的登记改了、估值没有重算（对不上的键：'
 
 # ---- the recalc, then the gate passes: method 1 only (run numbers put divergence aside: method 2 n.d.)
-cr_run bash "$ctl" valuation "$RUN_ID"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
 cr_rc "the recalc exits 0" 0
 cr_run bash "$ctl" valuation "$RUN_ID" --done
 cr_rc "the gate passes once everything is recalculated" 0
 cr_out "the pass prints 估值完成" '^估值完成$'
-cr_out "the pass prints the rating draft line" '^评级草稿: 买入（目标空间 900%）'
+cr_out "the pass prints the rating draft line" '^评级: 买入（目标空间 900%）'
 cr_eq "state records valuation done" "done" "$(awk -F'\t' '$1 == "valuation" { print $2 }' "$RUN_DIR/state.tsv")"
 cr_eq "the target follows the only method with a result" "$(perl -e 'printf "%.12g", 803/8.03')" "$(fcol tp_target)"
 cr_eq "the gate is re-runnable without writing" "0" "$(cr_run bash "$ctl" valuation "$RUN_ID" --done; echo "$CR_RC")"
@@ -124,7 +124,7 @@ cr_run bash "$ctl" ruling "$RUN_ID" add --follow 2 --reason "事后改的"
 cr_rc "ruling add after done exits 3" 3
 cr_run bash "$ctl" signpost "$RUN_ID" add --scenario b01 --observe "费用" --threshold "低于 2 亿" --at "月初"
 cr_rc "a scenario signpost after done exits 3" 3
-cr_run bash "$ctl" valuation "$RUN_ID"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
 cr_rc "a recalc after done exits 3" 3
 cr_eq "the done refusals left the seal untouched" "$sig" "$(cat "$RUN_DIR/seal")"
 cr_run bash "$ctl" facts "$RUN_ID"

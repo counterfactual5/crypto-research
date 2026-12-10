@@ -1,9 +1,10 @@
 #!/usr/bin/perl
-# valuation_calc.pl <run dir> peer add --coingecko <id> --llama <slug> --basis "<basis>"
+# valuation_calc.pl <run dir> peer add --coingecko <id> --llama <slug> --basis "<basis>" [--paprika <CoinPaprika id>]
+#               (the three options repeat, in that order, to register several peers with one /coins/markets request)
 #               | valuation_calc.pl <run dir> assumption add --key <k> --value <v> --basis "<basis>" [--evidence <fact key or claim id>]
 #               | valuation_calc.pl <run dir> scenario add --name <bear|base|bull> --text "<text>" --revenue <ratio> --multiple <ratio> [--facts <keys>] [--claims <ids>]
 #               | valuation_calc.pl <run dir> ruling add --follow <1|2> --reason "<reason>"
-#               | valuation_calc.pl <run dir> calc
+#               | valuation_calc.pl <run dir> calc [--window <30d|90d|365d>]
 #               | valuation_calc.pl <run dir> gate            (the entry maps valuation --done to this)
 # Registers a peer, an assumption, a scenario, a ruling or a signpost of a scenario (that one lives in
 # thesis_calc.pl), runs the script part (docs/design/pipeline.md §7) or the stage's gate. Before the
@@ -15,14 +16,14 @@ use warnings;
 use Ledger qw(facts_rows facts_upsert claims_rows judgments_rows judgments_append judgments_set_state
               peers_rows peers_append state_get state_set reseal utc_now);
 use Fetch qw(fetch_json);
-use DefiLlama qw(tvl_probe chart_points);
+use DefiLlama qw(tvl_probe chart_points window_sum);
 
 my $usage = <<'EOF';
-usage: valuation_calc.pl <run dir> peer add --coingecko <id> --llama <slug> --basis "<basis>"
+usage: valuation_calc.pl <run dir> peer add --coingecko <id> --llama <slug> --basis "<basis>" [--paprika <CoinPaprika id>]   (repeat the three options for several peers)
        valuation_calc.pl <run dir> assumption add --key <supply_12m|revenue_growth|holder_share|discount_rate> --value <v> --basis "<basis>" [--evidence <ref>]
        valuation_calc.pl <run dir> scenario add --name <bear|base|bull> --text "<text>" --revenue <r> --multiple <m> [--facts <keys>] [--claims <ids>]
        valuation_calc.pl <run dir> ruling add --follow <1|2> --reason "<reason>"
-       valuation_calc.pl <run dir> calc
+       valuation_calc.pl <run dir> calc [--window <30d|90d|365d>]
        valuation_calc.pl <run dir> gate
 EOF
 
@@ -66,6 +67,50 @@ sub opts_of { # <allowed names...>: the rest of @ARGV -> %opt (name -> value, ''
     return %opt;
 }
 
+sub count_opt { # <name>: how many times the option appears in the rest of @ARGV, --name v and --name=v alike
+    my ($name) = @_;
+    my $n = 0;
+    for my $a (@ARGV) { $n++ if $a eq $name || $a =~ /\A\Q$name\E=/ }
+    return $n;
+}
+
+sub peer_groups { # the rest of @ARGV -> one hash per peer: {cg, slug, basis, paprika}. A group is
+    # --coingecko <id> --llama <slug> --basis "<basis>" [--paprika <id>] and groups repeat in that order;
+    # pairing by position would register one coin's id with another coin's slug, so an option out of
+    # order, a group missing one of the three or an unknown option is a usage error.
+    my %key = ('--coingecko' => 'cg', '--llama' => 'slug', '--basis' => 'basis');
+    my @groups;
+    while (@ARGV) {
+        my %g = (paprika => '');
+        for my $name (qw(--coingecko --llama --basis)) {
+            my $a = @ARGV ? shift @ARGV : '';
+            my $val;
+            if ($a =~ /\A\Q$name\E=(.*)\z/s) { $val = $1 }
+            elsif ($a eq $name) {
+                usage_die("$name needs a value\n") unless @ARGV;
+                $val = shift @ARGV;
+            }
+            else {
+                usage_die("每一组要按 --coingecko <id> --llama <协议标识> --basis \"<依据>\" 的顺序给齐\n");
+            }
+            $g{ $key{$name} } = $val;
+        }
+        if (@ARGV && ($ARGV[0] eq '--paprika' || $ARGV[0] =~ /\A--paprika=/)) {
+            my $a = shift @ARGV;
+            if ($a =~ /\A--paprika=(.*)\z/s) { $g{paprika} = $1 }
+            else {
+                usage_die("--paprika needs a value\n") unless @ARGV;
+                $g{paprika} = shift @ARGV;
+            }
+        }
+        push @groups, \%g;
+    }
+    return @groups;
+}
+
+my %WINDOW = ( '30d' => ['30d', 30], '90d' => ['90d', 90], '365d' => ['1y', 365] );
+sub booked_window { return state_get($run, 'valuation_window') // '365d' }
+
 sub thesis_done_p { return (state_get($run, 'thesis') // '') eq 'done' }
 sub valuation_done_p { return (state_get($run, 'valuation') // '') eq 'done' }
 
@@ -85,89 +130,162 @@ if ($action eq 'peer') {
     usage_die() unless ($ARGV[0] // '') eq 'add';
     shift @ARGV;
     stage_gates_write();
-    my %o = opts_of(qw(--coingecko --llama --basis));
-    my ($cg, $slug, $basis) = ($o{'--coingecko'}, $o{'--llama'}, $o{'--basis'});
-    usage_die("peer add 要给 --coingecko、--llama 与 --basis\n") if $cg eq '' || $slug eq '' || $basis eq '';
-    usage_die("--coingecko 只能是字母、数字、- 或 _: $cg\n") if $cg =~ /[^A-Za-z0-9_-]/;
-    usage_die("--llama 只能是字母、数字、- 或 _: $slug\n") if $slug =~ /[^A-Za-z0-9_-]/;
-    refuse('依据为空或带制表符/换行，拒绝登记') if has_break($basis);
+    # one group is --coingecko <id> --llama <slug> --basis "<basis>" [--paprika <id>]; a single group keeps
+    # the order-free parsing it always had, several groups repeat in that order.
+    my @groups;
+    if (count_opt('--coingecko') > 1) {
+        @groups = peer_groups();
+        usage_die("--paprika 只在一次登记一个同业时给：一次给多组时整批走 CoinGecko 的一个请求\n")
+            if grep { $_->{paprika} ne '' } @groups;
+    }
+    else {
+        my %o = opts_of(qw(--coingecko --llama --basis --paprika));
+        my ($cg, $slug, $basis, $paprika) = ($o{'--coingecko'}, $o{'--llama'}, $o{'--basis'}, $o{'--paprika'});
+        usage_die("peer add 要给 --coingecko、--llama 与 --basis\n") if $cg eq '' || $slug eq '' || $basis eq '';
+        @groups = ({ cg => $cg, slug => $slug, basis => $basis, paprika => $paprika });
+    }
+    my (%seen_cg, %seen_slug);
+    for my $g (@groups) {
+        usage_die("peer add 要给 --coingecko、--llama 与 --basis\n") if $g->{cg} eq '' || $g->{slug} eq '' || $g->{basis} eq '';
+        usage_die("--coingecko 只能是字母、数字、- 或 _: $g->{cg}\n") if $g->{cg} =~ /[^A-Za-z0-9_-]/;
+        usage_die("--llama 只能是字母、数字、- 或 _: $g->{slug}\n") if $g->{slug} =~ /[^A-Za-z0-9_-]/;
+        usage_die("--paprika 只能是字母、数字、- 或 _: $g->{paprika}\n")
+            if $g->{paprika} ne '' && $g->{paprika} =~ /[^A-Za-z0-9_-]/;
+        refuse('依据为空或带制表符/换行，拒绝登记') if has_break($g->{basis});
+        refuse("同一批里同一个 CoinGecko id 出现两次是拒绝：$g->{cg}") if $seen_cg{ $g->{cg} }++;
+        refuse("同一批里同一个协议标识出现两次是拒绝：$g->{slug}") if $seen_slug{ $g->{slug} }++;
+    }
     for my $r (peers_rows($run)) { # duplicates are refused before anything is fetched
-        refuse("同一个 CoinGecko id 登记第二次是拒绝：$cg（已在 $r->[0]）") if ($r->[1] // '') eq $cg;
-        refuse("同一个协议标识登记第二次是拒绝：$slug（已在 $r->[0]）") if ($r->[2] // '') eq $slug;
+        for my $g (@groups) {
+            refuse("同一个 CoinGecko id 登记第二次是拒绝：$g->{cg}（已在 $r->[0]）") if ($r->[1] // '') eq $g->{cg};
+            refuse("同一个协议标识登记第二次是拒绝：$g->{slug}（已在 $r->[0]）") if ($r->[2] // '') eq $g->{slug};
+        }
     }
 
     # both identities are validated against their endpoints before a row is written: an id that is not
     # in the /coins/markets answer, or a slug whose /tvl answer carries no number, refuses the whole
-    # registration (pipeline.md §3)
-    my $murl = "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=$cg";
-    my $f = fetch_json($run, 'p_markets_' . raw_name($cg), $murl);
-    gate_fail("CoinGecko 的 /coins/markets 没有响应（$f->{reason}），不登记、不入账；稍后重试 "
-            . "peer $run_id add --coingecko $cg --llama $slug --basis \"<依据>\"") if $f->{class} ne 'ok';
-    my @docs = ref($f->{doc}) eq 'ARRAY' ? @{ $f->{doc} } : ();
-    my $obj;
-    for my $c (@docs) {
-        if (ref($c) eq 'HASH' && (($c->{id} // '') eq $cg)) { $obj = $c; last }
-    }
-    gate_fail("CoinGecko 的 /coins/markets 里没有这个 id：$cg（检索范围内未发现），不登记、不入账；"
-            . "换一个 --coingecko <id> 重试") unless $obj;
-
-    my $t = tvl_probe($run, $slug, 'p_tvl_' . raw_name($slug));
-    if ($t->{class} eq 'down') {
-        gate_fail("DefiLlama 的 /tvl 没有响应（$t->{reason}），不登记、不入账；稍后重试 "
-                . "peer $run_id add --coingecko $cg --llama $slug --basis \"<依据>\"");
-    }
-    elsif ($t->{class} eq 'not_found' || !defined $t->{value}) {
-        my $why = $t->{reason} ne '' ? $t->{reason} : '检索范围内未发现（TVL 响应不是数字）';
-        gate_fail("DefiLlama 没有这个协议标识：$slug（$why），不登记、不入账；换一个 --llama <协议标识> 重试");
-    }
-
-    my ($pid) = peers_append($run, [$cg, $slug, $basis]);
-    my $mep = "/api/v3/coins/markets?vs_currency=usd&ids=$cg";
-    my @rows;
-    my $mc = num_of($obj->{market_cap});
-    my $fd = num_of($obj->{fully_diluted_valuation});
-    for my $pair (['market_cap', $mc, 'market_cap'], ['fdv', $fd, 'fully_diluted_valuation']) {
-        my ($k, $v, $field) = @$pair;
-        if (defined $v) {
-            push @rows, ["${pid}_$k", $v, 'USD', 'CoinGecko', $mep, $NOW, $NOW, "inputs: $murl"];
-        }
-        else {
-            push @rows, ["${pid}_$k", 'n.d.', 'USD', 'CoinGecko', $mep, $NOW, $NOW,
-                         "检索范围内未发现（响应无 $field）"];
+    # registration (pipeline.md §3). One request carries every id of the batch — the free tier counts
+    # requests, not ids. --paprika names the CoinPaprika id of the same coin and is read only when
+    # /coins/markets does not answer at all, and only for a single peer; an answer that lacks the id stays
+    # a refusal, because a live endpoint saying "no such id" is not a source outage.
+    my @cgs = map { $_->{cg} } @groups;
+    my $ids = join(',', @cgs);
+    my $murl = "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=$ids";
+    my $f = fetch_json($run, 'p_markets_' . join('_', map { raw_name($_) } @cgs), $murl);
+    my @mk; # one markets record per group: mc, fd, src, ep, mc_note, fd_note, mc_why, fd_why
+    if ($f->{class} eq 'ok') {
+        my @docs = ref($f->{doc}) eq 'ARRAY' ? @{ $f->{doc} } : ();
+        my %by_id = map { (($_->{id} // '') => $_) } grep { ref($_) eq 'HASH' } @docs;
+        for my $g (@groups) {
+            my $obj = $by_id{ $g->{cg} };
+            gate_fail("CoinGecko 的 /coins/markets 里没有这个 id：$g->{cg}（检索范围内未发现），不登记、不入账；"
+                    . "换一个 --coingecko <id> 重试") unless $obj;
+            push @mk, { mc => num_of($obj->{market_cap}), fd => num_of($obj->{fully_diluted_valuation}),
+                        src => 'CoinGecko', ep => "/api/v3/coins/markets?vs_currency=usd&ids=$ids",
+                        mc_note => "inputs: $murl", fd_note => "inputs: $murl",
+                        mc_why => '检索范围内未发现（响应无 market_cap）',
+                        fd_why => '检索范围内未发现（响应无 fully_diluted_valuation）' };
         }
     }
-    if (defined $t->{value}) {
-        push @rows, ["${pid}_tvl", $t->{value}, 'USD', 'DefiLlama', $t->{endpoint}, $NOW, $NOW,
-                     "inputs: $t->{url}（响应是裸数字，没有时间戳）"];
+    elsif (@groups > 1) {
+        gate_fail("CoinGecko 的 /coins/markets 没有响应（$f->{reason}），这一批同业一个都不登记、不入账；稍后重试，"
+                . "或逐个登记（peer $run_id add --coingecko <id> --llama <协议标识> --basis \"<依据>\" "
+                . "[--paprika <CoinPaprika id>]）");
+    }
+    elsif ($groups[0]{paprika} eq '') {
+        gate_fail("CoinGecko 的 /coins/markets 没有响应（$f->{reason}），不登记、不入账；稍后重试 "
+                . "peer $run_id add --coingecko $groups[0]{cg} --llama $groups[0]{slug} --basis \"<依据>\"，"
+                . "或给出同一个币的 CoinPaprika id 走备用源：--paprika <CoinPaprika id>");
     }
     else {
-        push @rows, ["${pid}_tvl", 'n.d.', 'USD', 'DefiLlama', $t->{endpoint}, $NOW, $NOW,
-                     $t->{reason} ne '' ? $t->{reason} : '检索范围内未发现（TVL 响应不是数字）'];
+        my $paprika = $groups[0]{paprika};
+        my $purl = "https://api.coinpaprika.com/v1/tickers/$paprika";
+        my $p = fetch_json($run, 'p_paprika_' . raw_name($paprika), $purl);
+        gate_fail("CoinGecko 的 /coins/markets 没有响应（$f->{reason}），CoinPaprika 的 /v1/tickers 也没有响应"
+                . "（$p->{reason}），不登记、不入账；稍后重试 peer $run_id add --coingecko $groups[0]{cg} "
+                . "--llama $groups[0]{slug} --basis \"<依据>\" --paprika $paprika") if $p->{class} ne 'ok';
+        my $doc = ref($p->{doc}) eq 'HASH' ? $p->{doc} : {};
+        gate_fail("CoinPaprika 的 /v1/tickers 里没有这个 id：$paprika（检索范围内未发现），不登记、不入账；"
+                . "换一个 --paprika <id> 重试") unless ($doc->{id} // '') eq $paprika;
+        my $usd = (ref($doc->{quotes}) eq 'HASH' && ref($doc->{quotes}{USD}) eq 'HASH') ? $doc->{quotes}{USD} : {};
+        my %m = (mc => num_of($usd->{market_cap}), fd => undef, src => 'CoinPaprika',
+                 ep => "/v1/tickers/$paprika", mc_note => "inputs: $purl",
+                 mc_why => '检索范围内未发现（响应无 market_cap）', fd_note => undef, fd_why => undef);
+        my $price = num_of($usd->{price});
+        my ($sup, $sup_field) = (num_of($doc->{total_supply}), 'total_supply');
+        if (!defined $sup) { ($sup, $sup_field) = (num_of($doc->{max_supply}), 'max_supply') }
+        if (defined $price && defined $sup) { # the free tier carries no FDV field: it is derived, and says so
+            $m{fd} = $price * $sup;
+            $m{fd_note} = 'inputs: price,' . $sup_field . "（CoinPaprika $m{ep}）；口径: 价格 × "
+                        . ($sup_field eq 'total_supply' ? '总量' : '最大供应量');
+        }
+        else {
+            $m{fd_why} = '检索范围内未发现（响应无 price 或 total_supply/max_supply）';
+        }
+        push @mk, \%m;
     }
-    for my $pair (['fees', 'dailyFees'], ['revenue', 'dailyRevenue']) {
-        my ($k, $dt) = @$pair;
-        my $p = chart_points($run, $slug, $dt, 'p_' . $k . '_' . raw_name($slug));
-        my $asof = defined $p->{as_of} ? $p->{as_of} : $NOW;
-        for my $w (['30d', 30], ['1y', 365]) {
-            my ($suf, $need) = @$w;
-            if (!defined $p->{vals}) {
-                push @rows, ["${pid}_${k}_$suf", 'n.d.', 'USD', 'DefiLlama', $p->{endpoint}, $asof, $NOW, $p->{reason}];
-            }
-            elsif (@{ $p->{vals} } >= $need) {
-                my $sum = 0;
-                $sum += $_ for @{ $p->{vals} }[-$need .. -1];
-                push @rows, ["${pid}_${k}_$suf", $sum, 'USD', 'DefiLlama', $p->{endpoint}, $asof, $NOW,
-                             "inputs: $p->{endpoint} 的 totalDataChart 末尾 $need 天之和"];
-            }
-            else {
-                push @rows, ["${pid}_${k}_$suf", 'n.d.', 'USD', 'DefiLlama', $p->{endpoint}, $asof, $NOW,
-                             '历史不足（现有 ' . scalar(@{ $p->{vals} }) . " 天，需要 $need 天）"];
+
+    my @tv; # one TVL probe per group, every one of them before the ledger is touched
+    for my $g (@groups) {
+        my $t = tvl_probe($run, $g->{slug}, 'p_tvl_' . raw_name($g->{slug}));
+        if ($t->{class} eq 'down') {
+            gate_fail("DefiLlama 的 /tvl 没有响应（$t->{reason}），不登记、不入账；稍后重试 "
+                    . "peer $run_id add --coingecko $g->{cg} --llama $g->{slug} --basis \"<依据>\"");
+        }
+        elsif ($t->{class} eq 'not_found' || !defined $t->{value}) {
+            my $why = $t->{reason} ne '' ? $t->{reason} : '检索范围内未发现（TVL 响应不是数字）';
+            gate_fail("DefiLlama 没有这个协议标识：$g->{slug}（$why），不登记、不入账；换一个 --llama <协议标识> 重试");
+        }
+        push @tv, $t;
+    }
+    my @charts; # per group: the fees chart and the revenue chart, fetched before anything is written
+    for my $g (@groups) {
+        my @pair;
+        for my $pair (['fees', 'dailyFees'], ['revenue', 'dailyRevenue']) {
+            my ($k, $dt) = @$pair;
+            push @pair, chart_points($run, $g->{slug}, $dt, 'p_' . $k . '_' . raw_name($g->{slug}));
+        }
+        push @charts, \@pair;
+    }
+
+    my @ids = peers_append($run, map { [$_->{cg}, $_->{slug}, $_->{basis}] } @groups);
+    my @rows;
+    for my $i (0 .. $#groups) {
+        my ($m, $t, $ch, $pid) = ($mk[$i], $tv[$i], $charts[$i], $ids[$i]);
+        push @rows, defined $m->{mc} ? ["${pid}_market_cap", $m->{mc}, 'USD', $m->{src}, $m->{ep}, $NOW, $NOW, $m->{mc_note}]
+                                    : ["${pid}_market_cap", 'n.d.', 'USD', $m->{src}, $m->{ep}, $NOW, $NOW, $m->{mc_why}];
+        if (defined $m->{fd}) {
+            # a derived FDV is a 测算 row: the source column says so and the endpoint column stays empty, the
+            # note names the endpoint it was computed from
+            my $derived = $m->{src} eq 'CoinPaprika';
+            push @rows, ["${pid}_fdv", $m->{fd}, 'USD', $derived ? '测算' : $m->{src}, $derived ? '-' : $m->{ep},
+                         $NOW, $NOW, $m->{fd_note}];
+        }
+        else {
+            push @rows, ["${pid}_fdv", 'n.d.', 'USD', $m->{src}, $m->{ep}, $NOW, $NOW, $m->{fd_why}];
+        }
+        if (defined $t->{value}) {
+            push @rows, ["${pid}_tvl", $t->{value}, 'USD', 'DefiLlama', $t->{endpoint}, $NOW, $NOW,
+                         "inputs: $t->{url}（响应是裸数字，没有时间戳）"];
+        }
+        else {
+            push @rows, ["${pid}_tvl", 'n.d.', 'USD', 'DefiLlama', $t->{endpoint}, $NOW, $NOW,
+                         $t->{reason} ne '' ? $t->{reason} : '检索范围内未发现（TVL 响应不是数字）'];
+        }
+        for my $j (0, 1) {
+            my ($k, $p) = (('fees', 'revenue')[$j], $ch->[$j]);
+            my $asof = defined $p->{as_of} ? $p->{as_of} : $NOW;
+            for my $w (['30d', 30], ['90d', 90], ['1y', 365]) {
+                my ($suf, $need) = @$w;
+                my ($sum, $why) = window_sum($p, $need);
+                push @rows, ["${pid}_${k}_$suf", defined $sum ? $sum : 'n.d.', 'USD', 'DefiLlama', $p->{endpoint}, $asof, $NOW,
+                             defined $sum ? "inputs: $p->{endpoint} 的 totalDataChart 末尾 $need 天之和" : $why];
             }
         }
     }
     facts_upsert($run, @rows);
     reseal($run);
-    print "$pid\n";
+    print "$_\n" for @ids;
     exit 0;
 }
 
@@ -266,7 +384,7 @@ if ($action eq 'ruling') {
             unless $r && $r->[1] ne 'n.d.' && defined num_of($r->[1]);
     }
     my ($new_id) = judgments_append($run, ['ruling', '-', "目标价跟第 $follow 法；另一法折价的原因：$reason",
-                                           'tp_method1,tp_method2', $follow, '-', '-', '-', '-',
+                                           'tp_method1,tp_method2', $follow, booked_window(), '-', '-', '-',
                                            'tp_method1;tp_method2', '-', $NOW]);
     for my $r (judgments_rows($run)) { # a second ruling supersedes the first
         next unless ($r->[1] // '') eq 'ruling' && ($r->[11] // '') !~ /\A已被 /
@@ -303,7 +421,7 @@ sub fnd_reason { # <map> <key> -> the n.d. reason of the row, undef when the row
 }
 
 # key => [numerator fact, denominator fact, 口径 numerator, 口径 denominator, annualized in the denominator]
-my %MDEF = (
+our %MDEF = (
     fees        => ['market_cap',   'fees_30d',   '市值',       '年化费用', 1],
     revenue     => ['market_cap',   'revenue_30d', '市值',      '年化收入', 1],
     tvl         => ['market_cap',   'tvl',        '市值',       'TVL',      0],
@@ -316,7 +434,7 @@ my @MKEYS = qw(fees revenue tvl fees_fdv revenue_fdv tvl_fdv);
 sub mult_of { # <map> <peer id or ''> <key> -> (value or undef, reason or undef)
     # the reason follows the input row's own reason when that row is n.d. (a short window stays
     # 历史不足, a missing endpoint stays 检索范围内未发现); an absent row becomes 源不可用（缺：<键>）
-    my ($fm, $pre, $k) = @_;
+    my ($fm, $pre, $k, $days) = @_;
     my $d = $MDEF{ $k };
     my $nkey = $pre eq '' ? $d->[0] : "${pre}_$d->[0]";
     my $dkey = $pre eq '' ? $d->[1] : "${pre}_$d->[1]";
@@ -332,19 +450,31 @@ sub mult_of { # <map> <peer id or ''> <key> -> (value or undef, reason or undef)
         my $reason = defined $inh ? $inh : '源不可用（缺：' . join(',', @missing) . '）';
         return (undef, $reason);
     }
-    return (undef, undef) if $dv == 0; # a zero denominator is simply unusable; no input is missing
-    my $den = $d->[4] ? $dv * 365 / 30 : $dv;
+    return (undef, "检索范围内未发现（$dkey 为零，不能作分母）") if $dv == 0; # a zero denominator is simply unusable; no input is missing
+    my $den = $d->[4] ? $dv * 365 / $days : $dv;
     return ($nv / $den, undef);
 }
 
+sub annualized { return defined $_[0] ? $_[0] * 365 / $_[1] : undef }
+
 sub compute { # -> everything one calc pass books and the gate re-derives
+    my ($window, $comparison) = @_;
+    my ($suffix, $days) = @{ $WINDOW{$window} };
+    my $fee = "fees_$suffix";
+    my $revenue = "revenue_$suffix";
+    local %MDEF = map {
+        my @def = @{ $MDEF{$_} };
+        $def[1] =~ s/_30d\z/_$suffix/;
+        ($_ => \@def)
+    } @MKEYS;
+    my $flow_basis = $days == 365 ? '近 365 天实绩' : "年化 = 近 $days 天之和 × 365 / $days";
     my $fm = fact_map();
     my @peers = peers_rows($run);
     my %ass; # assumption key -> [id, value string]
     for my $r (active_of('assumption')) { $ass{ $r->[4] } = [ $r->[0], $r->[5] ] }
     my %scen; # grade -> row
     for my $r (active_of('scenario')) { $scen{ (($r->[3] // '') =~ /\A([^：]+)：/)[0] } = $r }
-    my ($ruling) = reverse active_of('ruling');
+    my ($ruling) = $comparison ? () : grep { ($_->[6] // '') eq $window } reverse active_of('ruling');
     my %has_sp; # scenario id -> 1
     for my $r (judgments_rows($run)) {
         $has_sp{ $r->[2] } = 1 if ($r->[1] // '') eq 'signpost';
@@ -357,10 +487,10 @@ sub compute { # -> everything one calc pass books and the gate re-derives
 
     # the subject's own multiples
     for my $k (@MKEYS) {
-        my ($v, $why) = mult_of($fm, '', $k);
+        my ($v, $why) = mult_of($fm, '', $k, $days);
         $mult{ $k } = $v;
         my $d = $MDEF{ $k };
-        my $koujing = $d->[4] ? "$d->[2] / $d->[3]（年化 = 近 30 天之和 × 365 / 30）" : "$d->[2] / $d->[3]（不年化）";
+        my $koujing = $d->[4] ? "$d->[2] / $d->[3]（$flow_basis）" : "$d->[2] / $d->[3]（不年化）";
         if (defined $v) {
             $multnote{ $k } = "inputs: $d->[0],$d->[1]；口径: $koujing";
             push @rows, ["mult_$k", fmt($v), '倍', '测算', '-', $NOW, $NOW, $multnote{ $k }];
@@ -375,9 +505,9 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     for my $p (@peers) {
         my $id = $p->[0];
         for my $k (@MKEYS) {
-            my ($v, $why) = mult_of($fm, $id, $k);
+            my ($v, $why) = mult_of($fm, $id, $k, $days);
             my $d = $MDEF{ $k };
-            my $koujing = $d->[4] ? "$d->[2] / $d->[3]（年化 = 近 30 天之和 × 365 / 30）" : "$d->[2] / $d->[3]（不年化）";
+            my $koujing = $d->[4] ? "$d->[2] / $d->[3]（$flow_basis）" : "$d->[2] / $d->[3]（不年化）";
             if (defined $v) {
                 push @rows, ["${id}_mult_$k", fmt($v), '倍', '测算', '-', $NOW, $NOW,
                              "inputs: ${id}_$d->[0],${id}_$d->[1]；口径: $koujing"];
@@ -395,7 +525,7 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     for my $k (@MKEYS) {
         my (@v, @have);
         for my $p (@peers) {
-            my ($pv) = mult_of($fm, $p->[0], $k);
+            my ($pv) = mult_of($fm, $p->[0], $k, $days);
             next unless defined $pv;
             push @v, $pv;
             push @have, $p->[0];
@@ -430,13 +560,13 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     my $G  = defined $ass{revenue_growth}   ? num_of($ass{revenue_growth}[1])   : undef;
     my $HS = defined $ass{holder_share}     ? num_of($ass{holder_share}[1])     : undef;
     my $R  = defined $ass{discount_rate}    ? num_of($ass{discount_rate}[1])    : undef;
-    my $af = defined fnum($fm, 'fees_30d')   ? fnum($fm, 'fees_30d') * 365 / 30   : undef;
-    my $ar = defined fnum($fm, 'revenue_30d') ? fnum($fm, 'revenue_30d') * 365 / 30 : undef;
+    my $af = annualized(fnum($fm, $fee), $days);
+    my $ar = annualized(fnum($fm, $revenue), $days);
     my $tvl = fnum($fm, 'tvl');
 
     my @missing1 = ( !defined $S ? 'supply_12m' : () );
     for my $t (['peer_median_mult_fees', $med{fees}], ['peer_median_mult_revenue', $med{revenue}],
-               ['peer_median_mult_tvl', $med{tvl}], ['fees_30d', $af], ['revenue_30d', $ar], ['tvl', $tvl]) {
+               ['peer_median_mult_tvl', $med{tvl}], [$fee, $af], [$revenue, $ar], ['tvl', $tvl]) {
         push @missing1, $t->[0] unless defined $t->[1];
     }
     my ($tp1, $tp1_why);
@@ -446,13 +576,13 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     else {
         $tp1 = median($med{fees} * $af, $med{revenue} * $ar, $med{tvl} * $tvl) / $S;
         push @rows, ['tp_method1', fmt($tp1), 'USD', '测算', '-', $NOW, $NOW,
-                     'inputs: peer_median_mult_fees,peer_median_mult_revenue,peer_median_mult_tvl,fees_30d,revenue_30d,tvl,supply_12m'];
+                     "inputs: peer_median_mult_fees,peer_median_mult_revenue,peer_median_mult_tvl,$fee,$revenue,tvl,supply_12m"];
     }
     push @rows, ['tp_method1', 'n.d.', 'USD', '测算', '-', $NOW, $NOW, $tp1_why] if !defined $tp1;
 
     my @missing1f = ( !defined $S ? 'supply_12m' : () );
     for my $t (['peer_median_mult_fees_fdv', $med{fees_fdv}], ['peer_median_mult_revenue_fdv', $med{revenue_fdv}],
-               ['peer_median_mult_tvl_fdv', $med{tvl_fdv}], ['fees_30d', $af], ['revenue_30d', $ar], ['tvl', $tvl]) {
+               ['peer_median_mult_tvl_fdv', $med{tvl_fdv}], [$fee, $af], [$revenue, $ar], ['tvl', $tvl]) {
         push @missing1f, $t->[0] unless defined $t->[1];
     }
     my ($tp1f, $tp1f_why);
@@ -462,7 +592,7 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     else {
         $tp1f = median($med{fees_fdv} * $af, $med{revenue_fdv} * $ar, $med{tvl_fdv} * $tvl) / $S;
         push @rows, ['tp_method1_fdv', fmt($tp1f), 'USD', '测算', '-', $NOW, $NOW,
-                     'inputs: peer_median_mult_fees_fdv,peer_median_mult_revenue_fdv,peer_median_mult_tvl_fdv,fees_30d,revenue_30d,tvl,supply_12m'];
+                     "inputs: peer_median_mult_fees_fdv,peer_median_mult_revenue_fdv,peer_median_mult_tvl_fdv,$fee,$revenue,tvl,supply_12m"];
     }
     push @rows, ['tp_method1_fdv', 'n.d.', 'USD', '测算', '-', $NOW, $NOW, $tp1f_why] if !defined $tp1f;
 
@@ -471,7 +601,7 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     my $medrev = $med{revenue};
     my @missing2 = ( map { defined $ass{$_} ? () : $_ } qw(supply_12m revenue_growth holder_share discount_rate) );
     push @missing2, 'peer_median_mult_revenue' unless defined $medrev;
-    push @missing2, 'revenue_30d' unless defined $ar;
+    push @missing2, $revenue unless defined $ar;
     my ($tp2, $tp2_why);
     if (@missing2) {
         $tp2_why = '源不可用（缺：' . join(',', @missing2) . '）';
@@ -480,23 +610,25 @@ sub compute { # -> everything one calc pass books and the gate re-derives
         my $rev12 = $ar * (1 + $G / 100);
         $tp2 = ($rev12 * ($HS / 100) + $rev12 * $medrev) / (1 + $R / 100) / $S;
         push @rows, ['tp_method2', fmt($tp2), 'USD', '测算', '-', $NOW, $NOW,
-                     'inputs: supply_12m,revenue_growth,holder_share,discount_rate,revenue_30d,peer_median_mult_revenue'];
+                     "inputs: supply_12m,revenue_growth,holder_share,discount_rate,$revenue,peer_median_mult_revenue"];
     }
     push @rows, ['tp_method2', 'n.d.', 'USD', '测算', '-', $NOW, $NOW, $tp2_why] if !defined $tp2;
 
     # the target price: a ruling decides, otherwise the lower method, otherwise the only one with a result
-    my ($target, $target_why, $marker);
-    if ($ruling) {
+    my ($target, $target_why, $marker, $selected);
+    if ($ruling && defined $tp1 && defined $tp2) {
         my $follow = ($ruling->[5] // '') eq '1' ? $tp1 : $tp2;
         my $which  = ($ruling->[5] // '') eq '1' ? 1 : 2;
-        if (defined $follow) { $target = $follow; $marker = "$ruling->[0]（裁定）" }
+        if (defined $follow) { $selected = $which; $target = $follow; $marker = "$ruling->[0]（裁定）" }
         else { $target_why = "源不可用（缺：tp_method$which）" }
     }
     elsif (defined $tp1 && defined $tp2) {
-        $target = $tp1 < $tp2 ? $tp1 : $tp2;
+        $selected = $tp1 <= $tp2 ? 1 : 2;
+        $target = $selected == 1 ? $tp1 : $tp2;
         $marker = '取两法中较低者';
     }
     elsif (defined $tp1 || defined $tp2) {
+        $selected = defined $tp1 ? 1 : 2;
         $target = defined $tp1 ? $tp1 : $tp2;
         $marker = '只有第 ' . (defined $tp1 ? 1 : 2) . ' 法有结果';
     }
@@ -510,6 +642,10 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     else {
         push @rows, ['tp_target', 'n.d.', 'USD', '测算', '-', $NOW, $NOW, $target_why];
     }
+
+    push @rows, ['valuation_window_days', $days, '天', '测算', '-', $NOW, $NOW, "inputs: valuation_window；$flow_basis"];
+    push @rows, ['tp_selected_method', defined $selected ? $selected : 'n.d.', '-', '测算', '-', $NOW, $NOW,
+                 defined $marker ? "inputs: tp_target；跟: $marker" : '源不可用（没有可采用的目标价）'];
 
     # the divergence of the two methods, rounded to four decimals
     my ($div, $div_why);
@@ -572,33 +708,51 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     my @miss_sp = map { $_->[0] } grep { !$has_sp{ $_->[0] } } values %scen;
     @miss_sp = sort @miss_sp;
     my $needs_ruling = defined $tp1 && defined $tp2 && defined $div && $div > 20
-        && !(grep { ($_->[1] // '') eq 'ruling' && ($_->[11] // '') !~ /\A已被 / } judgments_rows($run));
+        && !$ruling;
 
     return {
         rows => \@rows, mult => \%mult, med => \%med, sample => \%sample, outliers => \%outliers,
         tp1 => $tp1, tp1f => $tp1f, tp2 => $tp2, target => $target, marker => $marker,
-        div => $div, tpscen => \%tpscen, up => $up, band => $band, content => $content,
+        div => $div, selected => $selected, days => $days, tpscen => \%tpscen, up => $up, band => $band, content => $content,
         miss_ass => \@miss_ass, miss_scen => \@miss_scen, miss_sp => \@miss_sp,
         needs_ruling => $needs_ruling,
     };
 }
 
+sub compute_with_comparison {
+    my ($window) = @_;
+    my $c = compute($window);
+    my $short = $window eq '30d' ? $c : compute('30d', 1);
+    my @comparison_rows = @{ $short->{rows} };
+    for my $r (@comparison_rows) {
+        next unless $r->[0] =~ /\A(?:tp_method[12]|peer_median_mult_(?:fees|revenue))\z/;
+        push @{ $c->{rows} }, ["compare_30d_$r->[0]", @{$r}[1 .. 7]];
+    }
+    return $c;
+}
+
 # ---------------------------------------------------------------- calc: write one pass
 
 if ($action eq 'calc') {
-    usage_die() if @ARGV;
+    my $window = booked_window();
+    if (@ARGV) {
+        usage_die() unless @ARGV == 2 && $ARGV[0] eq '--window' && exists $WINDOW{$ARGV[1]};
+        $window = $ARGV[1];
+    }
     gate_fail('论点阶段还没完成：估值接在论点之后（next 会给出命令）') unless thesis_done_p();
     gate_fail('估值阶段已完成，账本不再改写；要改估值，另起一个新运行') if valuation_done_p();
     gate_fail(gate_peer()) unless peers_rows($run);
 
-    my $c = compute();
+    my $c = compute_with_comparison($window);
     facts_upsert($run, @{ $c->{rows} });
-    my @cur_ratings = grep { ($_->[1] // '') eq 'rating' && ($_->[11] // '') eq '草稿，待分析师确认' } judgments_rows($run);
+    state_set($run, 'valuation_window', $window);
+    my @cur_ratings = active_of('rating'); # every rating row nothing superseded, whatever marker it was written with
     # the row keeps the thirteen-column shape of pipeline.md §1: the 论点 cell is '-' and the 内容 cell
-    # carries the band text (a later stage reads it there)
+    # carries the band text (a later stage reads it there). A current row's 状态 cell is '-' like every
+    # other current judgment row; only a superseded one names its successor.
     my ($vid) = judgments_append($run, ['rating', '-', $c->{content}, 'upside_base',
                                         defined $c->{up} ? fmt($c->{up}) : '-', '12 个月后', '-',
-                                        'docs/SPEC.md:77', '-', 'tp_base;price', '草稿，待分析师确认', $NOW]);
+                                        'docs/SPEC.md:77', '-', 'tp_base;price', '-', $NOW]);
     for my $r (@cur_ratings) { # a recalculation supersedes the rating row before it
         judgments_set_state($run, $r->[0], "已被 $vid 取代");
     }
@@ -634,7 +788,7 @@ if ($action eq 'gate') {
 
     my $c;
     if ($calced) {
-        $c = compute();
+        $c = compute_with_comparison(booked_window());
         my $fm = fact_map();
         for my $pair (['1', 'tp_method1'], ['2', 'tp_method2']) {
             push @problems, "第 $pair->[0] 法没有结果行（既没有值、也没有 n.d.）：先执行 valuation $run_id"
@@ -645,7 +799,7 @@ if ($action eq 'gate') {
         # price follows and the rating row's text
         my @mismatch;
         my %stored;
-        for my $k (qw(tp_method1 tp_method1_fdv tp_method2 tp_target tp_bear tp_base tp_bull upside_base)) {
+        for my $k (qw(tp_method1 tp_method1_fdv tp_method2 tp_target tp_bear tp_base tp_bull upside_base tp_selected_method valuation_window_days)) {
             my $r = $fm->{$k};
             $stored{$k} = ($r && $r->[1] ne 'n.d.') ? num_of($r->[1]) : undef;
         }
@@ -653,12 +807,19 @@ if ($action eq 'gate') {
             tp_method1 => $c->{tp1}, tp_method1_fdv => $c->{tp1f}, tp_method2 => $c->{tp2},
             tp_target => $c->{target}, tp_bear => $c->{tpscen}{bear}, tp_base => $c->{tpscen}{base},
             tp_bull => $c->{tpscen}{bull}, upside_base => $c->{up},
+            tp_selected_method => $c->{selected}, valuation_window_days => $c->{days},
         );
         for my $k (sort keys %recomp) {
             my ($a, $b) = ($stored{$k}, $recomp{$k});
             my $same = (!defined $a && !defined $b)
                 || (defined $a && defined $b && abs($a - $b) <= 1e-9 * (abs($a) > abs($b) ? abs($a) : abs($b)) + 1e-12);
             push @mismatch, $k unless $same;
+        }
+        for my $row (@{ $c->{rows} }) {
+            my $key = $row->[0];
+            next unless $key =~ /\A(?:mult_|p[0-9]+_mult_|peer_median_mult_|compare_30d_|tp_selected_method\z|valuation_window_days\z)/;
+            my $stored = $fm->{$key};
+            push @mismatch, $key unless $stored && $stored->[1] eq $row->[1] && ($stored->[7] // '') eq $row->[7];
         }
         my $r = $fm->{tp_target};
         # the marker is the note's tail: the byte-mode regex cannot stop at the next full-width
@@ -668,10 +829,11 @@ if ($action eq 'gate') {
             push @mismatch, 'tp_target' unless grep { $_ eq 'tp_target' } @mismatch;
         }
         if (@mismatch) {
-            push @problems, '账本里的登记改了、估值没有重算（对不上的键：' . join(',', @mismatch)
+            my %seen_mismatch;
+            push @problems, '账本里的登记改了、估值没有重算（对不上的键：' . join(',', grep { !$seen_mismatch{$_}++ } @mismatch)
                 . "）：先执行 valuation $run_id";
         }
-        my ($cur_rating) = grep { ($_->[1] // '') eq 'rating' && ($_->[11] // '') eq '草稿，待分析师确认' } judgments_rows($run);
+        my ($cur_rating) = active_of('rating');
         my $stored_content = $cur_rating ? ($cur_rating->[3] // '') : '';
         if ($stored_content ne $c->{content}) {
             push @problems, "评级与评级带不一致（账本里是 " . ($stored_content eq '' ? '没有评级行' : '另一档')
@@ -708,7 +870,7 @@ if ($action eq 'gate') {
     for my $r (active_of('assumption')) {
         print "[待证据]: $r->[0]（$r->[4]）\n" if ($r->[11] // '') eq '待证据';
     }
-    print "评级草稿: $c->{content} 草稿，待分析师确认\n";
+    print "评级: $c->{content}\n";
     exit 0;
 }
 
