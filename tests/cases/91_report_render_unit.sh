@@ -38,6 +38,7 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
         ["market_cap", 1000, "USD", "CoinGecko", "/api/v3/coins/hyperliquid", $TS, $TS, ""],
         ["price", 55, "USD", "测算", "-", $TS, $TS, "inputs: price_binance,price_coingecko,price_llama"],
         ["tp_target", 66, "USD", "测算", "-", $TS, $TS, "inputs: tp_method1,tp_method2"],
+        ["tp_selected_method", 1, "-", "测算", "-", $TS, $TS, "inputs: tp_target；跟: r01（裁定）"],
         ["z_1d", 0.5, "-", "测算", "-", $TS, $TS, "inputs: closes"],
         ["max_supply", "n.d.", "枚", "CoinGecko", "/api/v3/coins/{id}", $TS, $TS, "检索范围内未发现（响应无 max_supply）"],
         ["non_circulating", 123, "枚", "测算", "-", $TS, $TS, "inputs: total_supply,circ_supply"]);
@@ -58,7 +59,7 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
         ["assumption", "-", "收入增速=20（依据：同行增速）", "revenue_growth", "20", "-", "-", "-", "-", "c01", "-", $TS],
         ["scenario", "-", "base：延续现状", "revenue,multiple", "1,1", "12 个月后", "-", "-", "-", "tvl", "-", $TS],
         ["ruling", "-", "目标价跟第 1 法；另一法折价的原因：费用口径更保守", "tp_method1,tp_method2", "1", "-", "-", "-", "-", "tp_method1;tp_method2", "-", $TS],
-        ["rating", "-", "买入（目标空间 20%）；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）", "upside_base", "20", "12 个月后", "-", "docs/SPEC.md:77", "-", "tp_base;price", "草稿，待分析师确认", $TS],
+        ["rating", "-", "买入（目标空间 20%）；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）", "upside_base", "20", "12 个月后", "-", "docs/SPEC.md:77", "-", "tp_base;price", "-", $TS],
         ["execution", "t01", "入场 50-52；证伪位 45；再评估 e01", "50-52", "45", "-", "-", "-", "-", "low_55d;s01;e01", "-", $TS]);
     state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
     reseal($run);

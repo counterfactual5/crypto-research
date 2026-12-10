@@ -52,7 +52,7 @@ seed() { # a fresh run carried to 风险完成 with a gate-passing ledger except
             ["signpost", "b02", "-", "流通市值", "回到 80 亿美元", "12 个月后", "-", "-", "-", "b02", "-", $TS],
             ["signpost", "b03", "-", "流通市值", "涨到 95 亿美元", "12 个月后", "-", "-", "-", "b03", "-", $TS],
             ["ruling", "-", "目标价跟第 1 法；另一法折价的原因：费用口径更保守", "tp_method1,tp_method2", "1", "-", "-", "-", "-", "tp_method1;tp_method2", "-", $TS],
-            ["rating", "-", "买入（目标空间 20%）；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）", "upside_base", "20", "12 个月后", "-", "docs/SPEC.md:77", "-", "tp_base;price", "草稿，待分析师确认", $TS]);
+            ["rating", "-", "买入（目标空间 20%）；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）", "upside_base", "20", "12 个月后", "-", "docs/SPEC.md:77", "-", "tp_base;price", "-", $TS]);
         judgments_append($run, ["signpost", "b01", "-", "近 30 天费用", "跌破 900 万美元", "季度披露后", "-", "-", "-", "b01", "-", $TS]) if $with_sign eq "with";
         state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
         state_set($run, "thesis_verify", "ok");
@@ -86,10 +86,10 @@ cr_out "the fix line is the contract's verbatim" \
     '里的 98 美元 对不上账本——改法：换成 \{\{facts:<键>\}\} 这样的占位引用，或删掉；或把这一段标为 \[推断\]'
 cr_eq "the refused gate still did not set the stage done" "" "$(state_of report)"
 cr_out "the quoted snippet is the sentence holding the number" '第 1 章：「目标价 98 美元。」里的 98 美元 对不上账本'
-cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "目标价 98 美元。评级草稿见下表。"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "目标价 98 美元。评级见下表。"
 cr_run bash "$ctl" report "$RUN_ID" --done
 cr_out "the snippet stops at the sentence's end, not the chapter's" '第 1 章：「目标价 98 美元。」里的 98 美元 对不上账本'
-cr_no_out "the sentence after the number is not quoted" '「目标价 98 美元。评级草稿见下表。」'
+cr_no_out "the sentence after the number is not quoted" '「目标价 98 美元。评级见下表。」'
 cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "一二三四五六七八九十甲乙丙目标价 98 美元。"
 cr_run bash "$ctl" report "$RUN_ID" --done
 cr_out "a long sentence is cut at a character boundary, never inside a character" \
@@ -341,3 +341,20 @@ cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 7 --text "收报 55 美元�
 cr_run bash "$ctl" report "$RUN_ID" --done
 cr_no_out "a causal sentence in another chapter is not the causal gate's business" '常态离散'
 cr_rc "run E passes without the causal complaint" 0
+
+# A valid rating word can still lie about its input, and a target can follow the wrong method.
+seed with
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "估值看口径，入场看路标。"
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my $ts="2026-12-09T00:00:00Z";
+    my %v=(valuation_window_days=>365,tp_selected_method=>1,tp_method1=>60,tp_method2=>66,upside_base=>24);
+    facts_upsert($ARGV[0],map { [$_,$v{$_},"-","测算","-",$ts,$ts,""] } sort keys %v);
+    reseal($ARGV[0]);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "a report misaligned with valuation fails its gate" 3
+cr_out "mismatched adopted method is identified" '目标价与所采用方法不一致'
+cr_out "mismatched rating percentage is identified" '评级目标空间与账本 upside_base 不一致'
+cr_has "the window is derived from the ledger in the report" "$RUN_DIR/REPORT.md" '估值历史口径：近 365 天实绩'
+cr_has "missing sentiment is disclosed separately" "$RUN_DIR/REPORT.md" '情绪与仓位：未覆盖'

@@ -14,7 +14,7 @@
 # into the ledger. Exit: 0 ok | 1 refused | 2 usage | 3 gate not met.
 use strict;
 use warnings;
-use Ledger qw(facts_rows claims_rows judgments_rows narrative_rows narrative_set judgments_append
+use Ledger qw(peers_rows facts_rows claims_rows judgments_rows narrative_rows narrative_set judgments_append
               judgments_set_state sources_rows risks_rows state_get state_set read_tsv write_atomic
               reseal utc_now);
 
@@ -152,11 +152,18 @@ sub claim_cell { # a claim id -> what {{claims:id}} renders to
     return "$text$paren$tag$ref";
 }
 
+sub adopted_ruling_id {
+    my $r = $FACT{tp_selected_method} or return;
+    my ($id) = ($r->[7] // '') =~ /；跟: (r[0-9]{2})（裁定）\z/;
+    return $id;
+}
+
 sub judg_cell { # a judgment id -> what {{judgments:id}} renders to
     my ($id) = @_;
     my $r = $JUDG{$id} or return '';
     my $type = $r->[1] // '';
     return ($r->[4] // '') . ' ' . ($r->[5] // '') . '（' . ($r->[6] // '') . '）' if $type eq 'signpost';
+    if ($type eq 'ruling' && (adopted_ruling_id() // '') ne $id) { return '该裁定未被当前估值采用' }
     if ($type eq 'scenario') {
         my ($rev, $mult) = split /,/, ($r->[5] // ''), 2;
         return ($r->[3] // '') . "（收入 $rev、倍数 $mult）";
@@ -198,6 +205,8 @@ sub validate_placeholders { # <text> -> refuses when the shape is not one of the
         elsif ($ns eq 'judgments') {
             refuse("占位引用指向不存在的判断编号：$ref，拒绝登记") unless $ref =~ /\A[tesabrvx][0-9]{2}\z/ && $JUDG{$ref};
             refuse("占位引用指向已被取代的行：$ref，拒绝登记") if superseded_p($JUDG{$ref});
+            refuse("裁定 $ref 未被当前估值采用，拒绝登记") if ($JUDG{$ref}[1] // '') eq 'ruling'
+                && (adopted_ruling_id() // '') ne $ref;
         }
         else {
             refuse("占位引用的写法不在三种之内：{{$ns:$ref}}，拒绝登记");
@@ -256,7 +265,7 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
         if ($n == 1) {
             my @rows;
             my ($rating) = reverse current_of_type('rating');
-            push @rows, ['评级', $rating->[3]] if $rating;
+            push @rows, ['估值评级（不等于入场信号）', $rating->[3]] if $rating;
             for my $k (qw(price tp_target upside_base tp_bear tp_base tp_bull)) {
                 my $r = $FACT{$k};
                 push @rows, [ $HEAD_LABEL{$k} // $k, fact_cell($r) ] if $r;
@@ -278,6 +287,16 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
                 push @scale, [ $HEAD_LABEL{$k} // $k, fact_cell($r) ] if $r;
             }
             push @lines, '', kv_table(['项目', '值'], @scale) if @scale;
+            my @flow;
+            for my $w (['30d', '30 天'], ['90d', '90 天'], ['1y', '365 天']) {
+                push @flow, [$w->[1], map { $FACT{$_} ? fact_cell($FACT{$_}) : 'n.d.（未入账）' }
+                             map { "${_}_$w->[0]" } qw(fees revenue holders_revenue)];
+            }
+            push @lines, '', kv_table(['窗口', '用户费用', '协议收入', '持币人收入（数据源口径）'], @flow),
+                '', '持币人收入不是回购成交，提议或预算不等于买入。';
+            my @buybacks = map { claim_cell($_->[0]) }
+                grep { ($_->[1] // '') eq 'buyback_execution' && ($_->[5] // '') eq '已确认' } claims_rows($run);
+            push @lines, '', @buybacks ? ('已核验的回购执行凭证：', map { "- $_" } @buybacks) : ('实际回购未核实。');
         }
         elsif ($n == 3) {
             my @rows;
@@ -290,6 +309,7 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
             push @lines, '', kv_table(['主题', '主张', '核验状态', '标注'], @claims) if @claims;
         }
         elsif ($n == 4) {
+            push @lines, '', '价格与相对强弱用于观察结构和入场时机；它们不代表情绪或仓位。';
             my @rows;
             for my $k (@DERIVED_KEYS) {
                 my $r = $FACT{$k} or next;
@@ -300,20 +320,59 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
             push @lines, '', kv_table(['项', '值', '单位', '出处'], @rows) if @rows;
         }
         elsif ($n == 5) {
+            my $days = $FACT{valuation_window_days} ? $FACT{valuation_window_days}[1] : '';
+            if (my $suffix = {30 => '30d', 90 => '90d', 365 => '1y'}->{$days}) {
+                my $basis = $days == 365 ? '近 365 天实绩' : "近 $days 天之和 × 365 / $days（年化）";
+                push @lines, '', "估值历史口径：$basis；目标期限：未来 12 个月。第一法用费用、收入和 TVL（截面）；第二法用收入。";
+                my @inputs;
+                my %dates;
+                for my $who (['主体', ''], map { ["$_->[0]（$_->[1]）", "$_->[0]_"] } peers_rows($run)) {
+                    my @as_of;
+                    for my $type (qw(fees revenue tvl)) {
+                        my $key = $who->[1] . ($type eq 'tvl' ? $type : "${type}_$suffix");
+                        my $r = $FACT{$key};
+                        my $date = $r && $r->[1] ne 'n.d.' ? ($r->[5] // '-') : '-';
+                        push @as_of, $date;
+                        $dates{$type}{substr($date, 0, 10)} = 1 if $type ne 'tvl' && $date ne '-';
+                    }
+                    push @inputs, [$who->[0], @as_of];
+                }
+                push @lines, '', kv_table(['资产', '费用窗截至', '收入窗截至', 'TVL 截面'], @inputs);
+                for my $type (qw(fees revenue)) {
+                    my $d = $dates{$type} || {};
+                    if (keys(%$d) > 1) {
+                        push @lines, '提示：主体与同业的经营数据截止日不齐，不能声称是同日可比。';
+                        last;
+                    }
+                }
+                my $which = $FACT{tp_selected_method};
+                if ($which && $which->[1] =~ /\A[12]\z/) { push @lines, "目标价采用第 $which->[1] 法。" }
+                if ($days != 30) {
+                    my @short;
+                    for my $m (1, 2) {
+                        my $r = $FACT{"compare_30d_tp_method$m"};
+                        push @short, ["第 $m 法", fact_cell($r)] if $r && $r->[1] ne 'n.d.';
+                    }
+                    push @lines, '', '近 30 天年化对照（不参与主目标价或评级）：',
+                        kv_table(['方法', '单独对照'], @short) if @short;
+                }
+            }
             my @rows;
             for my $k (qw(tp_method1 tp_method1_fdv tp_method2 tp_target tp_divergence upside_base)) {
                 my $r = $FACT{$k};
                 push @rows, [ $HEAD_LABEL{$k} // $k, fact_cell($r) ] if $r;
             }
             push @lines, '', kv_table(['项目', '值'], @rows) if @rows;
-            my @rulings = map { [ $_->[0], $_->[3] ] } current_of_type('ruling');
-            push @lines, '', kv_table(['裁定', '内容'], @rulings) if @rulings;
+            my $adopted = adopted_ruling_id();
+            my @rulings = map { [ $_->[0], $_->[3] ] }
+                grep { defined $adopted && $_->[0] eq $adopted } current_of_type('ruling');
+            push @lines, '', kv_table(['裁定', '分析判断（不是计算口径）'], @rulings) if @rulings;
             my @mults;
             for my $r (facts_rows($run)) {
                 my $k = $r->[0] // '';
-                push @mults, [ $k, fact_cell($r) ] if $k =~ /\A(p[0-9]{2}_mult_|peer_median_mult_)/;
+                push @mults, [ $k, fact_cell($r), $r->[7] // '-' ] if $k =~ /\A(p[0-9]{2}_mult_|peer_median_mult_)/;
             }
-            push @lines, '', kv_table(['项目', '值'], @mults) if @mults;
+            push @lines, '', kv_table(['项目', '值', '输入与样本'], @mults) if @mults;
         }
         elsif ($n == 6) {
             my @scen;
@@ -324,6 +383,18 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
                 }
             }
             push @lines, '', @scen if @scen;
+            my %progress = (unknown => '进度未核实', proposed => '提议', approved => '通过', executed => '执行', impact => '已有可观测影响');
+            my @events;
+            for my $e (current_of_type('catalyst')) {
+                next if ($e->[8] // '') eq '闸门';
+                my $ref = $e->[10] // '-';
+                push @events, [$e->[6], $e->[3], $progress{$e->[5] // ''} // '进度未核实', $e->[8],
+                               $CLAIM{$ref} ? claim_cell($ref) : '未引用核验主张', $e->[4] // '-'];
+            }
+            if (@events) {
+                push @lines, '', kv_table(['日期', '催化', '进度', '事件来源', '进度证据', '下一观测点'], @events);
+            } else { push @lines, '', '催化：未登记（不代表已检索或没有事件）。' }
+
         }
         elsif ($n == 7) {
             my @rows = map { [ @{$_}[0 .. 5] ] } risks_rows($run);
@@ -361,6 +432,7 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
     my @uncov = grep { $cov{$_} eq '未覆盖' } @CATS;
     push @lines9, '', '覆盖范围：核验 ' . $tv . '；待证据假设 ' . (@waiting ? join(',', @waiting) : '无')
         . '；n.d. 或源不可用的事实 ' . ($nd + 0) . ' 项；既无发现也无覆盖的类别 ' . (@uncov ? join(',', @uncov) : '无');
+    push @lines9, '', '情绪与仓位：未覆盖（未取资金费率、未平仓量或情绪数据；不以价格强弱替代）。';
     my @stages = map { [ ($_->[0] // ''), ($_->[1] // '') ] } read_tsv("$run/state.tsv");
     push @lines9, '', kv_table(['阶段', '状态'], @stages);
     push @lines9, '', kv_table(['类别', '状态', '说明', '来源', '严重度', '所影响的论点'],
@@ -497,12 +569,28 @@ sub check_band { # every scenario a signpost, the rating word on its own band (g
     for my $r (current_of_type('scenario')) {
         push @out, "情景 $r->[0] 没有路标" unless $has_sign{ $r->[0] };
     }
+    if ($FACT{valuation_window_days}) {
+        my $target = $FACT{tp_target} ? num_of($FACT{tp_target}[1]) : undef;
+        my $which = $FACT{tp_selected_method} ? $FACT{tp_selected_method}[1] : '';
+        if (defined $target || $which =~ /\A[12]\z/) {
+            my $key = "tp_method$which";
+            my $expected = $which =~ /\A[12]\z/ && $FACT{$key} ? num_of($FACT{$key}[1]) : undef;
+            push @out, '目标价与所采用方法不一致' unless defined $target && defined $expected && $target == $expected;
+        }
+        my ($ruling) = reverse current_of_type('ruling');
+        if (my $adopted = adopted_ruling_id()) {
+            push @out, '目标价与裁定选用方法不一致' unless $ruling && $ruling->[0] eq $adopted && $ruling->[5] eq $which;
+        }
+    }
     my ($rating) = reverse current_of_type('rating');
     if ($rating) {
         my $text = $rating->[3] // '';
         if ($text !~ /\A无法评级/) {
             if ($text =~ /\A(买入|增持|中性|减持)（目标空间 (-?[0-9]+(?:\.[0-9]+)?)%）/) {
                 my ($word, $space) = ($1, $2 + 0);
+                my $up = $FACT{upside_base} ? num_of($FACT{upside_base}[1]) : undef;
+                push @out, '评级目标空间与账本 upside_base 不一致'
+                    if $FACT{valuation_window_days} && (!defined $up || $up != $space);
                 my $band = $space > 15 ? '买入' : $space >= 5 ? '增持' : $space >= -5 ? '中性' : '减持';
                 push @out, "评级与评级带不一致（$rating->[0] 写 $word，目标空间 $space% 落在 $band 带）"
                     unless $word eq $band;
