@@ -39,7 +39,10 @@ case "$sub" in
             empty) exit 0 ;;
             gate) echo "VERIFY GATE: 1 claim(s) on the verify list lack a verdict" >&2; exit 3 ;;
             crash) echo "stub: export exploded" >&2; exit 2 ;;
-            signal) kill -TERM $$ ;;
+            # SIGKILL and not SIGTERM: a non-interactive shell inherits an ignored SIGTERM as ignored, so a
+            # stub that dies of SIGTERM under such a harness survives and the export looks like a
+            # successful empty run. SIGKILL cannot be ignored, so the death is the same in every harness.
+            signal) kill -KILL $$ ;;
         esac ;;
     *) exit 2 ;;
 esac
@@ -168,14 +171,13 @@ cr_run bash "$ctl" verify "$RUN_ID"
 cr_eq "a crashing export keeps its exit code and first line too" \
     "源不可用（导出失败：退出码 2：stub: export exploded）" \
     "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
-# an entry killed by a signal is a failure too, and the reason names the signal. What this pins is the
-# reason: here the shell reports the death as exit code 143, so the exit code alone already fails the
-# export; where a shell passes the signal through, run_entry maps it to the same 128 + signal
+# an entry killed by a signal is a failure too, and the reason names the signal. The exit code alone
+# already fails the export (128 + signal), so what this pins is the reason
 export STUB_VMODE=signal
 cr_run bash "$ctl" verify "$RUN_ID"
 cr_rc "an export killed by a signal still exits 0" 0
 cr_eq "a signalled export is booked as an export failure naming the signal" \
-    "源不可用（导出失败：退出码 143：被信号终止（信号 15），没有输出）" \
+    "源不可用（导出失败：退出码 137：被信号终止（信号 9），没有输出）" \
     "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
 export STUB_VMODE=ok
 
