@@ -8,7 +8,7 @@
 # Registers one judgment row (judgments.tsv, pipeline.md §1) or runs the thesis stage's gate. Every cited
 # claim or fact must already exist; a refusal writes nothing. The gate: every active thesis needs a
 # signpost (观测量、阈值、时点) and — while the verdict is ok — at least one 已确认 claim among its
-# citations; without a catalyst the gate writes one 检索范围内未发现 row; a dropped thesis (状态
+# citations; without a catalyst the gate writes one 未登记催化 row; a dropped thesis (状态
 # 已撤回（…）) stays in the table but counts for nothing. One write pass, one reseal per command.
 # Exit: 0 ok | 1 refused | 2 usage | 3 gate not met.
 use strict;
@@ -139,16 +139,29 @@ if ($action eq 'signpost') {
 }
 
 if ($action eq 'catalyst') {
-    my %o = opts_of(qw(--date --source --text --impact));
-    my ($date, $source, $text, $impact) = @o{qw(--date --source --text --impact)};
+    my %o = opts_of(qw(--date --source --text --impact --progress --evidence --observe));
+    my ($date, $source, $text, $impact, $progress, $evidence, $observe) = @o{qw(--date --source --text --impact --progress --evidence --observe)};
     refuse('催化缺日期或日期带制表符/换行，拒绝登记') if $date eq '' || has_break($date);
     refuse('催化缺来源或来源带制表符/换行，拒绝登记') if $source eq '' || has_break($source);
     refuse('催化缺事件文本或文本带制表符/换行，拒绝登记') if $text eq '' || has_break($text);
     usage_die("impact 只能是 high、medium 或 low: $impact\n")
         unless $impact eq 'high' || $impact eq 'medium' || $impact eq 'low';
     usage_die("date 只能是 YYYY-MM-DD: $date\n") if $date !~ /\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z/;
-    my ($id) = judgments_append($run, ['catalyst', '-', $text, '-', '-', '-', $date, $source, $impact,
-                                       '-', '-', utc_now()]);
+    $progress = 'unknown' if $progress eq '';
+    usage_die('progress 只能是 unknown、proposed、approved、executed 或 impact')
+        unless $progress =~ /\A(?:unknown|proposed|approved|executed|impact)\z/;
+    refuse('催化下一观测点带制表符/换行') if has_break($observe);
+    my %required = (approved => 'event_approval', executed => 'event_execution', impact => 'event_impact');
+    my %known = map { $_->[0] => $_ } claims_rows($run);
+    my $claim = $known{$evidence};
+    refuse('催化证据必须是已登记的主张编号') if $evidence ne '' && !$claim;
+    if (my $topic = $required{$progress}) {
+        refuse("催化进度 $progress 须引用已确认的 $topic 主张") unless $claim && ($claim->[5] // '') eq '已确认'
+            && (($claim->[1] // '') eq $topic || ($progress eq 'executed' && ($claim->[1] // '') eq 'buyback_execution'));
+        refuse('催化事件文本须与该进度的已确认主张原文一致') unless ($claim->[2] // '') eq $text;
+    }
+    my ($id) = judgments_append($run, ['catalyst', '-', $text, $observe || '-', $progress, '-', $date, $source, $impact,
+                                       $evidence || '-', '-', utc_now()]);
     reseal($run);
     print "$id\n";
     exit 0;
@@ -196,9 +209,9 @@ if ($action eq 'gate') {
         exit 3;
     }
 
-    # no catalyst at all: the gate writes one 检索范围内未发现 row in their place
+    # no catalyst at all: the gate writes one 未登记催化 row in their place
     unless (grep { ($_->[1] // '') eq 'catalyst' } @rows) {
-        judgments_append($run, ['catalyst', '-', '检索范围内未发现', '-', '-', '-', '-', '闸门', '-', '-', '-', utc_now()]);
+        judgments_append($run, ['catalyst', '-', '未登记催化（不代表已检索）', '-', '-', '-', '-', '闸门', '-', '-', '-', utc_now()]);
     }
     state_set($run, 'thesis', 'done');
     reseal($run);

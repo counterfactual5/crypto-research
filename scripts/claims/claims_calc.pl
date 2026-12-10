@@ -9,7 +9,7 @@ use warnings;
 use Ledger qw(claims_rows claims_append reseal);
 
 my $usage = <<'EOF';
-usage: claims_calc.pl <run dir> add --topic <inflation|unlocks|value_capture> --text "<主张>" --source "<来源>" [--date <YYYY-MM 或 YYYY-MM-DD>] [--note "<备注>"]
+usage: claims_calc.pl <run dir> add --topic <inflation|unlocks|value_capture|buyback_execution|event_approval|event_execution|event_impact> --text "<主张>" --source "<来源>" [--date <YYYY-MM 或 YYYY-MM-DD>] [--note "<备注>"]
        claims_calc.pl <run dir> list
 EOF
 
@@ -41,8 +41,8 @@ while (@ARGV) {
     else { usage_die() }
 }
 
-usage_die("topic is not one of inflation, unlocks, value_capture: $topic\n")
-    unless $topic eq 'inflation' || $topic eq 'unlocks' || $topic eq 'value_capture';
+usage_die("unknown claim topic: $topic\n")
+    unless $topic =~ /\A(?:inflation|unlocks|value_capture|buyback_execution|event_approval|event_execution|event_impact)\z/;
 refuse('主张文本为空或带制表符/换行，拒绝登记') if $text eq '' || has_break($text);
 refuse('主张缺来源或来源带制表符/换行，拒绝登记') if $source eq '' || has_break($source);
 refuse('备注带制表符或换行，拒绝登记') if has_break($note);
