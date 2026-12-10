@@ -8,7 +8,7 @@ use warnings;
 use Exporter qw(import);
 use Ledger qw(utc_from_epoch);
 use Fetch qw(fetch fetch_json);
-our @EXPORT_OK = qw(tvl_probe chart_points);
+our @EXPORT_OK = qw(tvl_probe chart_points window_sum);
 
 sub num_of { # a JSON scalar -> a number, undef when it is not one
     my ($v) = @_;
@@ -49,18 +49,33 @@ sub chart_points { # <run dir> <slug> <dataType> <raw name> -> {class, vals, as_
         return { class => 'not_found', vals => undef, as_of => undef, endpoint => $endpoint, url => $url,
                  reason => '检索范围内未发现（响应无 totalDataChart）' };
     }
-    my (@v, $last_ep, $bad);
+    my (@v, @days, $last_ep, $bad);
     for my $p (@$chart) {
         if (ref($p) ne 'ARRAY' || @$p < 2
             || !defined num_of($p->[0]) || !defined num_of($p->[1])) { $bad = 1; last }
         push @v, num_of($p->[1]);
         $last_ep = num_of($p->[0]);
+        push @days, int($last_ep / 86_400);
     }
     if ($bad) {
         return { class => 'not_found', vals => undef, as_of => undef, endpoint => $endpoint, url => $url,
                  reason => '检索范围内未发现（totalDataChart 的点不是 [unix 秒, 数值]）' };
     }
-    return { class => 'ok', vals => \@v, as_of => utc_from_epoch($last_ep), endpoint => $endpoint, url => $url, reason => '' };
+    return { class => 'ok', vals => \@v, days => \@days, as_of => utc_from_epoch($last_ep), endpoint => $endpoint, url => $url, reason => '' };
+}
+
+sub window_sum { # a window is consecutive UTC days, not just N points
+    my ($p, $n) = @_;
+    return (undef, $p->{reason}) unless defined $p->{vals};
+    my $len = @{ $p->{vals} };
+    return (undef, "历史不足（现有 $len 天，需要 $n 天）") if $len < $n;
+    my $sum = 0;
+    for my $i ($len - $n .. $len - 1) {
+        return (undef, "历史不足（最近 $n 天的 UTC 日点不连续或重复）")
+            if $i > $len - $n && $p->{days}[$i] != $p->{days}[$i - 1] + 1;
+        $sum += $p->{vals}[$i];
+    }
+    return ($sum, '');
 }
 
 1;

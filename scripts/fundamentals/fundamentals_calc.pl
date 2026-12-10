@@ -9,7 +9,7 @@ use strict;
 use warnings;
 use JSON::PP ();
 use Ledger qw(table_get table_upsert state_get state_set facts_rows claims_rows claims_append write_atomic reseal utc_now);
-use DefiLlama qw(tvl_probe chart_points);
+use DefiLlama qw(tvl_probe chart_points window_sum);
 
 my $usage = "usage: fundamentals_calc.pl <run dir> [--llama <slug> --basis <basis>]\n"
           . "       fundamentals_calc.pl <run dir> --done\n";
@@ -62,7 +62,7 @@ if ($opt_done) {
         unless defined $st && ($st eq 'script' || $st eq 'done');
 
     # every item of pipeline §5 is a value or an n.d. with a reason
-    my @need = qw(circ_supply total_supply max_supply tvl fees_30d fees_1y revenue_30d revenue_1y non_circulating);
+    my @need = qw(circ_supply total_supply max_supply tvl fees_30d fees_90d fees_1y revenue_30d revenue_90d revenue_1y holders_revenue_30d holders_revenue_90d holders_revenue_1y non_circulating);
     my @missing;
     for my $k (@need) {
         my $r = fact_row($k);
@@ -132,27 +132,17 @@ else {
 }
 
 for my $pair (['fees', 'llama_fees', 'dailyFees', '协议费用（毛费用）'],
-              ['revenue', 'llama_revenue', 'dailyRevenue', '协议收入']) {
+              ['revenue', 'llama_revenue', 'dailyRevenue', '协议收入'],
+              ['holders_revenue', 'llama_holders_revenue', 'dailyHoldersRevenue', '持币人收入（提供方口径，非回购成交）']) {
     my ($name, $raw, $dt, $koujing) = @$pair;
     my $p = chart_points($run, $slug, $dt, $raw);
     my $ep = $p->{endpoint};
-    my ($vals, $reason) = ($p->{vals}, $p->{reason});
-    my $asof = defined $p->{as_of} ? $p->{as_of} : $NOW;
-    for my $w (['30d', 30], ['1y', 365]) {
+    my $asof = $p->{as_of} // $NOW;
+    for my $w (['30d', 30], ['90d', 90], ['1y', 365]) {
         my ($suf, $need) = @$w;
-        if (!defined $vals) {
-            push @rows, [$name . '_' . $suf, 'n.d.', 'USD', 'DefiLlama', $ep, $asof, $NOW, $reason];
-        }
-        elsif (@$vals >= $need) {
-            my $sum = 0;
-            $sum += $_ for @$vals[-$need .. -1];
-            push @rows, [$name . '_' . $suf, $sum, 'USD', 'DefiLlama', $ep, $asof, $NOW,
-                         "inputs: $ep 的 totalDataChart 末尾 $need 天之和；口径：$koujing"];
-        }
-        else {
-            push @rows, [$name . '_' . $suf, 'n.d.', 'USD', 'DefiLlama', $ep, $asof, $NOW,
-                         '历史不足（现有 ' . scalar(@$vals) . " 天，需要 $need 天）"];
-        }
+        my ($sum, $why) = window_sum($p, $need);
+        push @rows, ["${name}_$suf", defined $sum ? $sum : 'n.d.', 'USD', 'DefiLlama', $ep, $asof, $NOW,
+                     defined $sum ? "inputs: $ep 的 totalDataChart 末尾 $need 天之和；口径：$koujing" : $why];
     }
 }
 
