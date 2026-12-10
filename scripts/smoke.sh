@@ -111,7 +111,9 @@ thesis_registered() {
 }
 valuation_registered() {
     local b
-    step assumption "$run_id" add --key supply_12m --value 1.1 --basis "$NOTE"
+    # supply_12m is a token count, the denominator of both methods (references/valuation.md 四个假设);
+    # a ratio here divides the implied market caps by 1.1 and the target price comes out in billions of USD
+    step assumption "$run_id" add --key supply_12m --value 260000000 --basis "$NOTE"
     step assumption "$run_id" add --key revenue_growth --value 30 --basis "$NOTE" # +30%: far enough from method 1 to need the canned ruling
     step assumption "$run_id" add --key holder_share --value 50 --basis "$NOTE"
     step assumption "$run_id" add --key discount_rate --value 0.1 --basis "$NOTE"

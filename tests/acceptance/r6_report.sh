@@ -459,10 +459,10 @@ p4_forged() {
     check_eq "P4 去掉情景路标后 --done 退出 3" 3 "$CR_RC"
     check_re "P4 闸门点名缺路标的情景" '情景 b03 没有路标' "$CR_OUT"
     cp -p "$orig_j" "$f"
-    # a rating word that contradicts its own space: the current rating row is the one still marked
-    # 草稿，待分析师确认 — the walk superseded earlier ratings, so neither the id nor the row's
+    # a rating word that contradicts its own space: the current rating row is the one nothing superseded
+    # (its 状态 cell is '-') — the walk superseded earlier ratings, so neither the id nor the row's
     # position in the table is stable
-    perl -pi -e 'if (/rating\t/ && /草稿，待分析师确认/) { s/(买入|增持|中性|减持)（目标空间 ([^%）]+)%）/ my $x = $2 + 0; my $band = $x > 15 ? "买入" : $x >= 5 ? "增持" : $x >= -5 ? "中性" : "减持"; my $w = $band eq "买入" ? "减持" : "买入"; "$w（目标空间 $2%）" /e }' "$f"
+    perl -pi -e 'if (/^v[0-9][0-9]\trating\t/ && (split /\t/)[11] eq "-") { s/(买入|增持|中性|减持)（目标空间 ([^%）]+)%）/ my $x = $2 + 0; my $band = $x > 15 ? "买入" : $x >= 5 ? "增持" : $x >= -5 ? "中性" : "减持"; my $w = $band eq "买入" ? "减持" : "买入"; "$w（目标空间 $2%）" /e }' "$f"
     perl "$WORK/reseal.pl" "$dir" write > /dev/null
     cr report "$RUN" --done
     check_eq "P4 评级档位与目标空间不一致时 --done 退出 3" 3 "$CR_RC"
