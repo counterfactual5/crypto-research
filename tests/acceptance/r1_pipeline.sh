@@ -368,6 +368,10 @@ put("klines_hypeusdt.json", klines_doc(@akl));
 put("klines_btcusdt.json", klines_doc(@bkl));
 put("llama_coingecko_hyperliquid.json", {coins => {"coingecko:hyperliquid" => {symbol => "HYPE", price => $c{llama}, timestamp => $t_run, confidence => 0.99}}});
 put("llama_coingecko_bitcoin.json", {coins => {"coingecko:bitcoin" => {symbol => "BTC", price => $c{btc_ll}, timestamp => $t_run, confidence => 0.99}}});
+# the market-wide Fear and Greed answer: thirty readings, one a day, the running day first and the highest
+put("fng.json", {name => "Fear and Greed Index", metadata => {error => undef},
+                 data => [map { {value => "$_", value_classification => ($_ < 25 ? "Extreme Fear" : "Fear"),
+                                timestamp => $d_run - $_ * $DAY, time_until_update => "0"} } 0 .. 29]});
 my @coins = ({id => "hyperliquid", name => "Hyperliquid", symbol => "hype", market_cap_rank => 10, thumb => ""},
              {id => "hypex", name => "HypeX", symbol => "hypex", market_cap_rank => 3100, thumb => ""},
              {id => "hypedragon", name => "Hype Dragon", symbol => "HDRG", market_cap_rank => 1400, thumb => ""});
@@ -506,7 +510,8 @@ PERL_SERIES
 #!/usr/bin/env bash
 # R1 fetch stub: <url> <outfile>. HTTP status on the first line of stdout and exit 0 whenever there is a response (a
 # non-2xx one too); non-zero exit when there is no response. $STUB_FX is the fixture directory of the scenario and
-# $STUB_FAIL the endpoints that are down: ticker klines (Binance), search coin chart simple (CoinGecko), llama (coins.llama.fi).
+# $STUB_FAIL the endpoints that are down: ticker klines (Binance), search coin chart simple (CoinGecko), llama (coins.llama.fi),
+# fng (Alternative.me).
 set -u
 url="$1"; out="$2"
 fail=" ${STUB_FAIL:-} "
@@ -537,6 +542,8 @@ case "$host" in
             /api/v3/coins/*/market_chart) down chart "CoinGecko market_chart"; serve 200 "chart_$(printf '%s' "$path" | cut -d/ -f5).json" ;;
             /api/v3/coins/*) down coin "CoinGecko coins/{id}"; serve 200 "coin_$(printf '%s' "$path" | cut -d/ -f5).json" ;;
         esac ;;
+    api.alternative.me)
+        case "$path" in /fng/) down fng "Alternative.me"; serve 200 "fng.json" ;; esac ;;
     coins.llama.fi)
         case "$path" in
             /prices/current/*)

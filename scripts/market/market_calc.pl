@@ -113,6 +113,7 @@ my $f_chartb = fetch_json($run, 'coingecko_chart_btc', "https://api.coingecko.co
 my $f_kl     = fetch_json($run, 'binance_klines',     "https://api.binance.com/api/v3/klines?symbol=$sym&interval=1d&limit=1000");
 my $f_klb    = fetch_json($run, 'binance_klines_btc', "https://api.binance.com/api/v3/klines?symbol=$BTC_SYMBOL&interval=1d&limit=1000");
 my $f_llama  = fetch_json($run, 'llama_prices',       "https://coins.llama.fi/prices/current/coingecko:$cg_id,coingecko:$BTC_CG_ID");
+my $f_fng    = fetch_json($run, 'fear_greed',         "https://api.alternative.me/fng/?limit=30");
 
 # ---------------------------------------------------------------- raw rows
 
@@ -403,6 +404,84 @@ else {
     my $reason = $cl_rows ? $bc_reason : $cl_reason;
     push @rows, derived_nd('beta_90d', '-', $reason);
     push @rows, derived_nd('corr_90d', '-', $reason);
+}
+
+# ---------------------------------------------------------------- the market's sentiment (pipeline §4)
+
+# The Fear and Greed Index is the whole crypto market's, one reading a UTC day, and much of it is price and
+# volume: it is booked for a short-term observation and no valuation reads it. A reading is picked by its
+# calendar day and never by its place in the answer, so a day the source skipped leaves 历史不足 instead of
+# letting a neighbour's reading stand in for it.
+{
+    my ($src, $ep) = ('Alternative.me', '/fng/');
+    my $note = '全市场情绪（0 极度恐惧到 100 极度贪婪），不是本资产的情绪；输入含价格与成交，与价格类指标不独立；不进估值与评级';
+    my $bad_value = '检索范围内未发现（读数不是 0 到 100 的数）';
+    my @tried = ([$src, $ep]);
+    my $data = $f_fng->{class} eq 'ok' && ref($f_fng->{doc}) eq 'HASH' && ref($f_fng->{doc}{data}) eq 'ARRAY'
+             ? $f_fng->{doc}{data} : undef;
+    my ($answer, $n, $unplaced) = ($data ? 1 : 0, 0, 0);
+    my %by_day;
+    if ($data) {
+        for my $d (@$data) {
+            next unless ref($d) eq 'HASH';
+            $n++;
+            my $ts = num($d->{timestamp});
+            unless (defined $ts && $ts > 0 && $ts == int($ts)) { $unplaced++; next }
+            my $v = num($d->{value});
+            my $class = defined $d->{value_classification} && !ref($d->{value_classification}) ? $d->{value_classification} : '';
+            $by_day{ int($ts / 86_400) } = [$v, $ts, $class, !defined $v || $v < 0 || $v > 100];
+        }
+    }
+    my @days = sort { $b <=> $a } keys %by_day; # newest first
+    my $no_answer = !$answer ? $f_fng->{reason}
+                  : !@days  ? ($n ? '检索范围内未发现（读数都没有可用的时间）' : '检索范围内未发现（响应无 data）') : '';
+    my ($latest, $lday) = @days ? ($by_day{ $days[0] }, $days[0]) : (undef, undef);
+
+    if ($no_answer) { push @rows, nd_row('fear_greed', '点', \@tried, $no_answer) }
+    elsif ($latest->[3]) { push @rows, nd_row('fear_greed', '点', \@tried, $bad_value) }
+    else { push @rows, row('fear_greed', $latest->[0], '点', $src, $ep, utc_from_epoch($latest->[1]), $note) }
+
+    my $class_reason = $no_answer || $latest->[3] ? ($no_answer || $bad_value)
+                     : $latest->[2] eq '' ? '检索范围内未发现（响应无 value_classification）' : '';
+    if ($class_reason ne '') { push @rows, nd_row('fear_greed_class', '档', \@tried, $class_reason) }
+    else { push @rows, row('fear_greed_class', $latest->[2], '档', $src, $ep, utc_from_epoch($latest->[1]), '提供方的档位原文') }
+
+    # a window that ends at the latest reading: how many of its days have no reading
+    my $unplaced_note = "检索范围内未发现（有 $unplaced 个读数没有可用的时间）";
+
+    my ($r7, $r7_reason) = (undef, $no_answer);
+    if ($r7_reason eq '' && $unplaced) { $r7_reason = $unplaced_note }
+    elsif ($r7_reason eq '' && !exists $by_day{ $lday - 7 }) {
+        my $miss = grep { !exists $by_day{ $lday - $_ } } 0 .. 7;
+        $r7_reason = "历史不足（现有 $n 个读数，最近 8 天缺 $miss 天）";
+    }
+    elsif ($r7_reason eq '') {
+        my $d = $by_day{ $lday - 7 };
+        $d->[3] ? ($r7_reason = $bad_value) : ($r7 = $d);
+    }
+    if ($r7) { push @rows, row('fear_greed_7d_ago', $r7->[0], '点', $src, $ep, utc_from_epoch($r7->[1]), "inputs: $src 读数里最新一天向前第 7 天") }
+    else { push @rows, nd_row('fear_greed_7d_ago', '点', \@tried, $r7_reason) }
+
+    my ($chg, $chg_reason) = (undef, $no_answer);
+    $chg_reason = $bad_value if $chg_reason eq '' && $latest && $latest->[3];
+    $chg_reason = $r7_reason if $chg_reason eq '' && !$r7;
+    if ($chg_reason eq '') { push @rows, derived('fear_greed_chg_7d', $latest->[0] - $r7->[0], '点', 'inputs: fear_greed,fear_greed_7d_ago') }
+    else { push @rows, derived_nd('fear_greed_chg_7d', '点', $chg_reason) }
+
+    my ($avg, $avg_reason) = (undef, $no_answer);
+    $avg_reason = $unplaced_note if $avg_reason eq '' && $unplaced;
+    if ($avg_reason eq '') {
+        my ($miss, $bad) = (0, 0);
+        for my $d ($lday - 29 .. $lday) {
+            if (!exists $by_day{$d}) { $miss++ }
+            elsif ($by_day{$d}[3]) { $bad++ }
+        }
+        if ($bad) { $avg_reason = '检索范围内未发现（最近 30 个读数里有不是 0 到 100 的数）' }
+        elsif ($miss) { $avg_reason = "历史不足（现有 $n 个读数，最近 30 天缺 $miss 天）" }
+        else { $avg = mean(map { $by_day{$_}[0] } $lday - 29 .. $lday) }
+    }
+    if (defined $avg) { push @rows, derived('fear_greed_avg_30d', $avg, '点', 'inputs: 恐惧与贪婪读数里最新一天与它之前的 29 天') }
+    else { push @rows, derived_nd('fear_greed_avg_30d', '点', $avg_reason) }
 }
 
 # ---------------------------------------------------------------- write once, reseal once
