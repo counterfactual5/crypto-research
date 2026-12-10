@@ -17,7 +17,7 @@
 | Binance | `/api/v3/klines?symbol=…USDT&interval=1d&limit=1000` | 日线 OHLCV | 200 | 约 37 KB（200 根） | 根数受上线时间限制，见第 3 节 |
 | DefiLlama | `coins.llama.fi/prices/current/coingecko:{id}` | 最新价 | 200 | 约 120 B | 第三价源，带时间戳与置信度 |
 | DefiLlama | `coins.llama.fi/prices/current/{chain}:{address}` | 合约地址的最新价 | 未测 | — | 基本面阶段需要时再测 |
-| Alternative.me | `/api/v3/fng/` | 恐惧贪婪指数 | 200 | 约 0.2 KB | 旧取数 skill 的领地，本 skill 不取 |
+| Alternative.me | `/fng/?limit=30` | 恐惧与贪婪指数（最新 30 天） | 200 | 约 3 KB | 2026-12-10 实测；路径是 `/fng/`，`/api/v3/fng/` 是 404。单源，没有备选；见第 3 节 |
 | Hyperliquid | `POST api.hyperliquid.xyz/info`，`{"type":"metaAndAssetCtxs"}` | 各资产的资金费、未平仓合约、标记价 | 200 | 约 73 KB | 后续阶段用 |
 
 ## 2. 基本面与估值（后续阶段用）
@@ -48,6 +48,7 @@
 - 大响应：`/protocol/{slug}` 11 MB、`/protocols` 9.8 MB、`/summary/fees/{slug}` 约 72 万字节。取数脚本要先把 JSON 解析成需要的那几列再落盘，原始响应留在 `raw/`。
 - CoinGecko 的免密钥请求会限流：2026-12-08T19:56Z 一次冒烟（同一天内已连续跑过几次）里 `/api/v3/simple/price` 与日线接口回 HTTP 429。流水线按设计处理——两个现价行记 `n.d.` 加 `源不可用（HTTP 429）`，日线改用 Binance klines（76 根），窗口不够的项记 `n.d.` 加 `历史不足`，现价由剩下两个源得出；同一时刻 `/api/v3/coins/{id}` 仍有响应。免密钥连跑不是一个可靠的取样方式，隔开再跑。
 - CoinPaprika 免密钥档：每月 2 万次按 IP 计、每秒 10 次、覆盖 2000 个资产、只限个人用途（商用从 $99/月起），每个响应带 `ratelimit-limit` 与 `ratelimit-remaining`（2026-12-10 实测 `uni-uniswap` 时 remaining 17943）。同一时刻它给 UNI 的市值是 2 390 286 974，CoinGecko 给 2 384 759 063，相差 0.23%，在 5% 的双源阈值内；它的完全稀释估值要自己算（价格 × 总量），按测算行入账。`/v1/search?q=` 会 301 到 `/v1/search/?q=`，取数命令带 `-L` 所以无感，但直接 curl 要跟跳转。按名称搜出来的 id 有歧义（搜 `aave` 给的是 `aave-new`），所以备用源的 id 由登记同业的人显式给出，不按符号猜。
+- Alternative.me 的恐惧与贪婪指数：路径是 `https://api.alternative.me/fng/?limit=N`，`/api/v3/fng/` 是 404（2026-12-10 实测，本文件此前记的那个路径是错的）。`limit=40` 与 `limit=31` 都返回所要的个数，一日一个读数（`data[].value` 是字符串，`timestamp` 是当天 00:00 UTC 的 unix 秒，`value_classification` 是提供方的档位原文）；那天最新读数是 5、Extreme Fear。
 
 ## 4. 联网冒烟记录
 
