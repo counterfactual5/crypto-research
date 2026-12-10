@@ -89,11 +89,29 @@ echo "运行 $run_id（临时家目录 $home）"
 
 c_inf=""; c_vc=""; supplied=""; ruled=""
 has() { case " $supplied " in *" $1 "*) return 0 ;; esac; return 1; }
+paprika_id() { # <CoinGecko id> -> the CoinPaprika id of the same coin, empty when the table has none
+    # the two id spaces differ (ldo-lido-dao is neither the symbol nor CoinGecko's id), so this table is
+    # checked by hand against /v1/tickers/<id>; deriving it from the symbol or the CoinGecko id is a guess
+    case "$1" in
+        uniswap)  echo uni-uniswap ;;
+        aave)     echo aave-new ;;
+        lido-dao) echo ldo-lido-dao ;;
+    esac
+}
 peers_registered() { # a peer the data sources do not know is reported and left out: the valuation goes on without it
-    local pair out rc
+    local pair out rc cg pap
     for pair in "${peer_list[@]}"; do
-        out="$(ctl peer "$run_id" add --coingecko "${pair%%:*}" --llama "${pair#*:}" --basis "$NOTE" 2>&1)"; rc=$?
+        cg="${pair%%:*}"; pap="$(paprika_id "$cg")"
+        out="$(ctl peer "$run_id" add --coingecko "$cg" --llama "${pair#*:}" --basis "$NOTE" 2>&1)"; rc=$?
         printf '%s\n' "$out"
+        # a day that ran the smoke twice answers 429 on the free CoinGecko tier; the backup source is read only
+        # then (peer add --paprika is ignored while /coins/markets answers), and its rows say CoinPaprika in the
+        # source column with a derived FDV, which is the mix the valuation's row-level source column exists for
+        if [[ "$rc" -ne 0 && -n "$pap" ]]; then
+            echo "同业 $cg 在 CoinGecko 上没成（退出码 $rc），改用 CoinPaprika 备用源 $pap 重试"
+            out="$(ctl peer "$run_id" add --coingecko "$cg" --llama "${pair#*:}" --basis "$NOTE" --paprika "$pap" 2>&1)"; rc=$?
+            printf '%s\n' "$out"
+        fi
         [[ "$rc" -eq 0 ]] || echo "同业 $pair 没有登记上（退出码 $rc）：取不到的同业数据记 n.d. 或 源不可用；一个同业都登记不上时估值阶段过不去，冒烟在那里停"
     done
 }
