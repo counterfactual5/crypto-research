@@ -31,11 +31,17 @@ url="$1"; out="$2"
 case "${FSTUB_MODE:-ok}" in
     down) exit 1 ;;
     nonnumber) printf '%s\n' 200; printf '%s' 'definitely not a number' > "$out"; exit 0 ;;
+    holders429) case "$url" in *dailyHoldersRevenue) printf '%s\n' 429; printf '%s' '{}' > "$out"; exit 0 ;; esac ;;
+    holdersmissing) case "$url" in *dailyHoldersRevenue) printf '%s\n' 200; printf '%s' '{}' > "$out"; exit 0 ;; esac ;;
     tvl404) case "$url" in *api.llama.fi/tvl/*) printf '%s\n' 404; printf '%s' '{"error":1}' > "$out"; exit 0 ;; esac ;;
 esac
 case "$url" in
     *api.llama.fi/tvl/hyperliquid) printf '%s\n' 200; cat "$FSTUB_FX/tvl_hyperliquid.json" > "$out"; exit 0 ;;
     *"summary/fees/hyperliquid?dataType=dailyFees") printf '%s\n' 200; cat "$FSTUB_FX/fees_hyperliquid.json" > "$out"; exit 0 ;;
+    *"summary/fees/hyperliquid?dataType=dailyHoldersRevenue")
+        printf '%s\n' 200
+        perl -MJSON::PP -e 'print encode_json({totalDataChart => [map { [1_700_000_000 + $_ * 86_400, 0] } 0 .. 364]})' > "$out"
+        exit 0 ;;
     *"summary/fees/hyperliquid?dataType=dailyRevenue") printf '%s\n' 200; cat "$FSTUB_FX/revenue_hyperliquid.json" > "$out"; exit 0 ;;
 esac
 printf '%s\n' 404
@@ -208,3 +214,22 @@ cr_run bash "$ctl" help
 cr_rc "help exits 0" 0
 cr_out "help lists fundamentals" 'crypto_research_ctl\.sh fundamentals '
 cr_out "help lists claim" 'crypto_research_ctl\.sh claim '
+
+for mode in ok holdersmissing holders429; do
+    cr_run bash "$ctl" init "持币人收入：$mode" --asset HYPE
+    RID="$CR_OUT"; d="$home/$RID"; seed_supply "$d"
+    export FSTUB_MODE="$mode"
+    cr_run bash "$ctl" fundamentals "$RID" --llama hyperliquid --basis "协议页"
+    cr_rc "holder window is booked ($mode)" 0
+    if [[ "$mode" == ok ]]; then
+        cr_eq "a reported zero is not missing" 0 "$(col "$d" holders_revenue_90d 2)"
+        cr_eq "35 fee observations cannot be a 90-day sum" n.d. "$(col "$d" fees_90d 2)"
+    else
+        cr_eq "holder window stays missing ($mode)" n.d. "$(col "$d" holders_revenue_30d 2)"
+        if [[ "$mode" == holders429 ]]; then
+            cr_has "rate-limit reason remains a source failure" "$d/facts.tsv" '^holders_revenue_30d.*源不可用.*429'
+        else
+            cr_has "missing JSON field remains not found" "$d/facts.tsv" '^holders_revenue_30d.*检索范围内未发现.*totalDataChart'
+        fi
+    fi
+done
