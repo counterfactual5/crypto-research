@@ -412,7 +412,7 @@ t1_happy_path() {
     check_eq "T1 登记催化打印编号" "e01" "$(last_line "$CR_OUT")"
     cr catalyst "$RUN" add --date 2026-12-18 --source "https://docs.example/fomc" --text "$EV2" --impact medium
     check_eq "T1 登记第二条催化退出 0" 0 "$CR_RC"
-    check_jrow "T1 e01 这一行照登记的样子入账" "$f" e01 "catalyst${TAB}-${TAB}$EV1${TAB}-${TAB}-${TAB}-${TAB}2027-01-15${TAB}https://docs.example/unlock${TAB}high${TAB}-${TAB}-"
+    check_jrow "T1 e01 这一行照登记的样子入账" "$f" e01 "catalyst${TAB}-${TAB}$EV1${TAB}-${TAB}unknown${TAB}-${TAB}2027-01-15${TAB}https://docs.example/unlock${TAB}high${TAB}-${TAB}-"
     cr thesis "$RUN" drop --thesis t03 --reason "引用的主张没有核验通过"
     check_eq "T1 撤回论点退出 0" 0 "$CR_RC"
     check_eq "T1 撤回的论点留在账本里，状态写明原因" "已撤回（引用的主张没有核验通过）" "$(jcol "$f" t03 12)"
@@ -533,7 +533,7 @@ t3_absent() {
     check_has "T3 完成时连同原因再打印核验源不可用" "核验源不可用" "$CR_OUT"
     check_has "T3 完成时的原因写明未装" "未装 research" "$CR_OUT"
     check_eq "T3 state.tsv 记着论点阶段完成" "done" "$(srow "$f" thesis)"
-    check_eq "T3 一条催化都没有时闸门代写检索范围内未发现" "检索范围内未发现" "$(jrows "$f" catalyst | cut -f4)"
+    check_eq "T3 未登记催化时不冒充检索结果" "未登记催化（不代表已检索）" "$(jrows "$f" catalyst | cut -f4)"
     check_eq "T3 代写的催化只有一行" 1 "$(jrows "$f" catalyst | grep -c .)"
     check_judgments "T3" "$f"
     do_next

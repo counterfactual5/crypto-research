@@ -186,8 +186,8 @@ cr_run bash "$ctl" thesis "$RUN2" add --text "排放递减" --claims c01
 cr_run bash "$ctl" signpost "$RUN2" add --thesis t01 --observe "费用" --threshold "低于 1 亿" --at "月初"
 cr_run bash "$ctl" thesis "$RUN2" --done
 cr_rc "the gate without any catalyst still passes" 0
-cr_eq "the gate wrote exactly one 检索范围内未发现 catalyst" "1" "$(awk -F'\t' '$2 == "catalyst" && $4 == "检索范围内未发现" { n++ } END { print n + 0 }' "$RUN2_DIR/judgments.tsv")"
-cr_eq "the auto-written catalyst has an e id" "1" "$(awk -F'\t' '$2 == "catalyst" && $4 == "检索范围内未发现" { print ($1 ~ /^e[0-9][0-9]$/) ? 1 : 0; exit }' "$RUN2_DIR/judgments.tsv")"
+cr_eq "the gate wrote exactly one explicit not-searched catalyst" "1" "$(awk -F'\t' '$2 == "catalyst" && $4 == "未登记催化（不代表已检索）" { n++ } END { print n + 0 }' "$RUN2_DIR/judgments.tsv")"
+cr_eq "the auto-written catalyst has an e id" "1" "$(awk -F'\t' '$2 == "catalyst" && $4 == "未登记催化（不代表已检索）" { print ($1 ~ /^e[0-9][0-9]$/) ? 1 : 0; exit }' "$RUN2_DIR/judgments.tsv")"
 cr_eq "the auto-written catalyst has thirteen columns" "" "$(awk -F'\t' '$2 == "catalyst" && NF != 13 { print $1 }' "$RUN2_DIR/judgments.tsv")"
 
 # ---- tamper detection on judgments.tsv
