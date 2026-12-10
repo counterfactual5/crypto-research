@@ -224,6 +224,37 @@ sub kv_table { # <header words> <rows of cells> -> the lines of a pipe table
     return @lines;
 }
 
+my %FG_BAND = ('Extreme Fear' => '极度恐惧', Fear => '恐惧', Neutral => '中性', Greed => '贪婪', 'Extreme Greed' => '极度贪婪');
+sub fg_cell { # <key> [with band]: the reading cell of the sentiment table. A row the ledger does not hold
+    # (a run made before the reading existed) reads 未入账, an n.d. row carries its reason
+    my ($k, $with_band) = @_;
+    my $r = $FACT{$k};
+    return 'n.d.（未入账）' unless $r;
+    return 'n.d.（' . ($r->[7] // '') . '）' if $r->[1] eq 'n.d.';
+    my $v = $r->[1];
+    if ($with_band) {
+        my $c = $FACT{fear_greed_class};
+        $v .= '（' . ($FG_BAND{ $c->[1] } // $c->[1]) . '）' if $c && $c->[1] ne 'n.d.';
+    }
+    return $v;
+}
+sub fg_day { # <key> -> the UTC day of that reading, '-' when it has none
+    my ($k) = @_;
+    my $r = $FACT{$k};
+    return $r && $r->[1] ne 'n.d.' && ($r->[5] // '') =~ /\A(\d{4}-\d{2}-\d{2})/ ? $1 : '-';
+}
+sub sentiment_lines { # the chapter 4 block: the market's reading, and what it is not. The index is the whole
+    # crypto market's and is built from price, volume and the like, so it neither describes the asset nor
+    # stands apart from the table above it
+    return ('市场情绪：全市场的恐惧与贪婪指数（Alternative.me 口径，0 极度恐惧到 100 极度贪婪），不是本资产的情绪；'
+          . '它的输入含价格与成交，与上表不相互独立；只供观察，不进估值与评级。',
+            '', kv_table(['项', '读数', '截至日'],
+                ['最新读数', fg_cell('fear_greed', 1), fg_day('fear_greed')],
+                ['7 天前', fg_cell('fear_greed_7d_ago'), fg_day('fear_greed_7d_ago')],
+                ['较 7 天前的变化', fg_cell('fear_greed_chg_7d'), '-'],
+                ['近 30 天均值', fg_cell('fear_greed_avg_30d'), '-']));
+}
+
 sub scope_value { # <key> -> the value of that scope.tsv row, undef when absent
     my ($key) = @_;
     for my $r (read_tsv("$run/scope.tsv")) { return $r->[1] if ($r->[0] // '') eq $key }
@@ -318,6 +349,7 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
                 else { push @rows, [$k, $r->[1], $unit, '[测算]'] }
             }
             push @lines, '', kv_table(['项', '值', '单位', '出处'], @rows) if @rows;
+            push @lines, '', sentiment_lines();
         }
         elsif ($n == 5) {
             my $days = $FACT{valuation_window_days} ? $FACT{valuation_window_days}[1] : '';
@@ -432,7 +464,17 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
     my @uncov = grep { $cov{$_} eq '未覆盖' } @CATS;
     push @lines9, '', '覆盖范围：核验 ' . $tv . '；待证据假设 ' . (@waiting ? join(',', @waiting) : '无')
         . '；n.d. 或源不可用的事实 ' . ($nd + 0) . ' 项；既无发现也无覆盖的类别 ' . (@uncov ? join(',', @uncov) : '无');
-    push @lines9, '', '情绪与仓位：未覆盖（未取资金费率、未平仓量或情绪数据；不以价格强弱替代）。';
+    my $fg = $FACT{fear_greed};
+    if ($fg && $fg->[1] ne 'n.d.') { # the one sentiment reading the ledger holds; positioning is still not fetched
+        my $c = $FACT{fear_greed_class};
+        my $band = $c && $c->[1] ne 'n.d.' ? '，' . ($FG_BAND{ $c->[1] } // $c->[1]) : '';
+        push @lines9, '', '情绪与仓位：情绪只取全市场的恐惧与贪婪指数（最新读数 ' . $fg->[1] . $band . '，截至 '
+            . fg_day('fear_greed') . '；Alternative.me 口径，不是本资产的情绪）；资金费率与未平仓量未取，仓位未覆盖。';
+    }
+    {
+        my $why = $fg ? 'n.d.（' . ($fg->[7] // '') . '）' : '未入账';
+        push @lines9, '', '情绪与仓位：未覆盖（恐惧与贪婪指数' . $why . '）；未取资金费率、未平仓量；不以价格强弱替代。';
+    }
     my @stages = map { [ ($_->[0] // ''), ($_->[1] // '') ] } read_tsv("$run/state.tsv");
     push @lines9, '', kv_table(['阶段', '状态'], @stages);
     push @lines9, '', kv_table(['类别', '状态', '说明', '来源', '严重度', '所影响的论点'],
