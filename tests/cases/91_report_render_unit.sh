@@ -146,3 +146,29 @@ cr_run bash "$ctl" report "$RUN_ID"
 cr_rc "the card-less run renders exits 0" 0
 cr_eq "chapter 8 without a card is exactly the explanatory line" "1|（尚未登记执行卡）" \
     "$(chap "$RUN_DIR/REPORT.md" 8 | grep -c .)|$(chap "$RUN_DIR/REPORT.md" 8 | grep .)"
+
+# ---- the Fear and Greed reading: a ledger without it says so on every row; one with it lists the reading
+# (hand-worked: 5 against 12 seven days back is a change of -7) and says what the reading is not
+chap_has "a ledger without the reading lists the latest reading as n.d." 4 '^\| 最新读数 \| n\.d\.（未入账） \| - \|$'
+chap_has "a ledger without the reading lists the mean as n.d. too" 4 '^\| 近 30 天均值 \| n\.d\.（未入账） \| - \|$'
+chap_has "a ledger without the reading keeps sentiment uncovered in chapter 9" 9 '^情绪与仓位：未覆盖（恐惧与贪婪指数未入账）'
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    facts_upsert($run,
+        ["fear_greed", 5, "点", "Alternative.me", "/fng/", "2026-12-10T00:00:00Z", $TS, "全市场情绪"],
+        ["fear_greed_class", "Extreme Fear", "档", "Alternative.me", "/fng/", "2026-12-10T00:00:00Z", $TS, ""],
+        ["fear_greed_7d_ago", 12, "点", "Alternative.me", "/fng/", "2026-12-03T00:00:00Z", $TS, ""],
+        ["fear_greed_chg_7d", -7, "点", "测算", "-", $TS, $TS, ""],
+        ["fear_greed_avg_30d", 24.5, "点", "测算", "-", $TS, $TS, ""]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID"
+cr_rc "the run with a sentiment reading renders" 0
+chap_has "the latest reading renders with its band in Chinese and its day" 4 '^\| 最新读数 \| 5（极度恐惧） \| 2026-12-10 \|$'
+chap_has "the reading seven days back renders with its day" 4 '^\| 7 天前 \| 12 \| 2026-12-03 \|$'
+chap_has "the change against seven days back renders without a day" 4 '^\| 较 7 天前的变化 \| -7 \| - \|$'
+chap_has "the thirty-day mean renders without a day" 4 '^\| 近 30 天均值 \| 24\.5 \| - \|$'
+chap_has "chapter 4 says the reading is the market's and reaches no valuation" 4 '不是本资产的情绪.*不进估值与评级'
+chap_has "chapter 9 names the reading and keeps positioning uncovered" 9 '^情绪与仓位：情绪只取全市场的恐惧与贪婪指数（最新读数 5，极度恐惧，截至 2026-12-10；Alternative\.me 口径，不是本资产的情绪）；资金费率与未平仓量未取，仓位未覆盖。$'
