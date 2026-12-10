@@ -6,6 +6,10 @@
 # supersede, the scenario signpost row shape with its refusals, and the ruling refusal while the two
 # methods have no results. Expected values are hand-copied from the column table of
 # docs/design/pipeline.md §1. Offline: a stub fetch, no research entry.
+# The last section covers the fallback source: --paprika names a CoinPaprika id that is used only when
+# /coins/markets does not answer, with the FDV derived from price × total_supply. The one after it covers
+# the repeated form: several peers in one command, one /coins/markets request for all of them, and nothing
+# written unless every peer of the batch checks out.
 ctl="$(cr_root)/scripts/crypto_research_ctl.sh"
 tmp="$(cr_tmp)"
 home="$tmp/home"
@@ -17,13 +21,22 @@ cat > "$tmp/stub.sh" <<'STUB'
 # id without a fixture is left out of the answer, the way the live endpoint behaves), STUB_PEER_TVL
 # answers /tvl/peer-a, STUB_PEER_TVL_B answers /tvl/peer-b, STUB_PEER_CHART answers every summary
 # chart, STUB_PEER_MODE=down answers nothing (exit 1), STUB_PEER_LLAMA=down answers nothing only on
-# api.llama.fi.
+# api.llama.fi, STUB_PEER_CG=down answers nothing only on api.coingecko.com, STUB_PEER_PAPRIKA is the
+# body /v1/tickers answers with (an empty one answers {}).
 set -u
 url="$1"; out="$2"
+# STUB_PEER_LOG, when set, records every URL the code under test asks for (one line each)
+if [[ -n "${STUB_PEER_LOG:-}" ]]; then printf '%s\n' "$url" >> "$STUB_PEER_LOG"; fi
 case "${STUB_PEER_MODE:-ok}" in down) exit 1 ;; esac
 rest="${url#*://}"; host="${rest%%/*}"; rest="${rest#*/}"
 q=""; case "$rest" in *\?*) q="${rest#*\?}"; rest="${rest%%\?*}" ;; esac
 path="/$rest"
+if [[ "$host" == api.coingecko.com && "${STUB_PEER_CG:-ok}" == down ]]; then exit 1; fi
+if [[ "$host" == api.coinpaprika.com && "$path" == /v1/tickers/* ]]; then
+    printf '%s\n' 200
+    if [[ -n "${STUB_PEER_PAPRIKA:-}" ]]; then cat "$STUB_PEER_PAPRIKA" > "$out"; else printf '{}' > "$out"; fi
+    exit 0
+fi
 if [[ "$host" == api.coingecko.com && "$path" == /api/v3/coins/markets ]]; then
     ids="$(printf '%s\n' "$q" | tr '&' '\n' | sed -n 's/^ids=//p' | head -n 1)"
     printf '%s\n' 200
@@ -46,6 +59,8 @@ if [[ "$host" == api.llama.fi ]]; then
     case "$path" in
         /tvl/peer-a) printf '%s\n' 200; printf '%s\n' "${STUB_PEER_TVL:-}" > "$out"; exit 0 ;;
         /tvl/peer-b) printf '%s\n' 200; printf '%s\n' "${STUB_PEER_TVL_B:-}" > "$out"; exit 0 ;;
+        /tvl/peer-c) printf '%s\n' 200; printf '%s\n' "${STUB_PEER_TVL_C:-}" > "$out"; exit 0 ;;
+        /tvl/peer-d) printf '%s\n' 200; printf '%s\n' "${STUB_PEER_TVL_D:-}" > "$out"; exit 0 ;;
         /tvl/*) printf '%s\n' 404; printf '%s' '{"error":"no fixture"}' > "$out"; exit 0 ;;
         /summary/fees/*) printf '%s\n' 200; cat "${STUB_PEER_CHART:-/dev/null}" > "$out" 2>/dev/null || exit 1; exit 0 ;;
     esac
@@ -60,10 +75,11 @@ perl -MJSON::PP -e 'my @p = map { [900_000_000 + $_ * 86_400, 2] } 0 .. 29; prin
 export STUB_PEER_MARKETS="$tmp/markets.json" STUB_PEER_TVL=250 STUB_PEER_CHART="$tmp/chart.json"
 export CRYPTO_RESEARCH_RESEARCH="$tmp/absent/research_ctl.sh" # verify records 源不可用 without research
 
-seed() { # <question>: init, seed facts/state, verify (源不可用), thesis t01 with signpost s01, the gate
-    local q="$1"
+seed() { # <question> [<assertion name prefix>]: init, seed facts/state, verify (源不可用), thesis t01 with
+           # signpost s01, the gate. The prefix keeps a second seeded run from repeating an assertion name.
+    local q="$1" pre="${2:-}"
     cr_run bash "$ctl" init "$q" --asset HYPE
-    cr_rc "init exits 0" 0
+    cr_rc "${pre}init exits 0" 0
     id="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
     RUN_ID="$id"; RUN_DIR="$home/$id"
     perl -I"$CR_ROOT/scripts/ledger" -e '
@@ -85,7 +101,7 @@ seed() { # <question>: init, seed facts/state, verify (源不可用), thesis t01
     cr_run bash "$ctl" thesis "$RUN_ID" add --text "论点一" --claims c01
     cr_run bash "$ctl" signpost "$RUN_ID" add --thesis t01 --observe "费用" --threshold "低于 1 亿" --at "月初"
     cr_run bash "$ctl" thesis "$RUN_ID" --done
-    cr_rc "the thesis gate passes" 0
+    cr_rc "${pre}the thesis gate passes" 0
 }
 
 # ---- before 论点完成 every valuation command exits 3 with the GATE line
@@ -298,3 +314,123 @@ cr_out "help lists peer" 'crypto_research_ctl\.sh peer '
 cr_out "help lists assumption" 'crypto_research_ctl\.sh assumption '
 cr_out "help lists scenario" 'crypto_research_ctl\.sh scenario '
 cr_out "help lists valuation" 'crypto_research_ctl\.sh valuation '
+
+# ---- the fallback source: --paprika names the CoinPaprika id, used only when /coins/markets does not answer
+# The fixture values are worked out by hand, not by the code under test: the CoinPaprika answer says
+# price 2 and total_supply 600, so the derived FDV is 2 × 600 = 1200; market_cap 900 is taken as the
+# answer states it, and the TVL 250 is the stub's /tvl/peer-b.
+printf '%s\n' '{"id":"peerb-paprika","name":"Peer B","symbol":"PEERB","total_supply":600,"max_supply":1000,"quotes":{"USD":{"price":2,"market_cap":900,"volume_24h":1}}}' > "$tmp/paprika.json"
+export STUB_PEER_PAPRIKA="$tmp/paprika.json" STUB_PEER_TVL_B=250
+
+seed "估值登记单测：CoinGecko 不可用时的备用源" "the fallback run's "
+
+STUB_PEER_CG=down cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerb --llama peer-b --basis "同赛道：备用源" --paprika peerb-paprika
+cr_rc "peer add falls back to CoinPaprika when /coins/markets does not answer" 0
+cr_eq "the fallback prints the allocated id" "p01" "$CR_OUT"
+cr_eq "the peers.tsv row keeps its four columns" "p01|peerb|peer-b|同赛道：备用源" \
+    "$(awk -F'\t' '{ print $1 "|" $2 "|" $3 "|" $4 }' "$RUN_DIR/peers.tsv")"
+cr_eq "the fallback books the market cap from CoinPaprika" "900|CoinPaprika" \
+    "$(awk -F'\t' '$1 == "p01_market_cap" { print $2 "|" $4; exit }' "$RUN_DIR/facts.tsv")"
+cr_has "the market cap row names the CoinPaprika endpoint" "$RUN_DIR/facts.tsv" 'p01_market_cap.*/v1/tickers/peerb-paprika'
+cr_eq "the fallback derives the FDV from price × total_supply" "1200|测算" \
+    "$(awk -F'\t' '$1 == "p01_fdv" { print $2 "|" $4; exit }' "$RUN_DIR/facts.tsv")"
+cr_has "the derived FDV row says how it was computed" "$RUN_DIR/facts.tsv" 'p01_fdv.*inputs: price,total_supply'
+cr_eq "the TVL still comes from DefiLlama" "250|DefiLlama" \
+    "$(awk -F'\t' '$1 == "p01_tvl" { print $2 "|" $4; exit }' "$RUN_DIR/facts.tsv")"
+
+before="$(cat "$RUN_DIR/peers.tsv"; cat "$RUN_DIR/seal")"
+STUB_PEER_CG=down cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama peer-a --basis "没有给备用源"
+cr_rc "without --paprika a dead /coins/markets still exits 3" 3
+cr_out "the refusal still says 源不可用" '源不可用'
+STUB_PEER_MODE=down cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama peer-a --basis "两个源都不在" --paprika peera-paprika
+cr_rc "both sources down exits 3" 3
+cr_out "the refusal names CoinPaprika as well" 'CoinPaprika'
+printf '%s\n' '{"id":"someone-else","name":"Someone","symbol":"X","total_supply":1,"quotes":{"USD":{"price":1,"market_cap":1}}}' > "$tmp/paprika_wrong.json"
+STUB_PEER_PAPRIKA="$tmp/paprika_wrong.json" STUB_PEER_CG=down cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama peer-a --basis "备用源答的是别的币" --paprika peera-paprika
+cr_rc "a CoinPaprika answer for another id exits 3" 3
+cr_out "the refusal says the answer was not that id" '没有这个 id'
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama peer-a --basis "依据" --paprika 'bad id'
+cr_rc "a --paprika with an illegal character is a usage error" 2
+cr_eq "the refused fallback registrations wrote nothing" "$before" "$(cat "$RUN_DIR/peers.tsv"; cat "$RUN_DIR/seal")"
+
+# ---- several peers in one command: /coins/markets is asked once for every id, and nothing is written
+# unless every peer of the batch checks out. The fixture values are hand-copied from markets4.json below
+# (peera 500/750, peerb 900/1200) and from the stub's TVL answers (250 on both slugs); the 30-day chart
+# sum is 30 points of 2 = 60.
+printf '%s\n' '[{"id":"peera","symbol":"peera","name":"Peer A","current_price":1,"market_cap":500,"fully_diluted_valuation":750,"total_volume":1,"circulating_supply":5},{"id":"peerb","symbol":"peerb","name":"Peer B","current_price":2,"market_cap":900,"fully_diluted_valuation":1200,"total_volume":1,"circulating_supply":9},{"id":"peerc","symbol":"peerc","name":"Peer C","current_price":3,"market_cap":300,"fully_diluted_valuation":450,"total_volume":1,"circulating_supply":3},{"id":"peerd","symbol":"peerd","name":"Peer D","current_price":4,"market_cap":700,"fully_diluted_valuation":1000,"total_volume":1,"circulating_supply":7}]' > "$tmp/markets4.json"
+export STUB_PEER_MARKETS="$tmp/markets4.json" STUB_PEER_TVL=250 STUB_PEER_TVL_B=250 STUB_PEER_TVL_C=300 STUB_PEER_TVL_D=400
+
+seed "估值登记单测：一次登记多个同业" "the batch run's "
+
+log="$tmp/batch_urls.log"; : > "$log"
+STUB_PEER_LOG="$log" cr_run bash "$ctl" peer "$RUN_ID" add \
+    --coingecko peera --llama peer-a --basis "同赛道：永续合约 DEX" \
+    --coingecko peerb --llama peer-b --basis "同赛道：现货 DEX"
+cr_rc "peer add with two groups exits 0" 0
+cr_eq "the batch prints both allocated ids in order" "p01 p02" "$(printf '%s\n' "$CR_OUT" | paste -sd' ' -)"
+cr_eq "the batch asks /coins/markets once" "1" "$(grep -c 'coins/markets' "$log")"
+cr_has "the one request carries both ids" "$log" 'ids=peera,peerb'
+cr_eq "peers.tsv holds both rows, four columns each" \
+    "p01|peera|peer-a|同赛道：永续合约 DEX
+p02|peerb|peer-b|同赛道：现货 DEX" \
+    "$(awk -F'\t' '{ print $1 "|" $2 "|" $3 "|" $4 }' "$RUN_DIR/peers.tsv")"
+cr_eq "the first peer's market cap comes from the batched answer" "500|CoinGecko" \
+    "$(awk -F'\t' '$1 == "p01_market_cap" { print $2 "|" $4; exit }' "$RUN_DIR/facts.tsv")"
+cr_eq "the second peer's market cap comes from the same answer" "900|CoinGecko" \
+    "$(awk -F'\t' '$1 == "p02_market_cap" { print $2 "|" $4; exit }' "$RUN_DIR/facts.tsv")"
+cr_has "the market cap rows name the batched endpoint" "$RUN_DIR/facts.tsv" 'p02_market_cap.*ids=peera,peerb'
+cr_eq "the second peer's FDV is booked" "1200" "$(awk -F'\t' '$1 == "p02_fdv" { print $2; exit }' "$RUN_DIR/facts.tsv")"
+cr_eq "the first peer's TVL comes from its own slug" "250|DefiLlama" \
+    "$(awk -F'\t' '$1 == "p01_tvl" { print $2 "|" $4; exit }' "$RUN_DIR/facts.tsv")"
+cr_eq "the second peer's TVL comes from its own slug" "250|DefiLlama" \
+    "$(awk -F'\t' '$1 == "p02_tvl" { print $2 "|" $4; exit }' "$RUN_DIR/facts.tsv")"
+cr_eq "the second peer's 30-day fees are booked" "60" \
+    "$(awk -F'\t' '$1 == "p02_fees_30d" { print $2; exit }' "$RUN_DIR/facts.tsv")"
+
+before="$(cat "$RUN_DIR/peers.tsv"; cat "$RUN_DIR/facts.tsv"; cat "$RUN_DIR/seal")"
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama peer-c --basis "已登记过的 id" \
+    --coingecko peerb --llama peer-d --basis "已登记过的 id"
+cr_rc "a batch repeating an already registered id is refused" 1
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerc --llama peer-a --basis "已登记过的标识" \
+    --coingecko peerd --llama peer-b --basis "已登记过的标识"
+cr_rc "a batch repeating an already registered slug is refused" 1
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerc --llama peer-c --basis "批内重复" \
+    --coingecko peerc --llama peer-d --basis "批内重复"
+cr_rc "a batch repeating an id inside itself is refused" 1
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerc --llama peer-c --basis "批内重复" \
+    --coingecko peerd --llama peer-c --basis "批内重复"
+cr_rc "a batch repeating a slug inside itself is refused" 1
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerc --llama peer-c --basis "一个不存在的 id" \
+    --coingecko nosuchcoin --llama peer-d --basis "一个不存在的 id"
+cr_rc "a batch with an id the answer lacks exits 3" 3
+cr_out "the refusal names the id that is missing" 'nosuchcoin'
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerc --llama peer-c --basis "一个没有 TVL 的标识" \
+    --coingecko peerd --llama nosuch-slug --basis "一个没有 TVL 的标识"
+cr_rc "a batch with a slug without TVL exits 3" 3
+cr_out "the refusal names the slug without TVL" 'nosuch-slug'
+STUB_PEER_CG=down cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerc --llama peer-c --basis "限流日" \
+    --coingecko peerd --llama peer-d --basis "限流日"
+cr_rc "a batch whose one request is down exits 3" 3
+cr_out "the batch refusal points at the single-peer fallback" '\-\-paprika'
+cr_eq "the refused batches wrote nothing" "$before" "$(cat "$RUN_DIR/peers.tsv"; cat "$RUN_DIR/facts.tsv"; cat "$RUN_DIR/seal")"
+
+# ---- the usage errors of the repeated form
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerc --llama peer-c --basis "依据" --paprika peerc-paprika \
+    --coingecko peerd --llama peer-d --basis "依据"
+cr_rc "--paprika with two groups is a usage error" 2
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerc --llama peer-c --basis "依据" --coingecko peerd --llama peer-d
+cr_rc "a second group without --basis is a usage error" 2
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerc --llama peer-c --basis "依据" \
+    --llama peer-d --coingecko peerd --basis "依据"
+cr_rc "a batch with its options out of order is a usage error" 2
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerc --llama peer-c --basis "依据" --coingecko 'bad id' --llama peer-d --basis "依据"
+cr_rc "an illegal character in a later group is a usage error" 2
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerc --llama peer-c --basis "依据" --coingecko peerd --basis "依据"
+cr_rc "a group whose --llama is missing is a usage error" 2
+cr_eq "the usage errors wrote nothing" "$before" "$(cat "$RUN_DIR/peers.tsv"; cat "$RUN_DIR/facts.tsv"; cat "$RUN_DIR/seal")"
+
+# a single group keeps the order-free parsing it always had
+cr_run bash "$ctl" peer "$RUN_ID" add --basis "单组仍不挑顺序" --llama peer-d --coingecko peerd
+cr_rc "a single group in another order still registers" 0
+cr_eq "the single group gets the next id" "p03" "$CR_OUT"
+

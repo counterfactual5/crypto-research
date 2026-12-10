@@ -46,7 +46,7 @@ V_EXP=""; V_F=""; V1_RUN=""; PL_SUPPLY=""; PL_G=""; PL_HS=""; PL_R=""
 
 xv() { awk -F'\t' -v k="$1" '$1 == k { print $2; exit }' "$V_EXP" 2>/dev/null; }      # <key>: one expectation of oracle4
 seal_of() { cat "$1/seal" 2>/dev/null; }                                             # <run dir>
-current_rating() { jrows "$1" rating | awk -F'\t' '$12 == "草稿，待分析师确认"'; }    # <run dir>: the rating row nothing superseded
+current_rating() { jrows "$1" rating | awk -F'\t' '$12 == "-"'; }    # <run dir>: the rating row nothing superseded
 plain() { perl -pe 's/\.0+$//' <<< "$1"; }                                           # 20.0000 -> 20
 
 check_peers() { # <tag> <run dir> <expected rows, one a line, tab separated>
@@ -124,9 +124,9 @@ rating_check() { # <tag> <run dir>: one current rating row, its band as the orac
     esac
     check_re "$tag 评级行的内容是「档位（目标空间 x%）；评级口径: …」，评级口径那一行逐字" \
         '^((买入|增持|中性|减持)（目标空间 -?[0-9.]+%）|无法评级（两法都没有结果）)；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）$' "$text"
-    check_eq "$tag 评级行的状态是草稿，待分析师确认" "草稿，待分析师确认" "$(printf '%s\n' "$row" | cut -f12)"
+    check_eq "$tag 评级行的状态是 -" "-" "$(printf '%s\n' "$row" | cut -f12)"
     check_eq "$tag 评级行引用中性情景的目标价与现价" "tp_base;price" "$(printf '%s\n' "$row" | cut -f11)"
-    check_eq "$tag 其余的评级行都写着被谁取代" "" "$(jrows "$f" rating | awk -F'\t' '$12 != "草稿，待分析师确认" && $12 !~ /^已被 v[0-9][0-9] 取代$/' | cut -f1 | paste -sd, -)"
+    check_eq "$tag 其余的评级行都写着被谁取代" "" "$(jrows "$f" rating | awk -F'\t' '$12 != "-" && $12 !~ /^已被 v[0-9][0-9] 取代$/' | cut -f1 | paste -sd, -)"
     if [[ "$(xv rating)" != 无法评级* ]]; then
         check_num "$tag 评级行里的目标空间就是 upside_base" "$(ff "$f" upside_base 2)" "$(sed -n 's/^[^（]*（目标空间 \(-\{0,1\}[0-9.]*\)%.*/\1/p' <<< "$text")"
     fi
@@ -430,7 +430,7 @@ sp_scen() { # <scenario id>: one signpost for a scenario
     check_eq "$SCN 给情景 $1 登记路标退出 0" 0 "$CR_RC"
 }
 calc() { # the script part of the valuation stage
-    cr valuation "$RUN"
+    cr valuation "$RUN" --window 30d
     check_eq "$SCN valuation 退出 0" 0 "$CR_RC"
 }
 three_scenarios() { # bear, base and bull, each with a signpost
@@ -545,7 +545,7 @@ selftest4() { # this probe's own machinery must be right before its red can mean
         "a01${tab}assumption${tab}-${tab}supply_12m=200000000（依据：解锁表）${tab}supply_12m${tab}200000000${tab}-${tab}-${tab}circ_supply${tab}-${tab}circ_supply${tab}-${tab}$ts" \
         "b01${tab}scenario${tab}-${tab}bear：费用下滑${tab}revenue,multiple${tab}0.8,0.8${tab}12 个月后${tab}-${tab}-${tab}-${tab}tvl${tab}-${tab}$ts" \
         "s02${tab}signpost${tab}b01${tab}-${tab}近 30 天费用${tab}低于 1 亿${tab}每月 5 日${tab}-${tab}-${tab}-${tab}b01${tab}-${tab}$ts" \
-        "v01${tab}rating${tab}-${tab}买入（目标空间 81.8182%）；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）${tab}upside_base${tab}81.8182${tab}12 个月后${tab}-${tab}docs/SPEC.md:77${tab}-${tab}tp_base;price${tab}草稿，待分析师确认${tab}$ts" > "$d/j_ok/judgments.tsv"
+        "v01${tab}rating${tab}-${tab}买入（目标空间 81.8182%）；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）${tab}upside_base${tab}81.8182${tab}12 个月后${tab}-${tab}docs/SPEC.md:77${tab}-${tab}tp_base;price${tab}-${tab}$ts" > "$d/j_ok/judgments.tsv"
     perl -pe 's/^v01\trating/x01\trating/' "$d/j_ok/judgments.tsv" > "$d/j_w1/judgments.tsv"
     perl -pe 's/^s02\tsignpost\tb01/s02\tsignpost\tb09/' "$d/j_ok/judgments.tsv" > "$d/j_w2/judgments.tsv"
     perl -pe 's/\tcirc_supply\t-\tcirc_supply\t-\t/\tnosuchkey\t-\tnosuchkey\t-\t/' "$d/j_ok/judgments.tsv" > "$d/j_w3/judgments.tsv"
@@ -576,10 +576,10 @@ selftest4() { # this probe's own machinery must be right before its red can mean
     for p in r_ok r_w1 r_w2 r_w3; do
         printf 'price\t55\tUSD\t测算\t-\t%s\t%s\tinputs: a\ntp_base\t66\tUSD\t测算\t-\t%s\t%s\tinputs: b\nupside_base\t20\t%%\t测算\t-\t%s\t%s\tinputs: c\n' "$ts" "$ts" "$ts" "$ts" "$ts" "$ts" > "$d/$p/facts.tsv"
     done
-    printf 'v01\trating\t-\t%s\tupside_base\t20\t12 个月后\t-\tdocs/SPEC.md:77\t-\ttp_base;price\t草稿，待分析师确认\t%s\n' "$band" "$ts" > "$d/r_ok/judgments.tsv"
-    printf 'v01\trating\t%s\t-\tupside_base\t20\t12 个月后\t-\tdocs/SPEC.md:77\t-\ttp_base;price\t草稿，待分析师确认\t%s\n' "$band" "$ts" > "$d/r_w1/judgments.tsv"
-    printf 'v01\trating\t-\t%s\tupside_base\t20\t12 个月后\t-\tdocs/SPEC.md:77\t-\ttp_base;price\t草稿，待分析师确认\t%s\n' "${band/买入/增持}" "$ts" > "$d/r_w2/judgments.tsv"
-    { cat "$d/r_ok/judgments.tsv"; printf 'v02\trating\t-\t%s\tupside_base\t20\t12 个月后\t-\tdocs/SPEC.md:77\t-\ttp_base;price\t草稿，待分析师确认\t%s\n' "$band" "$ts"; } > "$d/r_w3/judgments.tsv"
+    printf 'v01\trating\t-\t%s\tupside_base\t20\t12 个月后\t-\tdocs/SPEC.md:77\t-\ttp_base;price\t-\t%s\n' "$band" "$ts" > "$d/r_ok/judgments.tsv"
+    printf 'v01\trating\t%s\t-\tupside_base\t20\t12 个月后\t-\tdocs/SPEC.md:77\t-\ttp_base;price\t-\t%s\n' "$band" "$ts" > "$d/r_w1/judgments.tsv"
+    printf 'v01\trating\t-\t%s\tupside_base\t20\t12 个月后\t-\tdocs/SPEC.md:77\t-\ttp_base;price\t-\t%s\n' "${band/买入/增持}" "$ts" > "$d/r_w2/judgments.tsv"
+    { cat "$d/r_ok/judgments.tsv"; printf 'v02\trating\t-\t%s\tupside_base\t20\t12 个月后\t-\tdocs/SPEC.md:77\t-\ttp_base;price\t-\t%s\n' "$band" "$ts"; } > "$d/r_w3/judgments.tsv"
     V_EXP="$WORK/self4_rating.tsv"
     printf 'rating\t买入\n' > "$V_EXP"
     out="$( ( rating_check 自检 "$d/r_ok" ) 2>&1 )"; check_nore "自检：rating_check 放过一行对的评级行（内容在第四列）" '^not ok' "$out"
@@ -603,7 +603,7 @@ v1_main() {
     do_init "HYPE 现在能不能买" HYPE || return 0
     to_fundamentals_done || return 0
     # before the thesis stage is done no valuation command runs
-    cr valuation "$RUN"
+    cr valuation "$RUN" --window 30d
     check_eq "V1 论点没完成时 valuation 退出 3" 3 "$CR_RC"
     cr peer "$RUN" add --coingecko peera --llama peer-a --basis "$PEER_BASIS"
     check_eq "V1 论点没完成时 peer add 退出 3" 3 "$CR_RC"
@@ -726,7 +726,7 @@ v1_main() {
     cr ruling "$RUN" add --follow 1 --reason '第二法把终点价值压在收入倍数上，没有计入费用端的现金流，偏乐观'
     check_eq "V1 登记裁定退出 0" 0 "$CR_RC"
     check_eq "V1 登记裁定打印编号" "r01" "$(last_line "$CR_OUT")"
-    check_jrow "V1 r01 这一行照登记的样子入账" "$f" r01 "ruling${tab}-${tab}目标价跟第 1 法；另一法折价的原因：第二法把终点价值压在收入倍数上，没有计入费用端的现金流，偏乐观${tab}tp_method1,tp_method2${tab}1${tab}-${tab}-${tab}-${tab}-${tab}tp_method1;tp_method2${tab}-"
+    check_jrow "V1 r01 这一行照登记的样子入账" "$f" r01 "ruling${tab}-${tab}目标价跟第 1 法；另一法折价的原因：第二法把终点价值压在收入倍数上，没有计入费用端的现金流，偏乐观${tab}tp_method1,tp_method2${tab}1${tab}30d${tab}-${tab}-${tab}-${tab}tp_method1;tp_method2${tab}-"
     cr valuation "$RUN" --done
     check_eq "V1 登记改了没有重算时闸门退出 3" 3 "$CR_RC"
     check_has "V1 那时闸门要求先重算" "valuation $RUN" "$CR_OUT"
@@ -735,7 +735,7 @@ v1_main() {
     check_eq "V1 裁定登记并重算之后闸门退出 0" 0 "$CR_RC"
     check_has "V1 打印估值完成" "估值完成" "$CR_OUT"
     check_has "V1 完成时点名待证据的假设" "a04" "$CR_OUT"
-    check_re "V1 完成时印出评级草稿那一行" '评级草稿:.*草稿，待分析师确认' "$CR_OUT"
+    check_re "V1 完成时印出评级那一行" '^评级: ' "$CR_OUT"
     check_eq "V1 state 记着估值阶段完成" "done" "$(srow "$f" valuation)"
     check_val "V1 完成" "$f" "$WORK/exp_v1.tsv"
     check_num "V1 第一法目标价是夹具设计的 100" 100 "$(ff "$f" tp_method1 2)"
@@ -761,7 +761,7 @@ v1_main() {
     check_eq "V1 估值完成后登记裁定退出 3" 3 "$CR_RC"
     cr signpost "$RUN" add --scenario b01 --observe "$OBS2" --threshold "$THR2" --at "$AT2"
     check_eq "V1 估值完成后给情景登记路标退出 3" 3 "$CR_RC"
-    cr valuation "$RUN"
+    cr valuation "$RUN" --window 30d
     check_eq "V1 估值完成后重算退出 3" 3 "$CR_RC"
     check_eq "V1 估值完成后账本没有被改写" "$sig" "$(seal_of "$f")"
     cr facts "$RUN"
@@ -812,7 +812,7 @@ band_case() { # <scenario tag> <home name> <percent of the base target price abo
     check_re "$SCN 第二法的理由是源不可用并点名缺的假设" '^源不可用（缺：.*revenue_growth' "$(ff "$f" tp_method2 8)"
     check_val "$SCN" "$f" "$WORK/exp_$2.tsv"
     check_eq "$SCN 中性情景较现价高 $3%，目标空间是 $(( $3 - 100 ))%" "$(( $3 - 100 ))" "$(plain "$(ff "$f" upside_base 2)")"
-    check_eq "$SCN 评级草稿是$4" "$4" "$(xv rating)"
+    check_eq "$SCN 评级是$4" "$4" "$(xv rating)"
     rating_check "$SCN" "$f"
     check_num "$SCN 目标价跟唯一有结果的第一法" "$(ff "$f" tp_method1 2)" "$(ff "$f" tp_target 2)"
     stop_check "$SCN"
@@ -842,7 +842,7 @@ v5_no_fees() { # the asset has neither fees nor revenue: both methods are n.d., 
     check_eq "V5 两法都源不可用时闸门照常放行" 0 "$CR_RC"
     check_has "V5 打印估值完成" "估值完成" "$CR_OUT"
     check_re "V5 完成时点名源不可用的项" '^源不可用: .*tp_method1' "$CR_OUT"
-    check_eq "V5 评级草稿写明无法评级" "无法评级（两法都没有结果）" "$(current_rating "$f" | cut -f4 | sed 's/；.*//')"
+    check_eq "V5 评级写明无法评级" "无法评级（两法都没有结果）" "$(current_rating "$f" | cut -f4 | sed 's/；.*//')"
     rating_check "V5" "$f"
     check_eq "V5 三档情景的隐含目标价都是 n.d." "n.d. n.d. n.d." "$(ff "$f" tp_bear 2) $(ff "$f" tp_base 2) $(ff "$f" tp_bull 2)"
     check_judgments4 "V5" "$f"
@@ -883,7 +883,7 @@ v7_tamper() {
     cr facts "$RUN"; check_eq "V7 改之前 facts 退出 0" 0 "$CR_RC"
     cp -p "$dir/peers.tsv" "$orig"
     perl -0pi -e 'substr($_, 0, 1) = (substr($_, 0, 1) eq "a" ? "b" : "a")' "$dir/peers.tsv"
-    cr valuation "$RUN"
+    cr valuation "$RUN" --window 30d
     check_eq "V7 改 peers.tsv 一个字节后 valuation 退出 12" 12 "$CR_RC"
     check_re "V7 改 peers.tsv 一个字节后 valuation 打印 LEDGER TAMPER" 'LEDGER TAMPER' "$CR_OUT"
     cr next "$RUN"

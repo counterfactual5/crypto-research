@@ -16,7 +16,7 @@ export CRYPTO_RESEARCH_RESEARCH="$tmp/absent/research_ctl.sh"  # verify records 
 
 fcol() { awk -F'\t' -v k="$1" -v c="${2:-2}" '$1 == k { print $c; exit }' "$RUN_DIR/facts.tsv"; }
 jcol() { awk -F'\t' -v k="$1" -v c="$2" '$1 == k { print $c; exit }' "$RUN_DIR/judgments.tsv"; }
-cur_rating() { awk -F'\t' '$2 == "rating" && $12 == "草稿，待分析师确认" { print; exit }' "$RUN_DIR/judgments.tsv"; }
+cur_rating() { awk -F'\t' '$2 == "rating" && $12 == "-" { print; exit }' "$RUN_DIR/judgments.tsv"; }
 g() { awk "BEGIN { printf \"%.12g\", $1 }"; }  # the value format the ledger holds; awk evaluates the expression
 
 finish_thesis() { # claim, verify (源不可用), thesis t01 with s01, the gate
@@ -83,7 +83,7 @@ cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 20 --bas
 cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "下滑两成" --revenue 0.8 --multiple 0.8 --facts tvl
 cr_run bash "$ctl" scenario "$RUN_ID" add --name base --text "延续" --revenue 1 --multiple 1 --facts tvl
 cr_run bash "$ctl" scenario "$RUN_ID" add --name bull --text "各增两成" --revenue 1.25 --multiple 1.2 --facts tvl
-cr_run bash "$ctl" valuation "$RUN_ID"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
 cr_rc "the script part exits 0" 0
 cr_eq "state records valuation_calc ok" "ok" "$(awk -F'\t' '$1 == "valuation_calc" { print $2 }' "$RUN_DIR/state.tsv")"
 
@@ -132,14 +132,14 @@ cr_has "the rating row cites tp_base and price" "$RUN_DIR/judgments.tsv" '^v01\t
 # names the ruling, and a later ruling supersedes the earlier one
 cr_run bash "$ctl" ruling "$RUN_ID" add --follow 1 --reason "第二法把终点价值压在收入倍数上，偏乐观"
 cr_eq "r01" "r01" "$CR_OUT"
-cr_run bash "$ctl" valuation "$RUN_ID"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
 cr_eq "with a ruling for method 1 the target is method 1's price, the higher one" "$(g 803/3)" "$(fcol tp_target)"
 cr_has "the note names the ruling it follows" "$RUN_DIR/facts.tsv" '^tp_target\t.*；跟: r01（裁定）'
 cr_eq "the base scenario follows the target" "$(g 803/3)" "$(fcol tp_base)"
 cr_eq "upside_base = (803/3 − 10) / 10 × 100, rounded to four decimals" "2576.6667" "$(fcol upside_base)"
 cr_run bash "$ctl" ruling "$RUN_ID" add --follow 2 --reason "改跟第二法"
 cr_eq "r02" "r02" "$CR_OUT"
-cr_run bash "$ctl" valuation "$RUN_ID"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
 cr_eq "with a later ruling for method 2 the target is method 2's price" "$(g 100)" "$(fcol tp_target)"
 cr_eq "the earlier ruling is superseded" "已被 r02 取代" "$(jcol r01 12)"
 cr_has "the note names the later ruling" "$RUN_DIR/facts.tsv" '^tp_target\t100\t.*；跟: r02（裁定）'
@@ -172,7 +172,7 @@ state_set($run, $_, 'done') for qw(scope market fundamentals);
 reseal($run);
 SEED
 seed_thesis_done "估值算术单测 B" "$tmp/seedB.pl"
-cr_run bash "$ctl" valuation "$RUN_ID"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
 cr_rc "the script part exits 0 with two peers" 0
 cr_eq "the even median is the average of the middle two (10 and 11)" "$(g 10.5)" "$(fcol peer_median_mult_fees)"
 cr_eq "the even median of 5 and 5.5" "$(g 5.25)" "$(fcol peer_median_mult_revenue)"
@@ -208,14 +208,14 @@ state_set($run, $_, 'done') for qw(scope market fundamentals);
 reseal($run);
 SEED
 seed_thesis_done "估值算术单测 C" "$tmp/seedC.pl"
-cr_run bash "$ctl" valuation "$RUN_ID"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
 cr_rc "the script part exits 0 without assumptions" 0
 cr_eq "three equal multiples have the median 10" "$(g 10)" "$(fcol peer_median_mult_fees)"
 cr_has "a MAD of zero flags nobody" "$RUN_DIR/facts.tsv" 'peer_median_mult_fees.*离群: 无'
 cr_eq "method 1 without supply_12m is n.d." "n.d." "$(fcol tp_method1)"
 cr_has "its reason names supply_12m" "$RUN_DIR/facts.tsv" '^tp_method1\tn\.d\..*源不可用（缺：supply_12m）'
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 80.3 --basis "12 个月后的流通量"
-cr_run bash "$ctl" valuation "$RUN_ID"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
 cr_rc "the recalc with supply_12m exits 0" 0
 cr_eq "method 1 = 730 / 80.3" "$(g 730/80.3)" "$(fcol tp_method1)"
 cr_eq "method 2 without its three assumptions is n.d." "n.d." "$(fcol tp_method2)"
@@ -235,7 +235,7 @@ for edge in "15 增持 11.5" "5 增持 10.5" "-5 中性 9.5" "-6 减持 9.4"; do
     set -- $edge; pct="$1"; band="$2"; div="$3"
     s="$(perl -e 'printf "%.17g", 803 / $ARGV[0]' -- "$div")"
     cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value "$s" --basis "解出目标空间 $pct%"
-    cr_run bash "$ctl" valuation "$RUN_ID"
+    cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
     cr_rc "the calc for the $pct% edge exits 0" 0
     cr_eq "upside $pct lands on $pct" "$pct" "$(fcol upside_base)"
     cr_eq "upside $pct rates $band" "$band" "$(printf '%s\n' "$(cur_rating)" | cut -f4 | sed 's/（.*//')"
@@ -281,7 +281,7 @@ reseal($run);
 SEED
 seed_thesis_done "估值算术单测 E" "$tmp/seedE.pl"
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 3 --basis "12 个月后的流通量"
-cr_run bash "$ctl" valuation "$RUN_ID"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
 cr_rc "the script part exits 0 on run E" 0
 cr_eq "the fees median of 10 and 10" "$(g 10)" "$(fcol peer_median_mult_fees)"
 cr_eq "the revenue median of 2.5 and 20" "$(g 11.25)" "$(fcol peer_median_mult_revenue)"
@@ -324,7 +324,7 @@ cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 3 --basis "
 cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value 0 --basis "持平"
 cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 100 --basis "全部分给持有者"
 cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 10 --basis "折现率"
-cr_run bash "$ctl" valuation "$RUN_ID"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
 cr_rc "the script part exits 0 on run F" 0
 cr_has "the subject's own revenue multiple is a value" "$RUN_DIR/facts.tsv" "^mult_revenue\t$(g 1000/146)\t"
 cr_has "a peer without a revenue row has an n.d. revenue multiple naming the missing row" "$RUN_DIR/facts.tsv" '^p01_mult_revenue\tn\.d\..*源不可用（缺：p01_revenue_30d）'
