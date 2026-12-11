@@ -338,7 +338,8 @@ t1_happy_path() {
     check_re "T1 基本面完成后 next 给核验" '^NEXT: .* verify ' "$NEXT_LAST"
     do_cmd
     check_eq "T1 verify 退出 0" 0 "$CMD_RC"
-    exp="$(oracle3 "$REG_TXT")"
+    # check_claims3 reads the expected rows from a file: the oracle's output as text would be taken for a file name
+    exp="$WORK/exp3_t1.tsv"; oracle3 "$REG_TXT" "$exp" >/dev/null
     check_claims3 "T1 核验之后" "$f" "$exp"
     check_eq "T1 已确认的主张带 research 引用" "research:$RID/c03" "$(cid "$f" c01 7)"
     check_eq "T1 引句核对一栏的原值保留" "unchecked" "$(cid "$f" c04 8)"
@@ -447,7 +448,8 @@ t2_gates() {
     check_re "T2 next 给核验" '^NEXT: .* verify ' "$NEXT_LAST"
     do_cmd
     check_eq "T2 verify 退出 0" 0 "$CMD_RC"
-    check_claims3 "T2 只登记了一条主张" "$f" "$(oracle3 "$REG_TXT")"
+    oracle3 "$REG_TXT" "$WORK/exp3_t2.tsv" >/dev/null
+    check_claims3 "T2 只登记了一条主张" "$f" "$WORK/exp3_t2.tsv"
     check_has "T2 verify 的输出说明有没匹配上的导出行" "未匹配" "$CMD_OUT"
     for t in c02 c03 c04; do
         check_has "T2 verify 的输出列出没匹配上的 research:$RID/$t" "research:$RID/$t" "$CMD_OUT"
