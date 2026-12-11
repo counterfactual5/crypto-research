@@ -172,3 +172,16 @@ chap_has "the change against seven days back renders without a day" 4 '^\| 较 7
 chap_has "the thirty-day mean renders without a day" 4 '^\| 近 30 天均值 \| 24\.5 \| - \|$'
 chap_has "chapter 4 says the reading is the market's and reaches no valuation" 4 '不是本资产的情绪.*不进估值与评级'
 chap_has "chapter 9 names the reading and keeps positioning uncovered" 9 '^情绪与仓位：情绪只取全市场的恐惧与贪婪指数（最新读数 5，极度恐惧，截至 2026-12-10；Alternative\.me 口径，不是本资产的情绪）；资金费率与未平仓量未取，仓位未覆盖。$'
+
+# ---- a degraded verification: chapter 9 names it as not independent and points at the research skill
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(state_set reseal);
+    my ($run) = @ARGV;
+    state_set($run, "thesis_verify", "源不可用（未装 research：/nonexistent/research_ctl.sh）");
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID"
+cr_rc "the degraded run renders" 0
+chap_has "chapter 9's coverage line carries the reason" 9 '覆盖范围：核验 源不可用（未装 research：'
+chap_has "chapter 9 says the verification was not independent" 9 '^核验未独立：'
+chap_has "chapter 9 points at installing the research skill" 9 'research skill'

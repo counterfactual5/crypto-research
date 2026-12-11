@@ -2,9 +2,10 @@
 # what export-refs does): the byte-for-byte import with quote check and independence kept as exported, the
 # 标注 flags, the ten-column widening, the unmatched listing, the repeat that must not init again, claims
 # added after the verdict joining the ten-column shape, the 源不可用 forms (absent entry, refusing export,
-# crashing export), the 无已确认主张 exit 3, the no-unverified-claims short circuit, and the gate under an
-# ok verdict. Expected values are hand-copied from the fixture rows below. Offline: a temp research home,
-# no fetches, no real research skill.
+# crashing export) with the 未独立核验 flag they leave on every open claim and the install hint the absent
+# entry prints, the flag's removal once research answers afterwards, the 无已确认主张 exit 3, the
+# no-unverified-claims short circuit, and the gate under an ok verdict. Expected values are hand-copied
+# from the fixture rows below. Offline: a temp research home, no fetches, no real research skill.
 ctl="$(cr_root)/scripts/crypto_research_ctl.sh"
 tmp="$(cr_tmp)"
 home="$tmp/home"
@@ -135,14 +136,29 @@ cr_eq "the new claim stays 未核验" "未核验" "$(awk -F'\t' '$3 == "2027 年
 # ---- the absent entry
 RUN_ID="$(new_run "核验单测 B")"
 cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "HIP 是供应量有上限的标准" --source "https://docs.example/hip"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic unlocks --text "2027 年 3 月解锁 400 万枚" --source "https://docs.example/unlock" --date 2027-03
 export CRYPTO_RESEARCH_RESEARCH="$tmp/absent/research_ctl.sh"
 cr_run bash "$ctl" verify "$RUN_ID"
 cr_rc "verify with an absent entry exits 0" 0
 cr_out "verify says 源不可用 with the missing command" '源不可用（未装 research：.*/absent/research_ctl.sh）'
+cr_out "verify says the claims are not independently verified" '未独立核验'
+cr_out "verify points at installing the research skill" '装上 research skill'
 cr_eq "the verdict records the absent entry" "1" "$(awk -F'\t' '$1 == "thesis_verify" && $2 ~ /^源不可用（未装 research：.+）$/' "$home/$RUN_ID/state.tsv" | wc -l | tr -d ' ')"
-cr_eq "claims stay 未核验 but ten columns wide" "1" "$(awk -F'\t' 'NF == 10 && $6 == "未核验"' "$home/$RUN_ID/claims.tsv" | wc -l | tr -d ' ')"
+cr_eq "claims stay 未核验 but ten columns wide" "2" "$(awk -F'\t' 'NF == 10 && $6 == "未核验"' "$home/$RUN_ID/claims.tsv" | wc -l | tr -d ' ')"
+cr_eq "every open claim carries the 未独立核验 flag" "未独立核验|未独立核验" "$(claim_col c01 10)|$(claim_col c02 10)"
+cr_eq "the flag leaves the reference, quote check and independence at dashes" "-|-|-" "$(claim_col c01 7)|$(claim_col c01 8)|$(claim_col c01 9)"
 cr_run bash "$ctl" next "$RUN_ID"
 cr_out "after 源不可用 next offers the thesis gate" '^NEXT: bash scripts/crypto_research_ctl.sh thesis .* --done$'
+
+# ---- research installed afterwards: the verdict becomes ok, the claim research confirms carries no flag,
+# and the one it never confirmed is back to dashes — a flag outliving the degrade would misread as an ok run
+export CRYPTO_RESEARCH_RESEARCH="bash $tmp/stub.sh" STUB_VMODE=ok
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_rc "verify after installing research exits 0" 0
+cr_eq "the verdict is ok now" "ok" "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
+cr_eq "the confirmed claim carries no flag" "-" "$(claim_col c01 10)"
+cr_eq "the claim research never confirmed drops the 未独立核验 flag" "-" "$(claim_col c02 10)"
+cr_eq "that claim stays 未核验" "未核验" "$(claim_col c02 6)"
 
 # ---- a bare command name: looked up on PATH the way a shell would, not reported as not installed
 # (the copy has to be executable: a bare name is exec'd by the shell, not handed to bash)
@@ -166,6 +182,8 @@ cr_rc "a refusing export still exits 0" 0
 cr_eq "the verdict keeps the exit code and research's own first line" \
     "源不可用（导出失败：退出码 3：VERIFY GATE: 1 claim(s) on the verify list lack a verdict）" \
     "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
+cr_eq "an export failure flags the open claim 未独立核验 too" "未独立核验" "$(claim_col c01 10)"
+cr_no_out "an installed research is not asked to be installed" '装上 research skill'
 export STUB_VMODE=crash
 cr_run bash "$ctl" verify "$RUN_ID"
 cr_eq "a crashing export keeps its exit code and first line too" \

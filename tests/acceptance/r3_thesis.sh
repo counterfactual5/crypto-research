@@ -519,6 +519,8 @@ t3_absent() {
     check_has "T3 原因里带着找不到的命令" "absent/research_ctl.sh" "$tv"
     check_eq "T3 没装 research 时主张保持未核验" "未核验" "$(cid "$f" c01 6)"
     check_eq "T3 没装 research 时没有核验引用" "-" "$(cid "$f" c01 7)"
+    check_eq "T3 没装 research 时主张标未独立核验" "未独立核验" "$(cid "$f" c01 10)"
+    check_has "T3 verify 的输出提示装上 research" "装上 research skill" "$CMD_OUT"
     check_eq "T3 verify 之后 claims.tsv 每行十列" "" "$(awk -F'\t' 'NF != 10 { print $1 }' "$f/claims.tsv" | paste -sd, -)"
     check_eq "T3 没装 research 时没有去调用它" 0 "$(grep -c . "$STUB3_LOG")"
     do_next
