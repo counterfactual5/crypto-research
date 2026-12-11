@@ -42,7 +42,7 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 - 范围与行情：`bash scripts/crypto_research_ctl.sh scope <运行编号> [--id <CoinGecko id>]`、`bash scripts/crypto_research_ctl.sh market <运行编号>`；数据项与换源规则见 [market.md](references/market.md)。
 - 基本面：`bash scripts/crypto_research_ctl.sh fundamentals <运行编号> [--llama <协议标识> --basis "<依据>"]`（协议标识连同依据登记）；主张 `bash scripts/crypto_research_ctl.sh claim <运行编号> add`；见 [fundamentals.md](references/fundamentals.md)。
 - 基本面的闸门 `bash scripts/crypto_research_ctl.sh fundamentals <运行编号> --done`：没主张的主题代写 `检索范围内未发现`，过了打印 `基本面完成`。
-- 论点：`bash scripts/crypto_research_ctl.sh verify <运行编号>` 把未核验的主张交给 research 轻档（没装或失败时记「核验源不可用」，待核验主张标「未独立核验」并提示装 research，论点可引用未核验主张过闸）；登记 `bash scripts/crypto_research_ctl.sh thesis <运行编号> add|drop|list`；见 [thesis.md](references/thesis.md)。
+- 论点：`bash scripts/crypto_research_ctl.sh verify <运行编号>` 把未核验的主张交给 research 轻档（没装或失败记「核验源不可用」，待核验主张标「未独立核验」并提示安装，论点可引用未核验主张过闸）；登记 `bash scripts/crypto_research_ctl.sh thesis <运行编号> add|drop|list`；见 [thesis.md](references/thesis.md)。
 - 路标与催化：`bash scripts/crypto_research_ctl.sh signpost <运行编号> add --thesis <t 编号>`（每条论点一个）、`bash scripts/crypto_research_ctl.sh catalyst <运行编号> add`；闸门 `bash scripts/crypto_research_ctl.sh thesis <运行编号> --done` 打印 `论点完成`。
 - 估值：同业 `bash scripts/crypto_research_ctl.sh peer <运行编号> add --coingecko <id> --llama <协议标识> --basis "<依据>"`（三组可重复；无响应加 `--paprika <id>`）；假设 `bash scripts/crypto_research_ctl.sh assumption <运行编号> add --key … --value … --basis "<依据>"`。
 - 情景 `bash scripts/crypto_research_ctl.sh scenario <运行编号> add --name <bear|base|bull> …`、裁定 `ruling <运行编号> add --follow <1|2> --reason "<原因>"`（分歧超过 20% 时）、情景路标 `signpost … add --scenario <b 编号>`；见 [valuation.md](references/valuation.md)。
