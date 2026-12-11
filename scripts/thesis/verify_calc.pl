@@ -9,7 +9,7 @@
 # Exit: 0 ok or 源不可用 | 3 nothing to verify or nothing confirmed. One write pass, one reseal.
 use strict;
 use warnings;
-use Ledger qw(claims_rows claims_pad claims_import_verify state_get state_set reseal);
+use Ledger qw(claims_rows claims_import_verify state_get state_set reseal);
 
 my $usage = "usage: verify_calc.pl <run dir>\n";
 my $run = shift @ARGV or die $usage;
@@ -47,18 +47,23 @@ sub entry_present { # a token with a slash is a path; a bare name is looked up o
     return 0;
 }
 
-sub source_unavailable { # <inner text, without the closing paren>: the verdict is 源不可用（<inner>）, the
-    # table is widened, the command exits 0. The closing paren is the fullwidth one whatever the inner
-    # text holds (docs/design/pipeline.md §3), so one format serves every cause
-    my ($inner) = @_;
+sub source_unavailable { # <inner text, without the closing paren> [<hint line>]: the verdict is 源不可用（<inner>）,
+    # every open claim keeps 未核验 and is flagged 未独立核验, the command exits 0. The closing paren is the
+    # fullwidth one whatever the inner text holds (docs/design/pipeline.md §3), so one format serves every cause
+    my ($inner, $hint) = @_;
     state_set($run, 'thesis_verify', "源不可用（$inner）");
-    claims_pad($run, 10);
+    claims_import_verify($run, map { $_->[0] => [ '未核验', '-', '-', '-', '未独立核验' ] } @open_rows);
     reseal($run);
     print "核验源不可用（$inner）\n";
+    print "未独立核验：待核验的主张没有第二个核验者反驳，账本里标「未独立核验」\n";
+    print "$hint\n" if defined $hint && $hint ne '';
     exit 0;
 }
 
-source_unavailable("未装 research：$entry") unless entry_present($entry_path);
+source_unavailable("未装 research：$entry",
+    '提示：装上 research skill（git clone https://github.com/counterfactual5/research.git ~/.agents/skills/research）'
+    . '可让主张得到独立核验，检索与研究能力也更强。')
+    unless entry_present($entry_path);
 
 # ---------------------------------------------------------------- driving the research entry
 
@@ -136,19 +141,25 @@ my $rid = ($export_rows[0][0] // '') =~ /\Ar[0-9a-z]+\z/ ? $export_rows[0][0] : 
 
 # a claim matches the first export row whose claim column equals its text cell byte for byte
 my %updates;
+my %reset; # an open claim research did not confirm goes back to dashes: a 未独立核验 flag left by an earlier
+           # degrade must not outlive the verdict it belonged to
 for my $cr (@open_rows) {
     my ($m) = grep { ( $_->[7] // '' ) eq ( $cr->[2] // '' ) } @export_rows;
-    next unless $m;
-    my @flag;
-    push @flag, '引句未核对' unless ( $m->[5] // '' ) eq 'ok';
-    push @flag, '非独立核验（' . ( $m->[6] // '' ) . '）' unless ( $m->[6] // '' ) eq 'attested';
-    $updates{ $cr->[0] } = [
-        '已确认',
-        'research:' . ( $m->[0] // '' ) . '/' . ( $m->[1] // '' ),
-        ( $m->[5] // '' ),
-        ( $m->[6] // '' ),
-        @flag ? join('；', @flag) : '-',
-    ];
+    if ($m) {
+        my @flag;
+        push @flag, '引句未核对' unless ( $m->[5] // '' ) eq 'ok';
+        push @flag, '非独立核验（' . ( $m->[6] // '' ) . '）' unless ( $m->[6] // '' ) eq 'attested';
+        $updates{ $cr->[0] } = [
+            '已确认',
+            'research:' . ( $m->[0] // '' ) . '/' . ( $m->[1] // '' ),
+            ( $m->[5] // '' ),
+            ( $m->[6] // '' ),
+            @flag ? join('；', @flag) : '-',
+        ];
+    }
+    else {
+        $reset{ $cr->[0] } = [ '未核验', '-', '-', '-', '-' ];
+    }
 }
 # an export row is unmatched when no claim of the table carries its text — not only among the open ones:
 # on a repeat the rows confirmed before are still claims of this run and must not be reported as missing
@@ -157,7 +168,7 @@ my @unmatched = grep { !exists $known_texts{ $_->[7] // '' } } @export_rows;
 
 # ---------------------------------------------------------------- write once, reseal once
 
-claims_import_verify($run, %updates);
+claims_import_verify($run, %updates, %reset);
 state_set($run, 'thesis_verify', 'ok');
 reseal($run);
 

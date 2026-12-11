@@ -464,6 +464,10 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
     my @uncov = grep { $cov{$_} eq '未覆盖' } @CATS;
     push @lines9, '', '覆盖范围：核验 ' . $tv . '；待证据假设 ' . (@waiting ? join(',', @waiting) : '无')
         . '；n.d. 或源不可用的事实 ' . ($nd + 0) . ' 项；既无发现也无覆盖的类别 ' . (@uncov ? join(',', @uncov) : '无');
+    # a degrade is a limitation the reader has to see next to its reason: nobody but the driver looked at the claims
+    push @lines9, '核验未独立：主张没有经过第二个核验者反驳，标「未独立核验」；装上 research skill'
+        . '（https://github.com/counterfactual5/research）可获得独立核验。'
+        if $tv =~ /\A源不可用/;
     my $fg = $FACT{fear_greed};
     if ($fg && $fg->[1] ne 'n.d.') { # the one sentiment reading the ledger holds; positioning is still not fetched
         my $c = $FACT{fear_greed_class};
