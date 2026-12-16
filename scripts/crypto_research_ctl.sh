@@ -177,9 +177,9 @@ case "$sub" in
                     fi
                     if [[ "$market_todo" -eq 1 && "$fund_script" -eq 1 ]]; then
                         echo "阶段：行情 ∥ 基本面 ∥ 同业短名单（可并行）"
-                        echo "NOTE: 并行编排优先 wave $run_id（READY 包一次派 subagent）；下列 NEXT 为单线程兜底"
+                        echo "NOTE: 本波可并行包见 wave $run_id（READY / PACKET）"
                         echo "NOTE: market 与 fundamentals 可并行；两边都完成后才进论点"
-                        echo "NOTE: 同业短名单可与上两项并行：只选题（CoinGecko id + llama slug + 可比依据），不对竞品跑全流水线；peer add 取数仍在论点完成后"
+                        echo "NOTE: 同业短名单可与上两项并行：只选题（CoinGecko id + llama slug + 可比依据），不对竞品跑完整投研；peer add 取数仍在论点完成后"
                         echo "NOTE: fundamentals 若尚无 llama_slug，须加 --llama <协议标识> --basis \"<依据>\""
                         echo "NEXT: bash scripts/crypto_research_ctl.sh wave $run_id"
                         echo "NEXT: bash scripts/crypto_research_ctl.sh market $run_id"
