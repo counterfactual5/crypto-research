@@ -1,0 +1,97 @@
+# 53_wave_unit.sh — wave orchestration hint: after scope READY lists market∥fundamentals∥claims∥
+# peer shortlist; after market+fundamentals done moves to thesis verify; after thesis to wave 2;
+# after valuation/risk/report prints WAVE: done. Offline: Ledger.pm seeds state; no network.
+ctl="$(cr_root)/scripts/crypto_research_ctl.sh"
+tmp="$(cr_tmp)"
+home="$tmp/home"
+export CRYPTO_RESEARCH_HOME="$home"
+export CRYPTO_RESEARCH_FETCH="$tmp/no-such-fetch.sh"
+export CRYPTO_RESEARCH_RESEARCH="$tmp/absent/research_ctl.sh"
+
+cr_run bash "$ctl" init "波次单测" --asset HYPE
+cr_rc "init exits 0" 0
+RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"; RUN_DIR="$home/$RUN_ID"
+
+cr_run bash "$ctl" wave "$RUN_ID"
+cr_rc "wave before scope exits 0" 0
+cr_out "wave 0 before scope" '^WAVE: 0'
+cr_out "wave 0 ready scope" 'READY: W0_scope'
+cr_out "wave 0 packet" 'PACKET: W0_scope'
+
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(state_set reseal);
+    my ($run) = @ARGV;
+    state_set($run, "scope", "done");
+    reseal($run);
+' "$RUN_DIR"
+
+cr_run bash "$ctl" wave "$RUN_ID"
+cr_rc "wave 1 after scope exits 0" 0
+cr_out "wave 1" '^WAVE: 1'
+cr_out "wave 1 ready market" 'W1_market'
+cr_out "wave 1 ready fundamentals" 'W1_fundamentals'
+cr_out "wave 1 ready supply claims" 'W1_supply_claims'
+cr_out "wave 1 ready value capture" 'W1_value_capture'
+cr_out "wave 1 ready peer shortlist" 'W1_peer_shortlist'
+cr_out "wave 1 notes parallel subagents" '并行派 subagent'
+
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(state_set reseal);
+    my ($run) = @ARGV;
+    state_set($run, $_, "done") for qw(market fundamentals);
+    reseal($run);
+' "$RUN_DIR"
+
+cr_run bash "$ctl" wave "$RUN_ID"
+cr_rc "wave thesis after fund exits 0" 0
+cr_out "wave thesis" '^WAVE: thesis'
+cr_out "wave thesis ready verify" 'READY: W_thesis_verify'
+
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(state_set reseal);
+    my ($run) = @ARGV;
+    state_set($run, "thesis_verify", "ok");
+    state_set($run, "thesis", "done");
+    reseal($run);
+' "$RUN_DIR"
+
+cr_run bash "$ctl" wave "$RUN_ID"
+cr_rc "wave 2 after thesis exits 0" 0
+cr_out "wave 2" '^WAVE: 2'
+cr_out "wave 2 ready peer add" 'W2_peer_add'
+cr_out "wave 2 ready valuation" 'W2_valuation'
+
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(state_set reseal);
+    my ($run) = @ARGV;
+    state_set($run, "valuation", "done");
+    reseal($run);
+' "$RUN_DIR"
+
+cr_run bash "$ctl" wave "$RUN_ID"
+cr_rc "wave 3 after valuation exits 0" 0
+cr_out "wave 3" '^WAVE: 3'
+cr_out "wave 3 ready risk" 'W3_risk'
+
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(state_set reseal);
+    my ($run) = @ARGV;
+    state_set($run, "risk", "done");
+    reseal($run);
+' "$RUN_DIR"
+
+cr_run bash "$ctl" wave "$RUN_ID"
+cr_rc "wave 4 after risk exits 0" 0
+cr_out "wave 4" '^WAVE: 4'
+cr_out "wave 4 ready report" 'W4_report'
+
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(state_set reseal);
+    my ($run) = @ARGV;
+    state_set($run, "report", "done");
+    reseal($run);
+' "$RUN_DIR"
+
+cr_run bash "$ctl" wave "$RUN_ID"
+cr_rc "wave done exits 0" 0
+cr_out "wave done" '^WAVE: done'

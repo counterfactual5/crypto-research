@@ -18,8 +18,9 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 ## 启动三步
 
 1. `bash scripts/crypto_research_ctl.sh init "<问题原话>" --asset <ticker>`
-2. `bash scripts/crypto_research_ctl.sh next <运行编号>`：输出里每条 `NEXT:` 照抄执行（范围完成后可能同时给出 `market` 与 `fundamentals` 两条，宿主允许则并行；同业短名单可同步选题，`peer add` 仍在论点后；两边都完成后再 `next`；论点及之后仍一次一条），走到末行 `DONE: 报告完成…` 为止
-3. `bash scripts/crypto_research_ctl.sh facts <运行编号>`：每个数字的来源、端点与取数时间
+2. `bash scripts/crypto_research_ctl.sh wave <运行编号>`：**优先**——读 `WAVE:` / `READY:` / `PACKET:`，对每个包打开 `references/waves/<id>.md`，宿主允许则**一次并行派** READY 包的 subagent；汇合后再 `wave`。只经本 ctl 写账本。编排说明见 [orchestration.md](docs/design/orchestration.md)。
+3. 也可用 `bash scripts/crypto_research_ctl.sh next <运行编号>`（单条/双条 `NEXT:` 提示）；并行编排以 `wave` 为准。走到 `DONE: 报告完成…` 为止。
+4. `bash scripts/crypto_research_ctl.sh facts <运行编号>`：每个数字的来源、端点与取数时间
 
 ## 阶段
 
@@ -33,7 +34,7 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 | 风险 | 七类风险扫描 | 七类每类有发现、覆盖行或脚本行 |
 | 报告 | 渲染十章报告与执行卡 | 报告闸门七项全过 |
 
-七个阶段都已实现；范围之后行情 ∥ 基本面 ∥ 同业短名单（选题）可并行，同业取数与估值仍在论点后、不对竞品跑全流水线；论点及之后仍按序。第二法折持币人经济流（非金库）；无持币人路径或解锁与 `supply_12m` 脱节时脚本/闸门拦下。一个阶段完成后它的写入命令一律退出 3、不改账本，要改就另起一个新运行；论点完成后 `market`、`fundamentals`（含 `--llama`、`--done`）与 `verify` 同样退出 3，`claim add` 不受影响。
+七个阶段都已实现；编排层 `wave` 给出可并行包（按波次依赖拆任务/派工）。范围之后行情 ∥ 基本面 ∥ 供给/捕获主张 ∥ 同业短名单可并行；同业取数与估值在论点后；不对竞品跑全流水线。第二法折持币人经济流（非金库）；无持币人路径或解锁与 `supply_12m` 脱节时脚本/闸门拦下。一个阶段完成后它的写入命令一律退出 3、不改账本，要改就另起一个新运行；论点完成后 `market`、`fundamentals`（含 `--llama`、`--done`）与 `verify` 同样退出 3，`claim add` 不受影响。
 
 ## 每个阶段的命令
 

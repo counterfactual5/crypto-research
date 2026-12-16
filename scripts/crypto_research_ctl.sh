@@ -15,6 +15,7 @@ usage() {
     cat <<EOF
 usage: crypto_research_ctl.sh init "<问题>" --asset <ticker>
        crypto_research_ctl.sh next <运行编号>
+       crypto_research_ctl.sh wave <运行编号>
        crypto_research_ctl.sh scope <运行编号> [--id <coingecko id>]
        crypto_research_ctl.sh market <运行编号>
        crypto_research_ctl.sh fundamentals <运行编号> [--llama <协议标识> --basis "<依据>"] | --done
@@ -136,9 +137,9 @@ case "$sub" in
         [[ "${#ticker}" -le 20 ]] || { echo "error: ticker 只能是 1-20 个字母或数字: $ticker" >&2; exit 2; }
         lock_take "$home/.lock" # the home lock guards the run id allocation
         ledger_out init "$home" "$q" "$ticker" ;;
-    next|scope|market|facts|fundamentals|claim|verify|thesis|signpost|catalyst|peer|assumption|scenario|ruling|valuation|risk|narrative|execution|report|brief|sources)
+    next|wave|scope|market|facts|fundamentals|claim|verify|thesis|signpost|catalyst|peer|assumption|scenario|ruling|valuation|risk|narrative|execution|report|brief|sources)
         case "$sub" in
-            next|market|facts|verify|brief) [[ $# -eq 1 ]] || die_usage ;;
+            next|wave|market|facts|verify|brief) [[ $# -eq 1 ]] || die_usage ;;
             scope) [[ $# -ge 1 && $# -le 3 ]] || die_usage ;;
             fundamentals) [[ $# -ge 1 ]] || die_usage ;;
             valuation) [[ $# -ge 1 && $# -le 3 ]] || die_usage ;;
@@ -176,9 +177,11 @@ case "$sub" in
                     fi
                     if [[ "$market_todo" -eq 1 && "$fund_script" -eq 1 ]]; then
                         echo "阶段：行情 ∥ 基本面 ∥ 同业短名单（可并行）"
+                        echo "NOTE: 并行编排优先 wave $run_id（READY 包一次派 subagent）；下列 NEXT 为单线程兜底"
                         echo "NOTE: market 与 fundamentals 可并行；两边都完成后才进论点"
                         echo "NOTE: 同业短名单可与上两项并行：只选题（CoinGecko id + llama slug + 可比依据），不对竞品跑全流水线；peer add 取数仍在论点完成后"
                         echo "NOTE: fundamentals 若尚无 llama_slug，须加 --llama <协议标识> --basis \"<依据>\""
+                        echo "NEXT: bash scripts/crypto_research_ctl.sh wave $run_id"
                         echo "NEXT: bash scripts/crypto_research_ctl.sh market $run_id"
                         echo "NEXT: bash scripts/crypto_research_ctl.sh fundamentals $run_id"
                         exit 0
@@ -244,6 +247,9 @@ case "$sub" in
                 fi
                 # every implemented stage is done: the pipeline is complete
                 echo "DONE: 报告完成，七个阶段都已过闸" ;;
+            wave)
+                # read-only orchestration hint: READY packets for parallel subagent dispatch
+                exec bash "$here/scripts/wave/wave.sh" "$RUN_DIR" ;;
             scope)
                 opt_id=""
                 if [[ $# -eq 2 && "$1" == "--id" ]]; then opt_id="$2"
