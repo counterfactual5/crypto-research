@@ -296,8 +296,9 @@ g4_tried_path() {
     do_cmd
     check_eq "G4 范围退出 0" 0 "$CMD_RC"
     do_next
-    check_re "G4 next 再给行情" '^NEXT: bash scripts/crypto_research_ctl\.sh market ' "$NEXT_LAST"
-    do_cmd
+    check_re "G4 next 再给行情" '^NEXT: bash scripts/crypto_research_ctl\.sh market ' \
+        "$(printf '%s\n' "$NEXT_OUT" | grep '^NEXT: .* market ' | head -n 1)"
+    CMD_OUT="$( cd "$CR_ROOT" && eval "$(printf '%s\n' "$NEXT_OUT" | grep '^NEXT: .* market ' | head -n 1 | sed 's/^NEXT: //')" 2>&1 )"; CMD_RC=$?
     check_eq "G4 日线两个来源都取不到时行情仍退出 0（现价有记录）" 0 "$CMD_RC"
     check_eq "G4 closes 是 n.d." "n.d." "$(ff "$dir" closes 2)"
     check_eq "G4 closes 的端点列仍是模板写法" "/api/v3/klines,/api/v3/coins/{id}/market_chart" "$(ff "$dir" closes 5)"

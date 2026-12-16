@@ -74,8 +74,12 @@ cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "日期形状不
 cr_rc "a malformed --date is a usage error" 2
 cr_eq "the refusals wrote nothing" "$n_before" "$(claims)"
 
+cr_run bash "$ctl" claim "$RUN_ID" add --topic unlocks --text "检索范围内未发现" --source "https://docs.example/unlocks-search"
+cr_rc "unlocks 检索范围内未发现 without --date registers" 0
+cr_eq "not-found unlocks stores date as -" "-" "$(rowc "$(claims)" 5)"
+
 cr_run bash "$ctl" claim "$RUN_ID" add --topic value_capture --text "合规的主张" --source "docs/ok.md"
-cr_eq "a claim after the refusals continues the id sequence" "c06" "$CR_OUT"
+cr_eq "a claim after the refusals continues the id sequence" "c07" "$CR_OUT"
 
 # ---- tamper detection on claims.tsv
 orig="$tmp/claims.orig"

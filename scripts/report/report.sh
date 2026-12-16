@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # report/report.sh — the shell entry of the report stage's commands: <run dir>
-# narr set | narr list | exe set | render | check | gate. The entry crypto_research_ctl.sh
+# narr set | narr list | exe set | render | check | gate | brief. The entry crypto_research_ctl.sh
 # has taken the run lock, verified the seal and validated the argument shapes. Everything else happens
-# in report_calc.pl (REPORT.md is rendered from the ledger; it is not a sealed table).
+# in report_calc.pl (REPORT.md / BRIEF.md are rendered from the ledger; they are not sealed tables).
 set -u
 export LC_ALL=C
 PATH="/usr/bin:/bin:/usr/sbin:/sbin${PATH:+:$PATH}"

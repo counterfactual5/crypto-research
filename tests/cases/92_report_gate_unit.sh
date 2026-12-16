@@ -35,6 +35,8 @@ seed() { # a fresh run carried to 风险完成 with a gate-passing ledger except
             ["tp_target", 66, "USD", "测算", "-", $TS, $TS, "inputs: tp_method1,tp_method2"],
             ["tp_divergence", 12.4, "%", "测算", "-", $TS, $TS, "inputs: tp_method1,tp_method2"],
             ["upside_base", 20, "%", "测算", "-", $TS, $TS, "inputs: tp_base,price"],
+            ["compare_30d_tp_method1", 10, "USD", "测算", "-", $TS, $TS, "inputs: compare_30d"],
+            ["compare_90d_tp_method1", 48, "USD", "测算", "-", $TS, $TS, "inputs: compare_90d"],
             ["tp_bear", 50, "USD", "测算", "-", $TS, $TS, "inputs: tp_target,revenue,multiple"],
             ["tp_base", 66, "USD", "测算", "-", $TS, $TS, "inputs: tp_target,revenue,multiple"],
             ["tp_bull", 80, "USD", "测算", "-", $TS, $TS, "inputs: tp_target,revenue,multiple"],
@@ -52,7 +54,7 @@ seed() { # a fresh run carried to 风险完成 with a gate-passing ledger except
             ["signpost", "b02", "-", "流通市值", "回到 80 亿美元", "12 个月后", "-", "-", "-", "b02", "-", $TS],
             ["signpost", "b03", "-", "流通市值", "涨到 95 亿美元", "12 个月后", "-", "-", "-", "b03", "-", $TS],
             ["ruling", "-", "目标价跟第 1 法；另一法折价的原因：费用口径更保守", "tp_method1,tp_method2", "1", "-", "-", "-", "-", "tp_method1;tp_method2", "-", $TS],
-            ["rating", "-", "买入（目标空间 20%）；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）", "upside_base", "20", "12 个月后", "-", "docs/SPEC.md:77", "-", "tp_base;price", "-", $TS]);
+            ["rating", "-", "买入（目标空间 20%）", "upside_base", "20", "12 个月后", "-", "docs/SPEC.md:77", "-", "tp_base;price", "-", $TS]);
         judgments_append($run, ["signpost", "b01", "-", "近 30 天费用", "跌破 900 万美元", "季度披露后", "-", "-", "-", "b01", "-", $TS]) if $with_sign eq "with";
         state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
         state_set($run, "thesis_verify", "ok");
@@ -221,12 +223,43 @@ cr_no_out "a 无法评级 rating skips the band check" '评级与评级带不一
 cr_out "the skip still refuses on the off-ledger number, stage not done" '98 美元 对不上账本'
 cr_eq "still not done" "" "$(state_of report)"
 
-# ---- run A's gate passes: 报告完成, the stage done, next stops at the verbatim DONE:
+# stacked units: placeholder already carries 美元
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；现价 {{facts:price}} 美元。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "stacked 美元 after a placeholder exits 3" 3
+cr_out "the gate names the stacked 美元 unit" '叠写单位「美元 \[…\] 美元」|美元 \[.*\] 美元'
 cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
+
+# ---- run A's gate passes: 报告完成, BRIEF written, the stage done, next stops at the verbatim DONE:
 cr_run bash "$ctl" report "$RUN_ID" --done
 cr_rc "with every item fixed --done exits 0" 0
 cr_out "the pass prints 报告完成" '^报告完成$'
 cr_eq "state records report done" "done" "$(state_of report)"
+cr_file "BRIEF.md is written on a successful --done" "$RUN_DIR/BRIEF.md"
+cr_has "BRIEF starts with a title line" "$RUN_DIR/BRIEF.md" '^# '
+cr_has "BRIEF has the four fixed sections" "$RUN_DIR/BRIEF.md" '## 结论'
+cr_has "BRIEF has 为何如此" "$RUN_DIR/BRIEF.md" '## 为何如此'
+cr_has "BRIEF has 同业对照" "$RUN_DIR/BRIEF.md" '## 同业对照'
+cr_has "BRIEF peer table headers" "$RUN_DIR/BRIEF.md" '\| 资产 \| 市值 \| 费用倍数 \|'
+cr_has "BRIEF has 情景敏感度" "$RUN_DIR/BRIEF.md" '## 情景敏感度'
+cr_has "BRIEF scenario table has 隐含目标价" "$RUN_DIR/BRIEF.md" '隐含目标价'
+cr_has "BRIEF has 证伪条件" "$RUN_DIR/BRIEF.md" '## 证伪条件'
+cr_has "BRIEF 证伪 opens with withdraw-main-conclusion" "$RUN_DIR/BRIEF.md" '当前主结论.*不再成立'
+cr_has "BRIEF has 必须知道" "$RUN_DIR/BRIEF.md" '## 必须知道'
+cr_eq "BRIEF drops old 翻盘条件 heading" "0" "$(grep -c '## 翻盘条件' "$RUN_DIR/BRIEF.md" || true)"
+cr_has "BRIEF names the default-window main conclusion" "$RUN_DIR/BRIEF.md" '主结论（默认窗 365d'
+cr_has "BRIEF carries the multi-horizon table" "$RUN_DIR/BRIEF.md" '\| 期限 \| 窗口 \| 目标价 \| 较现价 \| 评级 \|'
+cr_has "BRIEF short row reflects compare_30d" "$RUN_DIR/BRIEF.md" '\| 短期 \| 30d 年化 \|'
+cr_has "BRIEF medium row reflects compare_90d" "$RUN_DIR/BRIEF.md" '\| 中期 \| 90d 年化 \| 48'
+cr_eq "BRIEF omits 窗口敏感口径陷阱 (table already shows horizons)" "0" \
+    "$(grep -c '窗口敏感' "$RUN_DIR/BRIEF.md" || true)"
+cr_has "BRIEF ends with 详读 pointing at REPORT.md" "$RUN_DIR/BRIEF.md" '详读：.*REPORT\.md'
+cr_eq "BRIEF has no rating-band legend dump" "0" "$(grep -c '评级口径' "$RUN_DIR/BRIEF.md" || true)"
+cr_eq "BRIEF has no execution-card narrative" "0" "$(grep -cE '入场区|证伪位|执行卡' "$RUN_DIR/BRIEF.md" || true)"
+cr_run bash "$ctl" brief "$RUN_ID"
+cr_rc "brief reprints without resealing" 0
+cr_out "brief stdout carries 结论" '## 结论'
+cr_out "brief stdout carries 详读" '详读：'
 cr_run bash "$ctl" report "$RUN_ID" --check
 cr_rc "--check passes on the freshly rendered file" 0
 cr_run bash "$ctl" next "$RUN_ID"
@@ -254,7 +287,7 @@ cr_run bash "$ctl" report "$RUN_ID" --check
 cr_rc "removing the coverage line makes --check exit 3" 3
 cr_out "--check names the missing coverage block" '第 9 章缺覆盖范围块'
 cp -p "$tmp/report_a.md" "$RUN_DIR/REPORT.md"
-perl -pi -e 'if (/现价 \| 55 美元/) { s/55 美元/56 美元/ }' "$RUN_DIR/REPORT.md"
+perl -pi -e 'if (/现价 \| 55\.00 美元/) { s/55\.00 美元/56.00 美元/ }' "$RUN_DIR/REPORT.md"
 cr_run bash "$ctl" report "$RUN_ID" --check
 cr_rc "a hand-changed number makes --check exit 3" 3
 cr_out "--check names the line that differs" '不一致（第 [0-9]+ 行）'
@@ -324,7 +357,7 @@ cr_out "a superseded signpost does not cover its scenario" '情景 b01 没有路
 # ---- run D: a rating row whose content reads as no band and no space
 seed with
 cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑。"
-perl -pi -e 's/买入（目标空间 20%）；评级口径: [^\t]*/评级待定/' "$RUN_DIR/judgments.tsv"
+perl -pi -e 's/买入（目标空间 20%）/评级待定/' "$RUN_DIR/judgments.tsv"
 perl -I"$CR_ROOT/scripts/ledger" -e 'use Ledger qw(reseal); reseal($ARGV[0]);' "$RUN_DIR"
 cr_run bash "$ctl" report "$RUN_ID" --done
 cr_rc "a rating row that reads as no band refuses the gate" 3
@@ -358,3 +391,23 @@ cr_out "mismatched adopted method is identified" '目标价与所采用方法不
 cr_out "mismatched rating percentage is identified" '评级目标空间与账本 upside_base 不一致'
 cr_has "the window is derived from the ledger in the report" "$RUN_DIR/REPORT.md" '估值历史口径：近 365 天实绩'
 cr_has "missing sentiment is disclosed separately" "$RUN_DIR/REPORT.md" '情绪与仓位：未覆盖'
+
+# ---- run F: compare TP marked 不宜解读 must appear in BRIEF（render + brief 只读）
+seed with
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my $ts="2026-12-09T00:00:00Z";
+    facts_upsert($ARGV[0],
+        ["compare_30d_tp_method1","n.d.","USD","测算","-",$ts,$ts,
+         "不宜解读：短窗同业倍数相对 365d 偏离过大（30d：费用中位 30× / 2× ≈ 15.0；阈值 >5×）"],
+        ["compare_30d_tp_method2","n.d.","USD","测算","-",$ts,$ts,
+         "不宜解读：短窗同业倍数相对 365d 偏离过大（30d：费用中位 30× / 2× ≈ 15.0；阈值 >5×）"]);
+    reseal($ARGV[0]);
+' "$RUN_DIR"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "不宜解读 compare still lets --done pass when BRIEF discloses it" 0
+cr_has "BRIEF names 不宜解读 for suppressed short compare" "$RUN_DIR/BRIEF.md" '不宜解读'
+cr_has "BRIEF short row shows n.d. reason" "$RUN_DIR/BRIEF.md" 'n\.d\.\（不宜解读'
+cr_run bash "$ctl" brief "$RUN_ID"
+cr_out "brief reprint still names 不宜解读" '不宜解读'

@@ -229,7 +229,14 @@ to_fundamentals_done() { # after do_init: scope, market and the script part of f
     cr fundamentals "$RUN" --llama hyperliquid --basis "defillama.com/protocol/hyperliquid 的地址栏"
     check_eq "$SCN 基本面脚本部分退出 0" 0 "$CR_RC"
 }
-fund_gate() { # the gate of the fundamentals stage, with whatever claims were registered by then
+fund_gate() { # fundamentals --done; fill any missing topic with an explicit 检索范围内未发现 claim
+    local f="$CRYPTO_RESEARCH_HOME/$RUN" t
+    for t in inflation unlocks value_capture; do
+        if ! awk -F'\t' -v topic="$t" '$2 == topic { found = 1 } END { exit !found }' "$f/claims.tsv" 2>/dev/null; then
+            cr claim "$RUN" add --topic "$t" --text "检索范围内未发现" --source "https://docs.example/missing-$t"
+            check_eq "$SCN 补登记 $t 主张退出 0" 0 "$CR_RC"
+        fi
+    done
     cr fundamentals "$RUN" --done
     check_eq "$SCN 基本面闸门退出 0" 0 "$CR_RC"
 }
@@ -348,7 +355,6 @@ t1_happy_path() {
     check_eq "T1 独立性不是 attested 的主张在账本里有标注" "非独立核验（self）" "$(cid "$f" c01 10)"
     check_eq "T1 两条都过的主张没有标注" "-" "$(cid "$f" c02 10)"
     check_eq "T1 不在夹具里的主张仍是未核验" "未核验" "$(cid "$f" c03 6)"
-    check_eq "T1 闸门代写的那一行没被改动" "检索范围内未发现" "$(awk -F'\t' '$6 == "检索范围内未发现" { print $6 }' "$f/claims.tsv")"
     check_eq "T1 research 被调用了一次 init" 1 "$(stub_calls init | grep -c .)"
     check_eq "T1 research 被调用了一次 export-refs" 1 "$(stub_calls export-refs | grep -c .)"
     check_eq "T1 开的是轻档" "light" "$(stub_calls init | cut -f4)"
@@ -357,8 +363,8 @@ t1_happy_path() {
     for t in "$T_OKX" "$T_HIP" "$T_OFF" "$T_REV" "$T_AF"; do
         check_has "T1 research 的问题列出了待核验的主张：${t:0:12}…" "$t" "$q"
     done
-    check_hasnt "T1 research 的问题不含闸门代写的那一行" "检索范围内未发现" "$q"
-    check_eq "T1 state.tsv 记着核验结果" "ok" "$(srow "$f" thesis_verify)"
+    # unlocks was filled by fund_gate as 检索范围内未发现; verify question lists all 未核验 rows including it
+    check_eq "T1 state.tsv 记着核验结果" "ok（非独立）" "$(srow "$f" thesis_verify)"
     check_has "T1 verify 的输出点名 research 的运行编号" "$RID" "$CMD_OUT"
     check_re "T1 verify 的输出列出了导入的主张与引用" "c01.*research:$RID/c03|research:$RID/c03.*c01" "$CMD_OUT"
     cr facts "$RUN"
@@ -612,25 +618,34 @@ t5_nothing_confirmed() {
     do_next
     check_re "T5 next 给核验" '^NEXT: .* verify ' "$NEXT_LAST"
     do_cmd
-    check_eq "T5 research 在场、导出成功却没有已确认主张时 verify 退出 3" 3 "$CMD_RC"
-    check_re "T5 账本里写明没有已确认的主张" '^无已确认主张（.+）$' "$(srow "$f" thesis_verify)"
-    check_has "T5 verify 的输出说明没有已确认的主张" "已确认" "$CMD_OUT"
+    # empty export after init is 核验未完成 (exit 0), not a hard fail — driver must gather+vote then re-verify
+    check_eq "T5 research 在场、导出为空时 verify 退出 0（核验未完成）" 0 "$CMD_RC"
+    check_re "T5 账本里写明核验未完成" '^核验未完成（.+）$' "$(srow "$f" thesis_verify)"
+    check_has "T5 verify 的输出说明核验未完成" "核验未完成" "$CMD_OUT"
     check_eq "T5 主张保持未核验" "未核验" "$(cid "$f" c01 6)"
     do_next
     check_re "T5 next 仍给核验" '^NEXT: .* verify ' "$NEXT_LAST"
     cr thesis "$RUN" add --text "$TH1" --claims c01
     cr signpost "$RUN" add --thesis t01 --observe "$OBS1" --threshold "$THR1" --at "$AT1"
     cr thesis "$RUN" --done
-    check_eq "T5 没有已确认主张时闸门拒绝" 3 "$CR_RC"
-    check_has "T5 闸门说明没有已确认的主张" "已确认" "$CR_OUT"
+    check_eq "T5 核验未完成时闸门拒绝" 3 "$CR_RC"
+    check_has "T5 闸门说明核验尚未完成" "核验尚未完成" "$CR_OUT"
     check_hasnt "T5 没有放行" "论点完成" "$CR_OUT"
     check_nore "T5 state.tsv 里论点阶段没有完成" '^done$' "$(srow "$f" thesis)"
-    # nothing to verify at all
+    # nothing to verify at all: fundamentals done with zero claim rows (gate normally refuses;
+    # seed state so next offers verify against an empty open set)
     use_home3 "$WORK/home/t5b" ok ok ok
     REG_TXT="$WORK/reg_t5b.txt"; : > "$REG_TXT"
     do_init "HYPE 现在能不能买" HYPE || return 0
     to_fundamentals_done || return 0
-    fund_gate
+    f="$WORK/home/t5b/$RUN"
+    perl -I"$CR_ROOT/scripts/ledger" -e '
+        use Ledger qw(state_set reseal);
+        my ($run) = @ARGV;
+        state_set($run, "fundamentals", "done");
+        reseal($run);
+    ' "$f"
+    : > "$STUB3_LOG"
     do_next
     check_re "T5 一条主张都没登记时 next 同样给核验" '^NEXT: .* verify ' "$NEXT_LAST"
     do_cmd

@@ -122,8 +122,8 @@ rating_check() { # <tag> <run dir>: one current rating row, its band as the orac
         "$(xv rating)"*) ok "$tag 评级的档位与 oracle 一致" ;;
         *) notok "$tag 评级的档位与 oracle 一致" "want a text starting with: $(xv rating)" "got:  $text" ;;
     esac
-    check_re "$tag 评级行的内容是「档位（目标空间 x%）；评级口径: …」，评级口径那一行逐字" \
-        '^((买入|增持|中性|减持)（目标空间 -?[0-9.]+%）|无法评级（两法都没有结果）)；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）$' "$text"
+    check_re "$tag 评级行的内容是短文案「档位（目标空间 x%）」或无法评级，不嵌评级口径" \
+        '^((买入|增持|中性|减持)（目标空间 -?[0-9.]+%）|无法评级（两法都没有结果）)$' "$text"
     check_eq "$tag 评级行的状态是 -" "-" "$(printf '%s\n' "$row" | cut -f12)"
     check_eq "$tag 评级行引用中性情景的目标价与现价" "tp_base;price" "$(printf '%s\n' "$row" | cut -f11)"
     check_eq "$tag 其余的评级行都写着被谁取代" "" "$(jrows "$f" rating | awk -F'\t' '$12 != "-" && $12 !~ /^已被 v[0-9][0-9] 取代$/' | cut -f1 | paste -sd, -)"
@@ -154,11 +154,13 @@ make_path($d4) unless -d $d4;
 my $DAY = 86_400;
 my $d_last = timegm(0, 0, 0, 7, 11, 2026); # the last completed UTC day, as in gen2.pl
 # id, slug, market cap, fdv, tvl, fees a day, revenue a day (0: the revenue endpoint answers 404), days of history
+# days=100: enough for 30d/90d annualization tests, not enough for 365d peer_flow_n≥2 —
+# so valuation --window 30d is the allowed 被迫短窗 path (default-window discipline).
 my @peers = (
-    ['peera', 'peer-a', 20_000_000_000, 30_000_000_000, 750_000_000, 1_000_000, 700_000, 400],
-    ['peerb', 'peer-b', 22_000_000_000, 33_000_000_000, 800_000_000, 1_200_000, 750_000, 400],
+    ['peera', 'peer-a', 20_000_000_000, 30_000_000_000, 750_000_000, 1_000_000, 700_000, 100],
+    ['peerb', 'peer-b', 22_000_000_000, 33_000_000_000, 800_000_000, 1_200_000, 750_000, 100],
     # the outlier: twice the market cap on a fifth of the fees and the revenue, a normal TVL multiple
-    ['peerc', 'peer-c', 40_000_000_000, 50_000_000_000, 1_600_000_000, 200_000, 140_000, 400],
+    ['peerc', 'peer-c', 40_000_000_000, 50_000_000_000, 1_600_000_000, 200_000, 140_000, 100],
     # a short history: twenty days of fees, no revenue endpoint
     ['peerd', 'peer-d', 5_000_000_000, 6_000_000_000, 300_000_000, 900_000, 0, 20],
 );
@@ -280,11 +282,15 @@ for my $k (sort keys %$own) {
 
 # the plan: the assumptions the probe registers
 my ($S, $G, $HS, $R) = (undef, undef, undef, undef);
-my $inputs = defined $F30 && defined $R30 && defined $TV;
-my $ok1 = $inputs && defined $med{fees} && defined $med{revenue} && defined $med{tvl};
-my $medimp = $ok1 ? median($med{fees} * $ann->($F30), $med{revenue} * $ann->($R30), $med{tvl} * $TV) : undef;
-my $ok1f = $inputs && defined $med{fees_fdv} && defined $med{revenue_fdv} && defined $med{tvl_fdv};
-my $medimpf = $ok1f ? median($med{fees_fdv} * $ann->($F30), $med{revenue_fdv} * $ann->($R30), $med{tvl_fdv} * $TV) : undef;
+my (@caps, @capsf);
+push @caps, $med{fees} * $ann->($F30) if defined $med{fees} && defined $F30;
+push @caps, $med{revenue} * $ann->($R30) if defined $med{revenue} && defined $R30;
+push @caps, $med{tvl} * $TV if defined $med{tvl} && defined $TV && $TV > 0;
+push @capsf, $med{fees_fdv} * $ann->($F30) if defined $med{fees_fdv} && defined $F30;
+push @capsf, $med{revenue_fdv} * $ann->($R30) if defined $med{revenue_fdv} && defined $R30;
+push @capsf, $med{tvl_fdv} * $TV if defined $med{tvl_fdv} && defined $TV && $TV > 0;
+my $medimp = @caps ? median(@caps) : undef;
+my $medimpf = @capsf ? median(@capsf) : undef;
 my %k = (main => 1.25, d11 => 1.10, d20 => 1.20);
 die "oracle4: variant $variant needs method 1 to be computable\n"
     if (exists $k{$variant} || $variant =~ /\Aband[0-9]+\z/) && !defined $medimp;
@@ -545,7 +551,7 @@ selftest4() { # this probe's own machinery must be right before its red can mean
         "a01${tab}assumption${tab}-${tab}supply_12m=200000000（依据：解锁表）${tab}supply_12m${tab}200000000${tab}-${tab}-${tab}circ_supply${tab}-${tab}circ_supply${tab}-${tab}$ts" \
         "b01${tab}scenario${tab}-${tab}bear：费用下滑${tab}revenue,multiple${tab}0.8,0.8${tab}12 个月后${tab}-${tab}-${tab}-${tab}tvl${tab}-${tab}$ts" \
         "s02${tab}signpost${tab}b01${tab}-${tab}近 30 天费用${tab}低于 1 亿${tab}每月 5 日${tab}-${tab}-${tab}-${tab}b01${tab}-${tab}$ts" \
-        "v01${tab}rating${tab}-${tab}买入（目标空间 81.8182%）；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）${tab}upside_base${tab}81.8182${tab}12 个月后${tab}-${tab}docs/SPEC.md:77${tab}-${tab}tp_base;price${tab}-${tab}$ts" > "$d/j_ok/judgments.tsv"
+        "v01${tab}rating${tab}-${tab}买入（目标空间 81.8182%）${tab}upside_base${tab}81.8182${tab}12 个月后${tab}-${tab}docs/SPEC.md:77${tab}-${tab}tp_base;price${tab}-${tab}$ts" > "$d/j_ok/judgments.tsv"
     perl -pe 's/^v01\trating/x01\trating/' "$d/j_ok/judgments.tsv" > "$d/j_w1/judgments.tsv"
     perl -pe 's/^s02\tsignpost\tb01/s02\tsignpost\tb09/' "$d/j_ok/judgments.tsv" > "$d/j_w2/judgments.tsv"
     perl -pe 's/\tcirc_supply\t-\tcirc_supply\t-\t/\tnosuchkey\t-\tnosuchkey\t-\t/' "$d/j_ok/judgments.tsv" > "$d/j_w3/judgments.tsv"
@@ -571,7 +577,7 @@ selftest4() { # this probe's own machinery must be right before its red can mean
     out="$( ( check_jrow 自检 "$d/a_w1" a04 "$a_shape" ) 2>&1 )"; check_re "自检：check_jrow 查出多写一个横杠的那一行" '^not ok' "$out"
     check_eq "自检：空的表用 grep -c 数出来是 0，不是空串" 0 "$(printf '' | grep -c .)"
     # rating_check against ledgers written by hand: the band text is the fourth column, the oracle names the band
-    local band='买入（目标空间 20%）；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）' p
+    local band='买入（目标空间 20%）' p
     mkdir -p "$d/r_ok" "$d/r_w1" "$d/r_w2" "$d/r_w3"
     for p in r_ok r_w1 r_w2 r_w3; do
         printf 'price\t55\tUSD\t测算\t-\t%s\t%s\tinputs: a\ntp_base\t66\tUSD\t测算\t-\t%s\t%s\tinputs: b\nupside_base\t20\t%%\t测算\t-\t%s\t%s\tinputs: c\n' "$ts" "$ts" "$ts" "$ts" "$ts" "$ts" > "$d/$p/facts.tsv"
@@ -662,6 +668,9 @@ v1_main() {
     calc
     check_val "V1 没有假设时" "$f" "$WORK/exp_v1a.tsv"
     check_eq "V1 脚本部分算过之后 state 记着" "ok" "$(srow "$f" valuation_calc)"
+    check_re "V1 写入 compare_30d 同业收入倍数对照" '^[0-9]' "$(ff "$f" compare_30d_peer_median_mult_revenue 2)"
+    check_re "V1 写入 compare_90d 同业收入倍数对照" '^[0-9]' "$(ff "$f" compare_90d_peer_median_mult_revenue 2)"
+    check_eq "V1 短窗主测仍写入 compare_365d 对照键" "compare_365d_tp_method1" "$(ff "$f" compare_365d_tp_method1 1)"
     check_has "V1 没有 supply_12m 时第一法的理由点名它" "supply_12m" "$(ff "$f" tp_method1 8)"
     check_has "V1 输出给出登记假设的命令" "assumption $RUN add --key supply_12m" "$CR_OUT"
     check_re "V1 输出列出本阶段写的行" "^tp_method1${tab}n\.d\." "$CR_OUT"

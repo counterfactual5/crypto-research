@@ -29,7 +29,7 @@ git clone https://github.com/counterfactual5/crypto-research.git ~/.agents/skill
 
 ```bash
 bash scripts/crypto_research_ctl.sh init "<问题原话>" --asset <ticker>
-bash scripts/crypto_research_ctl.sh next <运行编号>   # 末行 NEXT: 照抄执行，走到 DONE: 报告完成
+bash scripts/crypto_research_ctl.sh next <运行编号>   # 每条 NEXT: 照抄执行（范围后可能两条并行），走到 DONE: 报告完成
 ```
 
 启动与各阶段的做法见 [SKILL.md](SKILL.md) 与 `references/`。运行目录默认在仓库下的 `workspace/`，可用环境变量 `CRYPTO_RESEARCH_HOME` 改；报告渲染在运行目录里的 `REPORT.md`。

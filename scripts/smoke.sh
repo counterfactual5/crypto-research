@@ -174,6 +174,33 @@ supply() { # <subcommand> [its first option]: the canned content a stage needs, 
     return 0
 }
 
+run_next_line() { # <NEXT: bash scripts/... ...>: one command next offered (market ∥ fundamentals may yield two)
+    local line="$1"
+    local -a words args
+    read -r -a words <<< "${line#NEXT: }"
+    args=("${words[@]:2}") # what follows "bash scripts/crypto_research_ctl.sh" on the NEXT line
+    supply "${args[0]:-}" "${args[2]:-}"
+    if [[ "${args[0]:-}" == fundamentals && "${args[2]:-}" != --done && -n "$slug" ]]; then
+        args+=("--llama" "$slug" "--basis" "$basis")
+    fi
+    if [[ "${args[0]:-}" == valuation && "${args[2]:-}" == --done && -z "$ruled" ]]; then
+        # the gate asks for a ruling when its two methods are more than 20% apart: the first refusal that
+        # names one gets the canned ruling and a recalculation, then the gate runs once more
+        S_OUT="$(ctl "${args[@]}" 2>&1)"; rc=$?
+        printf '%s\n' "$S_OUT"
+        if [[ "$rc" -eq 3 && "$S_OUT" == *裁定* ]]; then
+            ruled=1
+            step ruling "$run_id" add --follow 1 --reason "$NOTE"
+            step valuation "$run_id"
+            step "${args[@]}"
+        elif [[ "$rc" -ne 0 ]]; then
+            fail "退出码 $rc：${args[*]}"
+        fi
+    else
+        step "${args[@]}"
+    fi
+}
+
 # ---------------------------------------------------------------- init is done: follow next to DONE
 
 last=""; steps=0
@@ -184,28 +211,13 @@ while [[ "$steps" -lt 60 ]]; do
     case "$last" in
         DONE:*) break ;;
         NEXT:*)
-            read -r -a words <<< "${last#NEXT: }"
-            args=("${words[@]:2}") # what follows "bash scripts/crypto_research_ctl.sh" on the NEXT line
-            supply "${args[0]:-}" "${args[2]:-}"
-            if [[ "${args[0]:-}" == fundamentals && "${args[2]:-}" != --done && -n "$slug" ]]; then
-                args+=("--llama" "$slug" "--basis" "$basis")
-            fi
-            if [[ "${args[0]:-}" == valuation && "${args[2]:-}" == --done && -z "$ruled" ]]; then
-                # the gate asks for a ruling when its two methods are more than 20% apart: the first refusal that
-                # names one gets the canned ruling and a recalculation, then the gate runs once more
-                S_OUT="$(ctl "${args[@]}" 2>&1)"; rc=$?
-                printf '%s\n' "$S_OUT"
-                if [[ "$rc" -eq 3 && "$S_OUT" == *裁定* ]]; then
-                    ruled=1
-                    step ruling "$run_id" add --follow 1 --reason "$NOTE"
-                    step valuation "$run_id"
-                    step "${args[@]}"
-                elif [[ "$rc" -ne 0 ]]; then
-                    fail "退出码 $rc：${args[*]}"
-                fi
-            else
-                step "${args[@]}"
-            fi
+            # after scope, next may print two NEXT lines (market ∥ fundamentals); run every one
+            while IFS= read -r nline; do
+                [[ -n "$nline" ]] || continue
+                run_next_line "$nline"
+            done <<EOF
+$(printf '%s\n' "$S_OUT" | grep '^NEXT:')
+EOF
             ;;
         *) fail "next 的末行不是 NEXT: 或 DONE:：$last" ;;
     esac

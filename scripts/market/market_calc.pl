@@ -497,4 +497,15 @@ for my $r (@rows) {
     next unless $r->[1] eq 'n.d.' && $r->[7] =~ /源不可用/;
     print "n.d. $r->[0]: $r->[7]\n";
 }
+# Surface the common VVV-class footgun: no Binance pair + CoinGecko 429 → closes cascade.
+my ($closes_row) = grep { $_->[0] eq 'closes' } @rows;
+if ($closes_row && $closes_row->[1] eq 'n.d.') {
+    print "NOTE: closes 不可用（"
+        . ($closes_row->[7] // '')
+        . "）。区间收益/波动率/beta/结构高低点会成片 n.d.；无 Binance 交易对时只能靠 CoinGecko 日线，遇 429 请稍后重跑 market。\n";
+}
+my @px_ok = grep { $_->[0] =~ /\Aprice_(binance|coingecko|llama)\z/ && $_->[1] ne 'n.d.' } @rows;
+if (@px_ok == 1) {
+    print "NOTE: 现价仅单源 $px_ok[0][0]=$px_ok[0][1]；双源交叉校验未覆盖。\n";
+}
 exit 0;

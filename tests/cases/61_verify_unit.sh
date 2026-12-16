@@ -13,12 +13,12 @@ export CRYPTO_RESEARCH_HOME="$home"
 export CRYPTO_RESEARCH_FETCH="$tmp/no-such-fetch.sh" # verify never fetches
 
 RID='r9346897fdc46391b'
-# three export rows, nine columns each: run id, claim id, source id, URL, quality, quote check,
-# independence, claim, quote — the shapes research_ctl.sh export-refs prints
+# export rows: run id, claim id, source id, URL, quality, quote check, independence, claim, quote,
+# vote dispute (10th col; `-` = clean). Legacy nine-column rows still import.
 cat > "$tmp/export-refs.tsv" <<'FIXTURE'
-r9346897fdc46391b	c01	s01	https://docs.example/hip	primary	ok	attested	HIP 是供应量有上限的标准	HIP is a capped supply standard.
-r9346897fdc46391b	c02	s02	https://docs.example/okx	secondary	unchecked	attested	OKX 称 97% 的手续费用于回购	OKX: 97% of fees go to buybacks.
-r9346897fdc46391b	c03	s02	https://docs.example/okx	secondary	ok	self	没有任何主张匹配这一行	No registered claim matches this row.
+r9346897fdc46391b	c01	s01	https://docs.example/hip	primary	ok	attested	HIP 是供应量有上限的标准	HIP is a capped supply standard.	-
+r9346897fdc46391b	c02	s02	https://docs.example/okx	secondary	unchecked	attested	OKX 称 97% 的手续费用于回购	OKX: 97% of fees go to buybacks.	争议:1refuted/2upheld
+r9346897fdc46391b	c03	s02	https://docs.example/okx	secondary	ok	self	没有任何主张匹配这一行	No registered claim matches this row.	-
 FIXTURE
 cat > "$tmp/stub.sh" <<'STUB'
 #!/usr/bin/env bash
@@ -77,7 +77,8 @@ cr_eq "c01 confirmed with the research reference" "已确认|research:$RID/c01" 
 cr_eq "c01 keeps the exported quote check and independence" "ok|attested" "$(claim_col c01 8)|$(claim_col c01 9)"
 cr_eq "c01 attested on both counts has no flag" "-" "$(claim_col c01 10)"
 cr_eq "c02 keeps unchecked as its quote check" "unchecked" "$(claim_col c02 8)"
-cr_eq "c02 is flagged 引句未核对" "引句未核对" "$(claim_col c02 10)"
+cr_eq "c02 is flagged 引句未核对 and contested votes" "引句未核对；核验有争议票（争议:1refuted/2upheld）" "$(claim_col c02 10)"
+cr_has "state books thesis_verify_disputes for c02" "$home/$RUN_ID/state.tsv" 'thesis_verify_disputes\tc02'
 cr_eq "c03 unmatched stays 未核验 with dashes" "未核验|-|-|-|-" "$(claim_col c03 6)|$(claim_col c03 7)|$(claim_col c03 8)|$(claim_col c03 9)|$(claim_col c03 10)"
 cr_eq "every claims row is ten columns now" "" "$(awk -F'\t' 'NF != 10 { print $1 }' "$home/$RUN_ID/claims.tsv")"
 cr_eq "state records thesis_verify ok" "ok" "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
@@ -132,6 +133,27 @@ cr_run bash "$ctl" claim "$RUN_ID" add --topic unlocks --text "2027 年 5 月解
 cr_run bash "$ctl" verify "$RUN_ID"
 cr_rc "verify stays 3 with a claim waiting for a verdict" 3
 cr_eq "the new claim stays 未核验" "未核验" "$(awk -F'\t' '$3 == "2027 年 5 月解锁 200 万枚" { print $6; exit }' "$home/$RUN_ID/claims.tsv")"
+
+# ---- self independence on a matched claim: verdict is ok（非独立）, thesis gate still accepts it
+RUN_ID="$(new_run "核验单测 self")"
+cat > "$tmp/export-self.tsv" <<'FIXTURE'
+r9346897fdc46391b	c01	s01	https://docs.example/hip	primary	ok	self	HIP 是供应量有上限的标准	HIP is a capped supply standard.
+FIXTURE
+export STUB_FIXTURE="$tmp/export-self.tsv" STUB_VMODE=ok
+: > "$STUB_LOG"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "HIP 是供应量有上限的标准" --source "https://docs.example/hip"
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_rc "verify with self independence exits 0" 0
+cr_eq "self independence records ok（非独立）" "ok（非独立）" \
+    "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
+cr_eq "the self claim is flagged 非独立核验（self）" "非独立核验（self）" "$(claim_col c01 10)"
+cr_run bash "$ctl" thesis "$RUN_ID" add --text "供应有上限" --claims c01
+cr_run bash "$ctl" signpost "$RUN_ID" add --thesis t01 --observe "费用" --threshold "低于 1 亿" --at "月初"
+cr_run bash "$ctl" catalyst "$RUN_ID" add --date 2027-03-15 --source "https://docs.example/x" --text "解锁落地" --impact high
+cr_run bash "$ctl" thesis "$RUN_ID" --done
+cr_rc "thesis gate accepts ok（非独立） when a confirmed claim is cited" 0
+cr_out "thesis gate prints 论点完成 under ok（非独立）" '论点完成'
+export STUB_FIXTURE="$tmp/export-refs.tsv" STUB_VMODE=ok
 
 # ---- the absent entry
 RUN_ID="$(new_run "核验单测 B")"
@@ -199,18 +221,19 @@ cr_eq "a signalled export is booked as an export failure naming the signal" \
     "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
 export STUB_VMODE=ok
 
-# ---- research answers but confirms nothing
+# ---- research answers but confirms nothing (empty export = 核验未完成, exit 0)
 RUN_ID="$(new_run "核验单测 D")"
 cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "HIP 是供应量有上限的标准" --source "https://docs.example/hip"
 export STUB_VMODE=empty
 cr_run bash "$ctl" verify "$RUN_ID"
-cr_rc "an export without rows exits 3" 3
-cr_eq "the verdict says 无已确认主张 with the reason" "无已确认主张（research 导出成功但没有已确认的主张）" \
+cr_rc "an export without rows exits 0 as 核验未完成" 0
+cr_eq "the verdict says 核验未完成" "核验未完成（轻档已就绪：请完成 research 检索与两名独立核验者投票后重跑 verify）" \
     "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
-cr_out "the refusal says there is no confirmed claim" '已确认'
+cr_out "stdout names 核验未完成" '核验未完成'
+cr_out "stdout prints NEXT verify" '^NEXT: bash scripts/crypto_research_ctl.sh verify '
 cr_eq "claims stay unwidened (six columns)" "6" "$(awk -F'\t' 'END { print NF; exit }' "$home/$RUN_ID/claims.tsv")"
 cr_run bash "$ctl" next "$RUN_ID"
-cr_out "after 无已确认主张 next offers verify again" '^NEXT: bash scripts/crypto_research_ctl.sh verify '
+cr_out "after 核验未完成 next offers verify again" '^NEXT: bash scripts/crypto_research_ctl.sh verify '
 export STUB_VMODE=ok
 
 # ---- nothing to verify at all: verify refuses and never calls research

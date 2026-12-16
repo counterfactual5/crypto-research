@@ -4,9 +4,11 @@
 # imports the export: a claim whose text matches an exported row byte for byte becomes 已确认 with the
 # research reference, the quote check and independence kept as given, and a 标注 naming whatever is not
 # clean; the whole table is widened to the ten-column shape. The verdict lands in state.tsv as
-# thesis_verify: ok, 源不可用（…） (research absent, init or export failed — then the command still
-# exits 0) or 无已确认主张（…） (exit 3). A repeat overwrites the previous verdict.
-# Exit: 0 ok or 源不可用 | 3 nothing to verify or nothing confirmed. One write pass, one reseal.
+# thesis_verify: ok (every matched claim independence is attested), ok（非独立） (any matched claim is
+# not attested), 源不可用（…） (research absent, init or export failed — then the command still
+# exits 0) or 核验未完成（…） when export is empty after init (exit 0 with NEXT steps — not a
+# hard fail of the first verify). A repeat overwrites the previous verdict.
+# Exit: 0 ok / 源不可用 / 核验未完成 | 3 nothing to verify or thesis already done. One write, one reseal.
 use strict;
 use warnings;
 use Ledger qw(claims_rows claims_import_verify state_get state_set reseal);
@@ -28,7 +30,7 @@ die "verify_calc: no research command configured (CR_RESEARCH_CMD)\n" if $entry 
 # ---------------------------------------------------------------- the claims waiting for a verdict
 
 my @open_rows = grep { ( @$_ >= 6 ? $_->[5] : '' ) eq '未核验' } claims_rows($run);
-gate_fail('账本里没有核验状态是 未核验 的主张：先用 claim <运行编号> add 登记主张（无主张的主题由 fundamentals --done 代写），再核验')
+gate_fail('账本里没有核验状态是 未核验 的主张：先用 claim <运行编号> add 登记主张，再核验')
     unless @open_rows;
 
 # ---------------------------------------------------------------- the research entry command
@@ -52,6 +54,7 @@ sub source_unavailable { # <inner text, without the closing paren> [<hint line>]
     # fullwidth one whatever the inner text holds (docs/design/pipeline.md §3), so one format serves every cause
     my ($inner, $hint) = @_;
     state_set($run, 'thesis_verify', "源不可用（$inner）");
+    state_set($run, 'thesis_verify_disputes', '-');
     claims_import_verify($run, map { $_->[0] => [ '未核验', '-', '-', '-', '未独立核验' ] } @open_rows);
     reseal($run);
     print "核验源不可用（$inner）\n";
@@ -123,7 +126,9 @@ if ($rc_exp != 0) {
 
 # ---------------------------------------------------------------- the export
 
-# nine columns: run id, claim id, source id, URL, source quality, quote check, independence, claim, quote
+# ten columns (legacy nine still accepted): run id, claim id, source id, URL, source quality, quote check,
+# independence, claim, quote, [vote dispute]. Dispute `-` or absent means clean; `争议:…` means a confirmed
+# claim still carries refuted vote(s) — BRIEF 必须知道 must surface it; ok vs ok（非独立） unchanged.
 my @export_rows;
 for my $l (split /\n/, $out_exp) {
     next if $l =~ /\A\s*\z/;
@@ -131,10 +136,16 @@ for my $l (split /\n/, $out_exp) {
 }
 
 if (!@export_rows) {
-    state_set($run, 'thesis_verify', '无已确认主张（research 导出成功但没有已确认的主张）');
+    # First verify often only inits the light archive; empty export is "not done yet", not a broken run.
+    my $rid = ($run =~ m{([^/]+)\z})[0];
+    state_set($run, 'thesis_verify',
+              '核验未完成（轻档已就绪：请完成 research 检索与两名独立核验者投票后重跑 verify）');
+    state_set($run, 'thesis_verify_disputes', '-');
     reseal($run);
-    gate_fail('research 导出成功，但没有一条已确认的主张（thesis_verify 记为 无已确认主张）：'
-            . '把核验做完再重跑 verify，或撤回相关论点');
+    print "核验未完成：research 轻档已初始化（或导出为空），还没有已确认主张\n";
+    print "下一步：在轻档里完成检索 / 抓取 / 派发两名核验者（RESEARCH_VOTER=dN），再执行\n";
+    print "NEXT: bash scripts/crypto_research_ctl.sh verify $rid\n";
+    exit 0;
 }
 
 my $rid = ($export_rows[0][0] // '') =~ /\Ar[0-9a-z]+\z/ ? $export_rows[0][0] : '';
@@ -143,12 +154,20 @@ my $rid = ($export_rows[0][0] // '') =~ /\Ar[0-9a-z]+\z/ ? $export_rows[0][0] : 
 my %updates;
 my %reset; # an open claim research did not confirm goes back to dashes: a 未独立核验 flag left by an earlier
            # degrade must not outlive the verdict it belonged to
+my @dispute_summaries;
 for my $cr (@open_rows) {
     my ($m) = grep { ( $_->[7] // '' ) eq ( $cr->[2] // '' ) } @export_rows;
     if ($m) {
         my @flag;
         push @flag, '引句未核对' unless ( $m->[5] // '' ) eq 'ok';
         push @flag, '非独立核验（' . ( $m->[6] // '' ) . '）' unless ( $m->[6] // '' ) eq 'attested';
+        my $dispute = $m->[9] // '';
+        if ($dispute ne '' && $dispute ne '-' && $dispute =~ /争议/) {
+            push @flag, "核验有争议票（$dispute）";
+            my $snip = $cr->[2] // '';
+            $snip = length($snip) > 24 ? substr($snip, 0, 24) . '…' : $snip;
+            push @dispute_summaries, ($cr->[0] // '') . "（$snip；$dispute）";
+        }
         $updates{ $cr->[0] } = [
             '已确认',
             'research:' . ( $m->[0] // '' ) . '/' . ( $m->[1] // '' ),
@@ -169,7 +188,14 @@ my @unmatched = grep { !exists $known_texts{ $_->[7] // '' } } @export_rows;
 # ---------------------------------------------------------------- write once, reseal once
 
 claims_import_verify($run, %updates, %reset);
-state_set($run, 'thesis_verify', 'ok');
+# any matched claim whose independence is not attested makes the verdict non-independent; the thesis
+# gate still accepts it, but chapter 9 and BRIEF must disclose the self-check
+my $all_attested = 1;
+for my $u (values %updates) {
+    $all_attested = 0 unless ($u->[3] // '') eq 'attested';
+}
+state_set($run, 'thesis_verify', $all_attested ? 'ok' : 'ok（非独立）');
+state_set($run, 'thesis_verify_disputes', @dispute_summaries ? join('；', @dispute_summaries) : '-');
 reseal($run);
 
 print "核验来源：research:$rid\n" if $rid ne '';
@@ -177,6 +203,7 @@ for my $cr (@open_rows) {
     my $u = $updates{ $cr->[0] } or next;
     print "已确认 $cr->[0]：$u->[1]（引句核对 $u->[2]，独立性 $u->[3]，标注 $u->[4]）\n";
 }
+print "核验争议：" . join('；', @dispute_summaries) . "\n" if @dispute_summaries;
 for my $m (@unmatched) {
     print "未匹配 research:" . ( $m->[0] // '' ) . '/' . ( $m->[1] // '' ) . '：账本里没有这条原文的主张' . "\n";
 }

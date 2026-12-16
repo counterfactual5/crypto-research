@@ -6,12 +6,13 @@
 #              | report_calc.pl <run dir> render           (the entry maps report <运行编号> to this)
 #              | report_calc.pl <run dir> check            (the entry maps report --check to this)
 #              | report_calc.pl <run dir> gate             (the entry maps report --done to this)
+#              | report_calc.pl <run dir> brief            (the entry maps brief <运行编号> to this)
 # Registers a chapter's narrative text (with {{facts:…}}/{{claims:…}}/{{judgments:…}} placeholders) or the
 # execution card, renders REPORT.md from the ledger alone, or runs the report gate (docs/design/pipeline.md
 # §3, the sixth command surface). Before the risk stage is done every action exits 3 with the GATE line;
-# after the report stage is done every action that writes exits 3 too — render and check stay readable.
-# REPORT.md is not a sealed table: writing it does not reseal. A refusal or a refused gate writes nothing
-# into the ledger. Exit: 0 ok | 1 refused | 2 usage | 3 gate not met.
+# after the report stage is done every action that writes exits 3 too — render, check and brief stay readable.
+# REPORT.md and BRIEF.md are not sealed tables: writing them does not reseal. A refusal or a refused gate
+# writes nothing into the ledger. Exit: 0 ok | 1 refused | 2 usage | 3 gate not met.
 use strict;
 use warnings;
 use Ledger qw(peers_rows facts_rows claims_rows judgments_rows narrative_rows narrative_set judgments_append
@@ -23,7 +24,7 @@ usage: report_calc.pl <run dir> narr set --chapter <1-7> --text "<text>"
        report_calc.pl <run dir> narr list
        report_calc.pl <run dir> exe set --thesis <t 编号> --entry "<价格区间>" --entry-facts <事实 key,…>
                                        --stop <止损价> --stop-facts <事实 key 或 s 编号,…> --recheck <e 或 s 编号>
-       report_calc.pl <run dir> render | check | gate
+       report_calc.pl <run dir> render | check | gate | brief
 EOF
 
 my $run = shift @ARGV or die $usage;
@@ -72,6 +73,7 @@ my @DERIVED_KEYS = qw(price btc_price ret_1d ret_7d ret_30d ret_90d btc_ret_1d b
                       btc_ret_90d excess_30d excess_90d dd_from_ath pos_90d high_20d low_20d high_55d
                       low_55d high_200d low_200d vol_30d beta_90d corr_90d z_1d);
 my %UNIT_WORD = ('USD' => '美元', '%' => '%', '倍' => '倍', '枚' => '枚', '点' => '点');
+my %FG_BAND = ('Extreme Fear' => '极度恐惧', Fear => '恐惧', Neutral => '中性', Greed => '贪婪', 'Extreme Greed' => '极度贪婪');
 # the display names of the rows a chapter table carries; a key without one here prints as the key is
 my %HEAD_LABEL = (price => '现价', tvl => 'TVL', market_cap => '流通市值', fdv => '完全稀释估值',
                   volume_24h => '24 小时成交额', circ_supply => '流通量', total_supply => '总量',
@@ -84,6 +86,7 @@ my %CHECK_UNIT = ('USD' => [['美元', 1], ['万美元', 1e4], ['亿美元', 1e8
                   '枚'  => [['枚', 1], ['万枚', 1e4], ['亿枚', 1e8]],
                   '%'  => [['%', 1]],
                   '倍'  => [['倍', 1]]);
+my $NON_INDEP_LINE = '核验未独立（驱动者自查）：主张未经两个不同派发 id 的核验者反驳；不得仅写核验 ok。';
 
 sub risk_done_p { return (state_get($run, 'risk') // '') eq 'done' }
 sub report_done_p { return (state_get($run, 'report') // '') eq 'done' }
@@ -121,17 +124,29 @@ sub current_of_type { # <type word>: the rows of that kind nothing superseded, i
 
 # ---------------------------------------------------------------- what a placeholder renders to
 
-sub num_unit { # <value string> <unit> -> value and its Chinese unit word, '-' carries no word
+sub display_num { # <value string> <ledger unit> -> display-rounded value; ledger stays full precision
+    my ($v, $u) = @_;
+    my $n = num_of($v);
+    return $v unless defined $n;
+    if ($u eq '倍' || $u eq '%' || $u eq '点') { return sprintf('%.2f', $n) }
+    if ($u eq 'USD') { return abs($n) >= 1000 ? sprintf('%.0f', $n) : sprintf('%.2f', $n) }
+    if ($u eq '枚') { return ($n == int($n)) ? sprintf('%.0f', $n) : sprintf('%.2f', $n) }
+    return $v;
+}
+
+sub num_unit { # <value string> <unit> -> display value and its Chinese unit word, '-' carries no word
     my ($v, $u) = @_;
     my $w = $UNIT_WORD{ $u };
-    return $v unless defined $w && $w ne '';
-    return $w eq '%' ? "$v%" : "$v $w";
+    my $shown = display_num($v, $u);
+    return $shown unless defined $w && $w ne '';
+    return $w eq '%' ? "$shown%" : "$shown $w";
 }
 
 sub fact_cell { # a facts.tsv row -> what {{facts:key}} renders to
     my ($r) = @_;
     my ($v, $u, $s, $e, $note) = @{$r}[1, 2, 3, 4, 7];
     return 'n.d.（' . ($note // '') . '）' if $v eq 'n.d.';
+    $v = $FG_BAND{$v} // $v if ($u // '') eq '档';
     my $base = num_unit($v, $u);
     return "$base [测算]" if $s eq '测算';
     my $ep = $e // '';
@@ -140,16 +155,16 @@ sub fact_cell { # a facts.tsv row -> what {{facts:key}} renders to
     return defined $id ? "$base [披露][$id]" : "$base [披露]";
 }
 
-sub claim_cell { # a claim id -> what {{claims:id}} renders to
+sub claim_cell { # a claim id -> short label cNN（状态[；标注]）[披露|媒体][nNN], never the full claim text
     my ($id) = @_;
     my $r = $CLAIM{$id} or return '';
-    my ($text, $src, $st, $flag) = @{$r}[2, 3, 5, 9];
+    my ($src, $st, $flag) = @{$r}[3, 5, 9];
     $flag //= '-';
     my $tag = ($st eq '已确认' && $flag eq '-') ? '[披露]' : '[媒体]';
     my $sid = $SRC2{ $src // '' };
     my $ref = defined $sid ? "[$sid]" : '';
     my $paren = ($flag eq '-' || $flag eq '') ? "（$st）" : "（$st；$flag）";
-    return "$text$paren$tag$ref";
+    return "$id$paren$tag$ref";
 }
 
 sub adopted_ruling_id {
@@ -162,7 +177,7 @@ sub judg_cell { # a judgment id -> what {{judgments:id}} renders to
     my ($id) = @_;
     my $r = $JUDG{$id} or return '';
     my $type = $r->[1] // '';
-    return ($r->[4] // '') . ' ' . ($r->[5] // '') . '（' . ($r->[6] // '') . '）' if $type eq 'signpost';
+    return ($r->[4] // '') . ' → ' . ($r->[5] // '') . '（' . ($r->[6] // '') . '）' if $type eq 'signpost';
     if ($type eq 'ruling' && (adopted_ruling_id() // '') ne $id) { return '该裁定未被当前估值采用' }
     if ($type eq 'scenario') {
         my ($rev, $mult) = split /,/, ($r->[5] // ''), 2;
@@ -224,14 +239,190 @@ sub kv_table { # <header words> <rows of cells> -> the lines of a pipe table
     return @lines;
 }
 
-my %FG_BAND = ('Extreme Fear' => '极度恐惧', Fear => '恐惧', Neutral => '中性', Greed => '贪婪', 'Extreme Greed' => '极度贪婪');
+sub brief_money { # USD number -> 亿 / 万 / 美元
+    my ($n) = @_;
+    return '—' unless defined $n;
+    my $a = abs($n);
+    return sprintf('%.2f 亿', $n / 1e8) if $a >= 1e8;
+    return sprintf('%.2f 万', $n / 1e4) if $a >= 1e4;
+    return sprintf('%.2f 美元', $n);
+}
+
+sub brief_mult { # multiple -> one-decimal 倍
+    my ($n) = @_;
+    return '—' unless defined $n;
+    return sprintf('%.1f 倍', $n);
+}
+
+sub brief_num { # <fact key> -> display without [测算]/[披露]
+    my ($k) = @_;
+    my $r = $FACT{$k};
+    return '—' unless $r;
+    return 'n.d.' if ($r->[1] // '') eq 'n.d.';
+    my $u = $r->[2] // '';
+    my $n = num_of($r->[1]);
+    return brief_money($n) if $u eq 'USD' && defined $n;
+    return brief_mult($n) if $u eq '倍' && defined $n;
+    return num_unit($r->[1], $u);
+}
+
+sub peer_display_name { # peers.tsv CoinGecko id -> short uppercase label for tables
+    my ($cg) = @_;
+    $cg //= '';
+    return '—' if $cg eq '';
+    my $s = $cg;
+    $s =~ s/-protocol\z//i;
+    $s =~ s/_/ /g;
+    return uc($s);
+}
+
+sub peer_cap_weighted_mult { # <fees|revenue|tvl> -> weighted multiple or undef (display-only)
+    my ($leg) = @_;
+    my ($wsum, $mcsum) = (0, 0);
+    for my $p (peers_rows($run)) {
+        my $pid = $p->[0];
+        my $mc = num_of(($FACT{"${pid}_market_cap"} // [])->[1]);
+        my $m  = num_of(($FACT{"${pid}_mult_$leg"} // [])->[1]);
+        next unless defined $mc && $mc > 0 && defined $m && $m > 0;
+        $wsum += $m * $mc;
+        $mcsum += $mc;
+    }
+    return undef unless $mcsum > 0;
+    return $wsum / $mcsum;
+}
+
+sub peer_comps_table { # subject + peers + median + cap-weighted multiples
+    my $subj = scope_value('ticker') // scope_value('coingecko_id') // '主体';
+    $subj = peer_display_name($subj);
+    my @peers = peers_rows($run);
+    my @rows = ([
+        $subj,
+        brief_num('market_cap'),
+        brief_num('mult_fees'),
+        brief_num('mult_revenue'),
+        brief_num('mult_tvl'),
+    ]);
+    for my $p (@peers) {
+        my ($pid, $cg) = ($p->[0], $p->[1]);
+        push @rows, [
+            peer_display_name($cg),
+            brief_num("${pid}_market_cap"),
+            brief_num("${pid}_mult_fees"),
+            brief_num("${pid}_mult_revenue"),
+            brief_num("${pid}_mult_tvl"),
+        ];
+    }
+    if (@peers) {
+        push @rows, [
+            '同业中位',
+            '—',
+            brief_num('peer_median_mult_fees'),
+            brief_num('peer_median_mult_revenue'),
+            brief_num('peer_median_mult_tvl'),
+        ];
+        my $wf = peer_cap_weighted_mult('fees');
+        my $wr = peer_cap_weighted_mult('revenue');
+        my $wt = peer_cap_weighted_mult('tvl');
+        push @rows, [
+            '市值加权',
+            '—',
+            defined $wf ? brief_mult($wf) : 'n.d.',
+            defined $wr ? brief_mult($wr) : 'n.d.',
+            defined $wt ? brief_mult($wt) : 'n.d.',
+        ];
+    }
+    return kv_table(['资产', '市值', '费用倍数', '收入倍数', 'TVL倍数'], @rows);
+}
+
+sub peer_comps_brief_section { # BRIEF ## 同业对照
+    my @peers = peers_rows($run);
+    my @out = ('## 同业对照', '');
+    if (@peers) {
+        my $names = join('、', map { peer_display_name($_->[1]) } @peers);
+        my $n = scalar @peers;
+        push @out,
+            "- 对照集：$names（$n 家；同赛道可比，非市值榜）。",
+            "- 口径：市值 ÷ 近一年费用 / 收入 / TVL（主窗）。",
+            "- 主结论第一法用同业中位；市值加权仅对照（样本少时中位更稳，加权易被大体量同业牵走）。";
+        push @out, "- 样本偏少（n=$n）：以个股倍数为主，聚合行只作摘要。" if $n < 5;
+    }
+    else {
+        push @out, '- （尚未登记同业；下表仅主体自身倍数）';
+    }
+    push @out, '', peer_comps_table();
+    return @out;
+}
+
+sub scenario_sensitivity_section { # BRIEF: TP sensitivity table, not static prose dump
+    my @out = ('## 情景敏感度', '');
+    my @sc = current_of_type('scenario');
+    unless (@sc) {
+        push @out, '- （未登记悲观/中性/乐观情景）';
+        return @out;
+    }
+    push @out, '- 对主目标价做收入×倍数杠杆试算；到点用路标核对，不是时间序列预测。';
+    my $price = num_of(($FACT{price} // [])->[1]);
+    my %lab = (bear => '悲观', base => '中性', bull => '乐观');
+    my %tpk = (bear => 'tp_bear', base => 'tp_base', bull => 'tp_bull');
+    my %by;
+    for my $r (@sc) {
+        my $text = $r->[3] // '';
+        my ($tag) = $text =~ /\A(bear|base|bull)/;
+        next unless $tag;
+        my $asum = $text;
+        # fullwidth colon is UTF-8 EF BC 9A — do not put it in a [] class (splits into bytes)
+        $asum =~ s/\A(?:bear|base|bull)(?::|\xEF\xBC\x9A)\s*//;
+        $by{$tag} = $asum;
+    }
+    my @rows;
+    for my $tag (qw(bear base bull)) {
+        next unless exists $by{$tag} || $FACT{ $tpk{$tag} };
+        my $asum = $by{$tag} // '—';
+        # do not byte-substr Chinese — that splits UTF-8; keep the full assumption cell
+        my $fk = $tpk{$tag};
+        my $tp_s = brief_num($fk);
+        my $tn = num_of(($FACT{$fk} // [])->[1]);
+        my $up = '—';
+        $up = sprintf('%+.1f%%', ($tn / $price - 1) * 100)
+            if defined $tn && defined $price && $price > 0;
+        push @rows, [ $lab{$tag}, $asum, $tp_s, $up ];
+    }
+    push @out, '', kv_table(['档', '经营假设', '隐含目标价', '较现价'], @rows) if @rows;
+    return @out;
+}
+
+sub mult_row_label { # facts key for a multiple -> human label (REPORT ch5)
+    my ($k) = @_;
+    return $k unless defined $k;
+    if ($k =~ /\Apeer_median_mult_(.+)\z/) {
+        my %leg = (fees => '费用', revenue => '收入', tvl => 'TVL',
+                   fees_fdv => '费用(FDV)', revenue_fdv => '收入(FDV)', tvl_fdv => 'TVL(FDV)');
+        return '同业中位 · ' . ($leg{$1} // $1);
+    }
+    if ($k =~ /\A(p[0-9]{2})_mult_(.+)\z/) {
+        my ($pid, $leg) = ($1, $2);
+        my ($peer) = grep { ($_->[0] // '') eq $pid } peers_rows($run);
+        my $name = $peer ? peer_display_name($peer->[1]) : $pid;
+        my %leg = (fees => '费用', revenue => '收入', tvl => 'TVL',
+                   fees_fdv => '费用(FDV)', revenue_fdv => '收入(FDV)', tvl_fdv => 'TVL(FDV)');
+        return "$name · " . ($leg{$leg} // $leg);
+    }
+    if ($k =~ /\Amult_(.+)\z/) {
+        my $subj = peer_display_name(scope_value('ticker') // scope_value('coingecko_id') // '主体');
+        my %leg = (fees => '费用', revenue => '收入', tvl => 'TVL',
+                   fees_fdv => '费用(FDV)', revenue_fdv => '收入(FDV)', tvl_fdv => 'TVL(FDV)');
+        return "$subj · " . ($leg{$1} // $1);
+    }
+    return $k;
+}
+
 sub fg_cell { # <key> [with band]: the reading cell of the sentiment table. A row the ledger does not hold
     # (a run made before the reading existed) reads 未入账, an n.d. row carries its reason
     my ($k, $with_band) = @_;
     my $r = $FACT{$k};
     return 'n.d.（未入账）' unless $r;
     return 'n.d.（' . ($r->[7] // '') . '）' if $r->[1] eq 'n.d.';
-    my $v = $r->[1];
+    my $v = display_num($r->[1], $r->[2] // '点');
     if ($with_band) {
         my $c = $FACT{fear_greed_class};
         $v .= '（' . ($FG_BAND{ $c->[1] } // $c->[1]) . '）' if $c && $c->[1] ne 'n.d.';
@@ -297,6 +488,9 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
             my @rows;
             my ($rating) = reverse current_of_type('rating');
             push @rows, ['估值评级（不等于入场信号）', $rating->[3]] if $rating;
+            # band legend lives here, not inside the rating judgment text (BRIEF stays short)
+            push @rows, ['评级口径', '买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）']
+                if $rating && ($rating->[3] // '') !~ /\A无法评级/;
             for my $k (qw(price tp_target upside_base tp_bear tp_base tp_bull)) {
                 my $r = $FACT{$k};
                 push @rows, [ $HEAD_LABEL{$k} // $k, fact_cell($r) ] if $r;
@@ -304,6 +498,8 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
             my $as_of = scope_value('as_of');
             push @rows, ['数据截至', $as_of] if defined $as_of;
             push @lines, '', kv_table(['项目', '值'], @rows) if @rows;
+            # same multi-horizon block as BRIEF ## 结论 — script-rendered, not model prose
+            push @lines, '', multi_horizon_lines();
         }
         elsif ($n == 2) {
             my @rows;
@@ -346,7 +542,7 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
                 my $r = $FACT{$k} or next;
                 my $unit = $UNIT_WORD{ $r->[2] } // $r->[2];
                 if ($r->[1] eq 'n.d.') { push @rows, [$k, 'n.d.（' . ($r->[7] // '') . '）', $unit, '-'] }
-                else { push @rows, [$k, $r->[1], $unit, '[测算]'] }
+                else { push @rows, [$k, display_num($r->[1], $r->[2] // ''), $unit, '[测算]'] }
             }
             push @lines, '', kv_table(['项', '值', '单位', '出处'], @rows) if @rows;
             push @lines, '', sentiment_lines();
@@ -379,14 +575,17 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
                 }
                 my $which = $FACT{tp_selected_method};
                 if ($which && $which->[1] =~ /\A[12]\z/) { push @lines, "目标价采用第 $which->[1] 法。" }
-                if ($days != 30) {
-                    my @short;
+                for my $pair ([30, 'compare_30d', '近 30 天年化对照'],
+                              [90, 'compare_90d', '近 90 天年化对照'],
+                              [365, 'compare_365d', '近 365 天实绩对照']) {
+                    next if $days == $pair->[0];
+                    my @side;
                     for my $m (1, 2) {
-                        my $r = $FACT{"compare_30d_tp_method$m"};
-                        push @short, ["第 $m 法", fact_cell($r)] if $r && $r->[1] ne 'n.d.';
+                        my $r = $FACT{"$pair->[1]_tp_method$m"};
+                        push @side, ["第 $m 法", fact_cell($r)] if $r && $r->[1] ne 'n.d.';
                     }
-                    push @lines, '', '近 30 天年化对照（不参与主目标价或评级）：',
-                        kv_table(['方法', '单独对照'], @short) if @short;
+                    push @lines, '', "$pair->[2]（不参与主目标价或评级）：",
+                        kv_table(['方法', '单独对照'], @side) if @side;
                 }
             }
             my @rows;
@@ -399,14 +598,23 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
             my @rulings = map { [ $_->[0], $_->[3] ] }
                 grep { defined $adopted && $_->[0] eq $adopted } current_of_type('ruling');
             push @lines, '', kv_table(['裁定', '分析判断（不是计算口径）'], @rulings) if @rulings;
+            # named comps first (readable), then the full multiple register with human labels
+            if (peers_rows($run)) {
+                push @lines, '', '同业对照（主窗市值口径）：', peer_comps_table();
+            }
             my @mults;
             for my $r (facts_rows($run)) {
                 my $k = $r->[0] // '';
-                push @mults, [ $k, fact_cell($r), $r->[7] // '-' ] if $k =~ /\A(p[0-9]{2}_mult_|peer_median_mult_)/;
+                next unless $k =~ /\A(?:mult_|p[0-9]{2}_mult_|peer_median_mult_)/;
+                push @mults, [ mult_row_label($k), fact_cell($r), $r->[7] // '-' ];
             }
             push @lines, '', kv_table(['项目', '值', '输入与样本'], @mults) if @mults;
         }
         elsif ($n == 6) {
+            # sensitivity table first (same numbers as BRIEF); scenario text + signposts follow
+            my @sens = scenario_sensitivity_section();
+            shift @sens; # drop the ## heading — chapter already titled
+            push @lines, '', @sens;
             my @scen;
             for my $r (current_of_type('scenario')) {
                 push @scen, judg_cell($r->[0]);
@@ -464,21 +672,9 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
     my @uncov = grep { $cov{$_} eq '未覆盖' } @CATS;
     push @lines9, '', '覆盖范围：核验 ' . $tv . '；待证据假设 ' . (@waiting ? join(',', @waiting) : '无')
         . '；n.d. 或源不可用的事实 ' . ($nd + 0) . ' 项；既无发现也无覆盖的类别 ' . (@uncov ? join(',', @uncov) : '无');
-    # a degrade is a limitation the reader has to see next to its reason: nobody but the driver looked at the claims
-    push @lines9, '核验未独立：主张没有经过第二个核验者反驳，标「未独立核验」；装上 research skill'
-        . '（https://github.com/counterfactual5/research）可获得独立核验。'
-        if $tv =~ /\A源不可用/;
-    my $fg = $FACT{fear_greed};
-    if ($fg && $fg->[1] ne 'n.d.') { # the one sentiment reading the ledger holds; positioning is still not fetched
-        my $c = $FACT{fear_greed_class};
-        my $band = $c && $c->[1] ne 'n.d.' ? '，' . ($FG_BAND{ $c->[1] } // $c->[1]) : '';
-        push @lines9, '', '情绪与仓位：情绪只取全市场的恐惧与贪婪指数（最新读数 ' . $fg->[1] . $band . '，截至 '
-            . fg_day('fear_greed') . '；Alternative.me 口径，不是本资产的情绪）；资金费率与未平仓量未取，仓位未覆盖。';
-    }
-    {
-        my $why = $fg ? 'n.d.（' . ($fg->[7] // '') . '）' : '未入账';
-        push @lines9, '', '情绪与仓位：未覆盖（恐惧与贪婪指数' . $why . '）；未取资金费率、未平仓量；不以价格强弱替代。';
-    }
+    # non-independent verification (源不可用 or ok（非独立）) must sit next to the coverage line
+    push @lines9, $NON_INDEP_LINE if $tv =~ /\A源不可用/ || $tv eq 'ok（非独立）';
+    push @lines9, '', emotion_coverage_sentence();
     my @stages = map { [ ($_->[0] // ''), ($_->[1] // '') ] } read_tsv("$run/state.tsv");
     push @lines9, '', kv_table(['阶段', '状态'], @stages);
     push @lines9, '', kv_table(['类别', '状态', '说明', '来源', '严重度', '所影响的论点'],
@@ -649,6 +845,363 @@ sub check_band { # every scenario a signpost, the rating word on its own band (g
     return @out;
 }
 
+sub check_stacked_units { # placeholders already carry Chinese units; a second unit word after the tag fails
+    my ($content) = @_;
+    my @out;
+    push @out, '渲染结果出现叠写单位「倍 […] 倍」：占位已含单位，删掉手写的「倍」'
+        if $content =~ /倍 \[[^\]]*\] 倍/;
+    push @out, '渲染结果出现叠写单位「美元 […] 美元」：占位已含单位，删掉手写的「美元」'
+        if $content =~ /美元 \[[^\]]*\] 美元/;
+    push @out, '渲染结果出现叠写单位「枚 […] 枚」：占位已含单位，删掉手写的「枚」'
+        if $content =~ /枚 \[[^\]]*\] 枚/;
+    return @out;
+}
+
+sub emotion_coverage_sentence { # the one ch9 emotion/position line, shared with BRIEF
+    my $fg = $FACT{fear_greed};
+    if ($fg && $fg->[1] ne 'n.d.') {
+        my $c = $FACT{fear_greed_class};
+        my $band = $c && $c->[1] ne 'n.d.' ? '，' . ($FG_BAND{ $c->[1] } // $c->[1]) : '';
+        my $shown = display_num($fg->[1], $fg->[2] // '点');
+        return '情绪与仓位：情绪只取全市场的恐惧与贪婪指数（最新读数 ' . $shown . $band . '，截至 '
+            . fg_day('fear_greed') . '；Alternative.me 口径，不是本资产的情绪）；资金费率与未平仓量未取，仓位未覆盖。';
+    }
+    my $why = $fg ? 'n.d.（' . ($fg->[7] // '') . '）' : '未入账';
+    return '情绪与仓位：未覆盖（恐惧与贪婪指数' . $why . '）；未取资金费率、未平仓量；不以价格强弱替代。';
+}
+
+# multi-horizon sensitivity: BRIEF ## 结论 and ch1 share one script block so a single unmarked 365d
+# headline cannot pass as "the" target. Compare windows read compare_* keys already on the ledger;
+# missing windows stay n.d. — no second valuation engine at render time.
+sub default_window { # booked valuation window, else the pipeline default 365d
+    my $d = $FACT{valuation_window_days} ? $FACT{valuation_window_days}[1] : undef;
+    if (defined $d && $d =~ /\A(?:30|90|365)\z/) {
+        return $d == 365 ? '365d' : "${d}d";
+    }
+    my $s = state_get($run, 'valuation_window');
+    return $s if defined $s && $s =~ /\A(?:30|90|365)d\z/;
+    return '365d';
+}
+
+sub window_basis_phrase { # <30d|90d|365d> -> one Chinese phrase for the default-window line
+    my ($w) = @_;
+    return '近一年实绩相对法' if $w eq '365d';
+    return '近 30 天之和年化相对法' if $w eq '30d';
+    return '近 90 天之和年化相对法' if $w eq '90d';
+    return $w;
+}
+
+sub forced_short_reason { # -> note text when valuation_window_note is 被迫短窗, else ''
+    my $r = $FACT{valuation_window_note};
+    return '' unless $r && ($r->[1] // '') eq '被迫短窗';
+    my $note = $r->[7] // '';
+    return $note ne '' ? $note : '被迫短窗';
+}
+
+sub structure_peer_flow_n { # effective peer n for the 365d structure row
+    my $def = default_window();
+    if ($def eq '365d') {
+        my $r = $FACT{valuation_peer_flow_n};
+        return defined $r ? num_of($r->[1]) : undef;
+    }
+    my $r = $FACT{compare_365d_valuation_peer_flow_n};
+    return defined $r ? num_of($r->[1]) : undef;
+}
+
+sub verify_dispute_bullets { # BRIEF 必须知道 lines when attested claims carry contested research votes
+    my @out;
+    my $st = state_get($run, 'thesis_verify_disputes');
+    if (defined $st && $st ne '' && $st ne '-') {
+        push @out, "核验争议：$st";
+        return @out;
+    }
+    my @hits;
+    for my $r (claims_rows($run)) {
+        next unless ($r->[5] // '') eq '已确认';
+        my $note = $r->[9] // '';
+        next unless $note =~ /核验有争议票/;
+        my $id = $r->[0] // '';
+        my $snip = $r->[2] // '';
+        $snip = length($snip) > 24 ? substr($snip, 0, 24) . '…' : $snip;
+        push @hits, "$id（$snip）";
+    }
+    push @out, '核验争议：' . join('；', @hits) if @hits;
+    return @out;
+}
+
+sub band_short_of { # upside % -> short band word only (no legend)
+    my ($up) = @_;
+    return '无法评级' unless defined $up;
+    return $up > 15 ? '买入' : $up >= 5 ? '增持' : $up >= -5 ? '中性' : '减持';
+}
+
+sub selected_method_num { # 1 or 2 from tp_selected_method, else 1
+    my $r = $FACT{tp_selected_method};
+    return ($r && ($r->[1] // '') =~ /\A[12]\z/) ? ($r->[1] + 0) : 1;
+}
+
+sub plain_money { # valued fact row or number string -> display USD without provenance tags
+    my ($v) = @_;
+    my $n = ref($v) eq 'ARRAY' ? num_of($v->[1]) : num_of($v);
+    return undef unless defined $n;
+    return num_unit(sprintf('%.10g', $n), 'USD');
+}
+
+sub plain_pct { # valued fact row or number -> display % without provenance tags
+    my ($v) = @_;
+    my $n = ref($v) eq 'ARRAY' ? num_of($v->[1]) : num_of($v);
+    return undef unless defined $n;
+    return display_num(sprintf('%.10g', $n), '%') . '%';
+}
+
+sub rating_short_label { # current rating row -> 买入|…|无法评级|-
+    my ($rating) = reverse current_of_type('rating');
+    return '-' unless $rating;
+    my $t = $rating->[3] // '';
+    return '无法评级' if $t =~ /\A无法评级/;
+    return $1 if $t =~ /\A(买入|增持|中性|减持)/;
+    my $up = $FACT{upside_base} ? num_of($FACT{upside_base}[1]) : undef;
+    return band_short_of($up);
+}
+
+sub compare_prefix_tp { # <compare_30d|compare_90d|compare_365d> -> (tp_num|undef, nd_reason|undef)
+    my ($prefix) = @_;
+    my $m = selected_method_num();
+    my $any;
+    for my $try ($m, ($m == 1 ? (2) : (1))) {
+        my $r = $FACT{"${prefix}_tp_method$try"} or next;
+        $any = 1;
+        return (undef, $r->[7] // '源不可用') if ($r->[1] // '') eq 'n.d.';
+        my $n = num_of($r->[1]);
+        return ($n, undef) if defined $n;
+    }
+    return (undef, "账本无 ${prefix}_tp_method*") unless $any;
+    return (undef, "账本无可用的 ${prefix}_tp_method");
+}
+
+sub horizon_row_cells { # <30d|90d|365d> -> (tp_cell, upside_cell, band_cell)
+    my ($window) = @_;
+    my $def = default_window();
+    my $price = $FACT{price} ? num_of($FACT{price}[1]) : undef;
+    # structure row with peer n < 2 is not solid 实绩 — show n.d.（单同业情景）even if a TP was booked
+    if ($window eq '365d') {
+        my $n = structure_peer_flow_n();
+        if (defined $n && $n < 2) {
+            my $nd = "n.d.（单同业情景，n=$n）";
+            return ($nd, $nd, 'n.d.');
+        }
+    }
+    if ($window eq $def) {
+        my $tp_r = $FACT{tp_target};
+        my $up_r = $FACT{upside_base};
+        my $tp_cell = !$tp_r ? 'n.d.（未入账）'
+            : ($tp_r->[1] eq 'n.d.' ? 'n.d.（' . ($tp_r->[7] // '') . '）' : (plain_money($tp_r) // 'n.d.（未入账）'));
+        my $up_cell = !$up_r ? 'n.d.（未入账）'
+            : ($up_r->[1] eq 'n.d.' ? 'n.d.（' . ($up_r->[7] // '') . '）' : (plain_pct($up_r) // 'n.d.（未入账）'));
+        my $band = rating_short_label();
+        $band = 'n.d.' if $band eq '-' && (!$up_r || $up_r->[1] eq 'n.d.');
+        return ($tp_cell, $up_cell, $band);
+    }
+    my $prefix = "compare_$window";
+    my $has = grep { index($_, "$prefix\_") == 0 } keys %FACT;
+    unless ($has) {
+        my $nd = "n.d.（账本无 $prefix\_*）";
+        return ($nd, $nd, 'n.d.');
+    }
+    my ($tpn, $why) = compare_prefix_tp($prefix);
+    if (!defined $tpn) {
+        my $nd = 'n.d.（' . ($why // '源不可用') . '）';
+        return ($nd, $nd, 'n.d.');
+    }
+    my $tp_cell = plain_money($tpn) // 'n.d.（源不可用）';
+    if (!defined $price || $price == 0) {
+        return ($tp_cell, 'n.d.（缺：price）', 'n.d.');
+    }
+    my $up = sprintf('%.4f', ($tpn - $price) / $price * 100);
+    return ($tp_cell, plain_pct($up), band_short_of($up + 0));
+}
+
+sub multi_horizon_table { # 30/90/365 side-by-side rows; shared by BRIEF and ch1
+    # each [...] flattens horizon_row_cells' three cells into a five-column row
+    return kv_table(['期限', '窗口', '目标价', '较现价', '评级'],
+        ['短期', '30d 年化', horizon_row_cells('30d')],
+        ['中期', '90d 年化', horizon_row_cells('90d')],
+        ['结构', '365d 实绩', horizon_row_cells('365d')]);
+}
+
+sub main_conclusion_fields { # (band, tp_display, up_display) for the default window
+    my $band = rating_short_label();
+    my $tp = $FACT{tp_target}
+        ? (($FACT{tp_target}[1] eq 'n.d.')
+            ? 'n.d.（' . ($FACT{tp_target}[7] // '') . '）'
+            : (plain_money($FACT{tp_target}) // '-'))
+        : '-';
+    my $up = $FACT{upside_base}
+        ? (($FACT{upside_base}[1] eq 'n.d.')
+            ? 'n.d.（' . ($FACT{upside_base}[7] // '') . '）'
+            : (plain_pct($FACT{upside_base}) // '-'))
+        : '-';
+    return ($band, $tp, $up);
+}
+
+sub unsuitable_compare_windows { # list of 30d|90d whose compare TP note says 不宜解读
+    my @out;
+    for my $w (qw(30d 90d)) {
+        for my $m (1, 2) {
+            my $r = $FACT{"compare_${w}_tp_method$m"} or next;
+            next unless ($r->[1] // '') eq 'n.d.';
+            next unless ($r->[7] // '') =~ /不宜解读/;
+            push @out, $w;
+            last;
+        }
+    }
+    return @out;
+}
+
+sub unsuitable_compare_bullets { # 必须知道 lines when short-window relative TPs were suppressed
+    my @ws = unsuitable_compare_windows();
+    return () unless @ws;
+    return ('对照窗 ' . join('、', @ws)
+        . ' 不宜解读：短窗同业倍数相对结构窗偏离过大，该期限目标价不展示；主结论仍跟默认窗。');
+}
+
+sub multi_horizon_lines { # ch1 block after the rating table: default labeled + side-by-side + one-liner
+    my $def = default_window();
+    my $basis = window_basis_phrase($def);
+    my ($band, $tp, $up) = main_conclusion_fields();
+    my $forced = forced_short_reason();
+    my $def_line = "默认窗口：$def（$basis）";
+    $def_line .= "；$forced" if $forced ne '';
+    my $main = "主结论（默认窗 $def）：$band · 目标价 $tp · 空间 $up";
+    $main .= " · $forced" if $forced ne '';
+    return (
+        $def_line,
+        $main,
+        multi_horizon_table(),
+        "主结论跟默认窗 $def；表内其它期限只作对照，不作主结论。",
+    );
+}
+
+sub brief_title { # one-line title: ticker when scoped, else the question
+    my $ticker = scope_value('ticker');
+    return "# $ticker" if defined $ticker && $ticker ne '';
+    my $q = $QUESTION ne '' ? $QUESTION : $run_id;
+    return "# $q";
+}
+
+sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not process log
+    my $as_of = scope_value('as_of') // '-';
+    my $def = default_window();
+    my $basis = window_basis_phrase($def);
+    my ($band, $tp, $up) = main_conclusion_fields();
+    my $tv = state_get($run, 'thesis_verify');
+    $tv = '未核验' unless defined $tv && $tv ne '';
+    my $nd = grep { ($_->[1] // '') eq 'n.d.' } facts_rows($run);
+    my @why = map { $_->[3] // '' }
+        grep { ($_->[1] // '') eq 'thesis' && ($_->[11] // '') !~ /\A已撤回（/ } judgments_rows($run);
+    @why = @why[0 .. 2] if @why > 3;
+    my @sign;
+    for my $t (grep { ($_->[1] // '') eq 'thesis' && ($_->[11] // '') !~ /\A已撤回（/ } judgments_rows($run)) {
+        for my $s (current_of_type('signpost')) {
+            next unless ($s->[2] // '') eq ($t->[0] // '');
+            # unified 观测 → 阈值（时点）; columns are the ledger's 观测量/阈值/时点
+            push @sign, ($s->[4] // '') . ' → ' . ($s->[5] // '') . '（' . ($s->[6] // '') . '）';
+        }
+    }
+    my $forced = forced_short_reason();
+    my $main_line = "- 主结论（默认窗 $def，$basis）：$band · 目标价 $tp · 空间 $up · 截至 $as_of";
+    $main_line .= " · $forced" if $forced ne '';
+    my @must = ("核验：$tv");
+    push @must, $NON_INDEP_LINE if $tv =~ /\A源不可用/ || $tv eq 'ok（非独立）';
+    push @must, verify_dispute_bullets();
+    push @must, $forced if $forced ne '';
+    push @must, unsuitable_compare_bullets();
+    # No「窗口敏感」bullet: the multi-horizon table already shows divergence; repeating it is noise.
+    {
+        my $sn = structure_peer_flow_n();
+        push @must, "结构窗单同业情景（365d 有效同业 n=$sn）：不作实绩并列" if defined $sn && $sn < 2;
+    }
+    push @must, '缺数或源不可用的事实 ' . ($nd + 0) . ' 项';
+    push @must, emotion_coverage_sentence();
+    # 证伪条件 = what would withdraw the main rating — not “continue watching the risk thesis”
+    my $falsify_intro = "- 以下门槛若触及，当前主结论（$band）不再成立：";
+    my @lines = (
+        brief_title(),
+        '',
+        '## 结论',
+        $main_line,
+        multi_horizon_table(),
+        "- 主结论跟默认窗 $def；表内其它期限只作对照，不作主结论。",
+        '',
+        peer_comps_brief_section(),
+        '',
+        '## 为何如此',
+        (@why ? map { "- $_" } @why : ('- （无未撤回论点）')),
+        '',
+        scenario_sensitivity_section(),
+        '',
+        '## 证伪条件',
+        $falsify_intro,
+        (@sign ? map { "- $_" } @sign : ('- （无论点路标）')),
+        '',
+        '## 必须知道',
+        (map { "- $_" } grep { defined $_ && $_ ne '' } @must),
+        '',
+        "详读：`$run/REPORT.md`",
+    );
+    return join("\n", @lines) . "\n";
+}
+
+sub brief_gate_checks { # <brief content> -> failing items; format is normative (script-enforced)
+    my ($content) = @_;
+    my @out;
+    push @out, 'BRIEF 缺标题行（# …）' unless $content =~ /\A# /;
+    for my $h ('## 结论', '## 同业对照', '## 为何如此', '## 情景敏感度', '## 证伪条件', '## 必须知道') {
+        push @out, "BRIEF 缺「$h」" unless index($content, $h) >= 0;
+    }
+    push @out, 'BRIEF 结论缺「主结论（默认窗」' unless index($content, '主结论（默认窗') >= 0;
+    push @out, 'BRIEF 结论缺多期限表（期限/短期）'
+        unless index($content, '| 期限 |') >= 0 && index($content, '| 短期 |') >= 0;
+    push @out, 'BRIEF 同业对照缺倍数表（资产/市值/费用倍数）'
+        unless index($content, '| 资产 |') >= 0 && index($content, '费用倍数') >= 0;
+    if (peers_rows($run) && index($content, '市值加权') < 0) {
+        push @out, 'BRIEF 同业对照缺市值加权对照行';
+    }
+    push @out, 'BRIEF 情景敏感度缺隐含目标价表'
+        unless index($content, '隐含目标价') >= 0 || index($content, '未登记悲观') >= 0;
+    push @out, 'BRIEF 证伪条件须写明撤回主结论'
+        unless index($content, '当前主结论') >= 0 && index($content, '不再成立') >= 0;
+    push @out, 'BRIEF 缺「详读：」指向 REPORT.md' unless $content =~ /详读：.*REPORT\.md/;
+    push @out, 'BRIEF 不得嵌入评级口径全文' if index($content, '评级口径') >= 0;
+    push @out, 'BRIEF 不得写入执行卡叙事' if $content =~ /入场区|证伪位|执行卡/;
+    push @out, 'BRIEF 不得再用旧节名「翻盘条件」' if index($content, '## 翻盘条件') >= 0;
+    my $tv = state_get($run, 'thesis_verify') // '';
+    if (($tv =~ /\A源不可用/ || $tv eq 'ok（非独立）')
+        && index($content, '核验未独立（驱动者自查）') < 0) {
+        push @out, 'BRIEF 未披露核验未独立（驱动者自查）';
+    }
+    if (forced_short_reason() ne '' && index($content, '被迫短窗') < 0) {
+        push @out, 'BRIEF 未点名被迫短窗（365d 同业不足才允许短窗主结论）';
+    }
+    {
+        my @disp = verify_dispute_bullets();
+        if (@disp && index($content, '核验争议') < 0) {
+            push @out, 'BRIEF 未披露核验争议票';
+        }
+    }
+    {
+        my $sn = structure_peer_flow_n();
+        if (defined $sn && $sn < 2
+            && index($content, '单同业情景') < 0) {
+            push @out, 'BRIEF 结构窗未标单同业情景（365d 有效同业 n<2）';
+        }
+    }
+    if (unsuitable_compare_windows() && index($content, '不宜解读') < 0) {
+        push @out, 'BRIEF 未点名对照窗不宜解读（短窗同业倍数相对 365d 偏离过大）';
+    }
+    return @out;
+}
+
 sub gate_checks { # <content> <is_check> -> the failing gate items (without the GATE: prefix)
     my ($content, $is_check) = @_;
     my @out;
@@ -694,6 +1247,8 @@ sub gate_checks { # <content> <is_check> -> the failing gate items (without the 
     # 7 the closing line
     my @nonblank = grep { /\S/ } split /\n/, $content;
     push @out, '报告末尾缺「' . $CLOSE_LINE . '」' unless @nonblank && $nonblank[-1] eq $CLOSE_LINE;
+    # stacked units: placeholders already include the Chinese unit word
+    push @out, check_stacked_units($content);
     # --check only: the file must be what the ledger renders, line for line
     if ($is_check) {
         my @rendered = split /\n/, render_report();
@@ -826,12 +1381,31 @@ if ($action eq 'gate') {
     write_atomic("$run/REPORT.md", $content);
     my @out = gate_checks($content, 0);
     gate_fail(join("\n", @out)) if @out;
+    my $brief = render_brief();
+    write_atomic("$run/BRIEF.md", $brief);
+    my @bout = brief_gate_checks($brief);
+    gate_fail(join("\n", @bout)) if @bout;
     state_set($run, 'report', 'done');
     reseal($run);
     # the file is written once more so the stage table it carries shows report=done: a later --check
     # re-renders from the finished ledger, and one ledger must render the same bytes every time
     write_atomic("$run/REPORT.md", render_report());
+    write_atomic("$run/BRIEF.md", render_brief());
     print "报告完成\n";
+    exit 0;
+}
+
+if ($action eq 'brief') {
+    usage_die() if @ARGV;
+    stage_gates_read();
+    unless (-f "$run/BRIEF.md") {
+        gate_fail("BRIEF.md 还没有：先执行 report $run_id --done");
+    }
+    open my $h, '<', "$run/BRIEF.md" or gate_fail("BRIEF.md 读不出来：$!");
+    local $/;
+    my $t = <$h> // '';
+    close $h;
+    print $t;
     exit 0;
 }
 

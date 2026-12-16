@@ -42,10 +42,24 @@ body_refs() { # <REPORT.md>: the [nNN] of chapters 1 to 9
     for n in 1 2 3 4 5 6 7 8 9; do chap "$1" "$n"; done | refs_of
 }
 unit_of() { case "$1" in USD) printf '美元' ;; 枚) printf '枚' ;; '%'|倍|点) printf '%s' "$1" ;; *) printf '' ;; esac; }
+display_num() { # <value> <unit> -> display-rounded value (same rules as report_calc.pl)
+    # -- so a leading '-' on the value is never taken as a perl switch
+    perl -e '
+        my ($v, $u) = @ARGV;
+        exit 0 if $v eq "" || $v eq "n.d.";
+        exit 0 unless $v =~ /\A-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?\z/;
+        my $n = $v + 0;
+        if ($u eq "倍" || $u eq "%" || $u eq "点") { printf "%.2f", $n }
+        elsif ($u eq "USD") { printf +(abs($n) >= 1000 ? "%.0f" : "%.2f"), $n }
+        elsif ($u eq "枚") { printf +(($n == int($n)) ? "%.0f" : "%.2f"), $n }
+        else { print $v }
+    ' -- "$1" "$2"
+}
 render_num() { # <value as the ledger holds it> <unit>
-    if [[ "$2" == "%" ]]; then printf '%s%%' "$1"
-    elif [[ -n "$(unit_of "$2")" ]]; then printf '%s %s' "$1" "$(unit_of "$2")"
-    else printf '%s' "$1"; fi
+    local shown; shown="$(display_num "$1" "$2")"
+    if [[ "$2" == "%" ]]; then printf '%s%%' "$shown"
+    elif [[ -n "$(unit_of "$2")" ]]; then printf '%s %s' "$shown" "$(unit_of "$2")"
+    else printf '%s' "$shown"; fi
 }
 fact_render() { # <run dir> <key> -> what {{facts:key}} must render to
     local r v u s e id
@@ -59,17 +73,18 @@ fact_render() { # <run dir> <key> -> what {{facts:key}} must render to
         render_num "$v" "$u"; printf ' [披露][%s]\n' "$id"
     fi
 }
-claim_render() { # <run dir> <claim id> -> what {{claims:id}} must render to
-    local r t st flag id tag
-    r="$(awk -F'\t' -v k="$2" '$1 == k' "$1/claims.tsv" | head -n 1)"
-    t="$(printf '%s\n' "$r" | cut -f3)"; st="$(printf '%s\n' "$r" | cut -f6)"; flag="$(printf '%s\n' "$r" | cut -f10)"
-    id="$(awk -F'\t' -v d="$(printf '%s\n' "$r" | cut -f4)" '$2 == "二手" && $4 == d { print $1; exit }' "$1/sources.tsv")"
+claim_render() { # <run dir> <claim id> -> short label cNN（状态…）[披露|媒体][nNN]
+    local r id st flag sid tag
+    id="$2"
+    r="$(awk -F'\t' -v k="$id" '$1 == k' "$1/claims.tsv" | head -n 1)"
+    st="$(printf '%s\n' "$r" | cut -f6)"; flag="$(printf '%s\n' "$r" | cut -f10)"
+    sid="$(awk -F'\t' -v d="$(printf '%s\n' "$r" | cut -f4)" '$2 == "二手" && $4 == d { print $1; exit }' "$1/sources.tsv")"
     if [[ "$st" == "已确认" && "$flag" == "-" ]]; then tag='[披露]'; else tag='[媒体]'; fi
-    if [[ "$flag" == "-" || -z "$flag" ]]; then printf '%s（%s）%s[%s]\n' "$t" "$st" "$tag" "$id"
-    else printf '%s（%s；%s）%s[%s]\n' "$t" "$st" "$flag" "$tag" "$id"; fi
+    if [[ "$flag" == "-" || -z "$flag" ]]; then printf '%s（%s）%s[%s]\n' "$id" "$st" "$tag" "$sid"
+    else printf '%s（%s；%s）%s[%s]\n' "$id" "$st" "$flag" "$tag" "$sid"; fi
 }
-sign_render() { # <run dir> <signpost id> -> 观测量 阈值（时点）
-    printf '%s %s（%s）\n' "$(jcol "$1" "$2" 5)" "$(jcol "$1" "$2" 6)" "$(jcol "$1" "$2" 7)"
+sign_render() { # <run dir> <signpost id> -> 观测量 → 阈值（时点）
+    printf '%s → %s（%s）\n' "$(jcol "$1" "$2" 5)" "$(jcol "$1" "$2" 6)" "$(jcol "$1" "$2" 7)"
 }
 scen_render() { # <run dir> <scenario id> -> 名称：经营假设（收入 r、倍数 m）— the ratios come from the row's threshold column
     local c rm
@@ -218,12 +233,12 @@ selftest6() { # this probe's own machinery must be right before its red can mean
     printf 'c01\tinflation\tHIP-1 是有上限的代币标准\thttps://docs.example/hip\t-\t已确认\tresearch:r1/c01\tok\tattested\t-\nc02\tinflation\t回购开关存在\thttps://docs.example/switch\t-\t未核验\t-\t-\t-\t-\n' > "$d/claims.tsv"
     printf 'n01\t一手\tDefiLlama\t/tvl/hyperliquid\t-\t2026-12-09\t-\nn02\t二手\t-\thttps://docs.example/hip\t-\t2026-12-09\thttps://docs.example/hip\nn03\t二手\t-\thttps://docs.example/switch\t-\t2026-12-09\thttps://docs.example/switch\n' > "$d/sources.tsv"
     printf 's01\tsignpost\tt01\t-\t近 30 天协议费用\t低于 1 亿美元\t每月 5 日公布后\t-\t-\t-\t-\tt01\t-\t%s\n' "$ts" > "$d/judgments.tsv"
-    check_eq "自检：测算行的事实渲染成「值 单位 [测算]」" "55 美元 [测算]" "$(fact_render "$d" price)"
-    check_eq "自检：原始行的事实渲染成「值 单位 [披露][n]」" "735421096.75 美元 [披露][n01]" "$(fact_render "$d" tvl)"
+    check_eq "自检：测算行的事实渲染成「值 单位 [测算]」" "55.00 美元 [测算]" "$(fact_render "$d" price)"
+    check_eq "自检：原始行的事实渲染成「值 单位 [披露][n]」" "735421097 美元 [披露][n01]" "$(fact_render "$d" tvl)"
     check_eq "自检：n.d. 的事实渲染成「n.d.（理由）」" "n.d.（检索范围内未发现（响应无 max_supply））" "$(fact_render "$d" max_supply)"
-    check_eq "自检：已确认且无标注的主张带 [披露]" "HIP-1 是有上限的代币标准（已确认）[披露][n02]" "$(claim_render "$d" c01)"
-    check_eq "自检：未核验的主张带 [媒体]" "回购开关存在（未核验）[媒体][n03]" "$(claim_render "$d" c02)"
-    check_eq "自检：路标渲染成「观测量 阈值（时点）」" "近 30 天协议费用 低于 1 亿美元（每月 5 日公布后）" "$(sign_render "$d" s01)"
+    check_eq "自检：已确认且无标注的主张短标签带 [披露]" "c01（已确认）[披露][n02]" "$(claim_render "$d" c01)"
+    check_eq "自检：未核验的主张短标签带 [媒体]" "c02（未核验）[媒体][n03]" "$(claim_render "$d" c02)"
+    check_eq "自检：路标渲染成「观测量 → 阈值（时点）」" "近 30 天协议费用 → 低于 1 亿美元（每月 5 日公布后）" "$(sign_render "$d" s01)"
     printf 'b01\tscenario\t-\tbear：费用与收入都下滑两成\trevenue,multiple\t0.8,0.8\t12 个月后\t-\t-\t-\t-\ttvl\t-\t%s\n' "$ts" >> "$d/judgments.tsv"
     check_eq "自检：情景渲染成「内容（收入 r、倍数 m）」" "bear：费用与收入都下滑两成（收入 0.8、倍数 0.8）" "$(scen_render "$d" b01)"
     # a report that satisfies check_report, then one wrong a line
@@ -356,6 +371,20 @@ p1_main() {
     check_eq "P1 因果句标了推断之后 --done 退出 0" 0 "$CR_RC"
     check_has "P1 打印报告完成" "报告完成" "$CR_OUT"
     check_eq "P1 state 记着报告阶段完成" "done" "$(srow "$f" report)"
+    check_eq "P1 BRIEF.md 已写出" "1" "$([[ -s "$f/BRIEF.md" ]] && echo 1 || echo 0)"
+    check_re "P1 BRIEF 有标题行" '^# ' "$(cat "$f/BRIEF.md")"
+    check_has "P1 BRIEF 有结论节" '## 结论' "$(cat "$f/BRIEF.md")"
+    check_has "P1 BRIEF 有为何如此节" '## 为何如此' "$(cat "$f/BRIEF.md")"
+    check_has "P1 BRIEF 有同业对照节" '## 同业对照' "$(cat "$f/BRIEF.md")"
+    check_has "P1 BRIEF 同业表有费用倍数列" '费用倍数' "$(cat "$f/BRIEF.md")"
+    check_has "P1 BRIEF 有情景敏感度节" '## 情景敏感度' "$(cat "$f/BRIEF.md")"
+    check_has "P1 BRIEF 情景表有隐含目标价" '隐含目标价' "$(cat "$f/BRIEF.md")"
+    check_has "P1 BRIEF 有证伪条件节" '## 证伪条件' "$(cat "$f/BRIEF.md")"
+    check_has "P1 BRIEF 证伪开场写撤回主结论" '不再成立' "$(cat "$f/BRIEF.md")"
+    check_has "P1 BRIEF 有必须知道节" '## 必须知道' "$(cat "$f/BRIEF.md")"
+    check_has "P1 BRIEF 有主结论默认窗" '主结论（默认窗' "$(cat "$f/BRIEF.md")"
+    check_has "P1 BRIEF 有多期限表" '| 期限 |' "$(cat "$f/BRIEF.md")"
+    check_re "P1 BRIEF 末有详读 REPORT.md" '详读：.*REPORT\.md' "$(cat "$f/BRIEF.md")"
     # the rendered report: ten chapters, the placeholders as the ledger says, the card, the coverage block
     check_report "P1" "$f"
     check_placeholders "P1" "$f" 1 "$(jcol "$f" t01 4)" "$(jcol "$f" t02 4)" "$(fact_render "$f" tp_target)"
@@ -389,7 +418,7 @@ p1_main() {
     check_eq "P1 去掉覆盖范围那一行后 --check 退出 3" 3 "$CR_RC"
     check_re "P1 --check 说出是覆盖范围块" '缺覆盖范围块' "$CR_OUT"
     cp -p "$WORK/p1_report.md" "$f/REPORT.md"
-    perl -0pi -e 's/55 美元/56 美元/' "$f/REPORT.md"
+    perl -0pi -e 's/55\.00 美元/56.00 美元/' "$f/REPORT.md"
     cr report "$RUN" --check
     check_eq "P1 手改一个数字后 --check 退出 3" 3 "$CR_RC"
     check_re "P1 --check 说出是哪一行不一致" '不一致（第 [0-9]+ 行）' "$CR_OUT"
@@ -438,7 +467,7 @@ p3_other_price() {
     cr report "$RUN"
     check_eq "P3 只渲染退出 0" 0 "$CR_RC"
     check_placeholders "P3" "$f" 4 "$(fact_render "$f" price)"
-    check_nore "P3 渲染出的现价不再是原来的 55" '55 美元 \[测算\]' "$(chap "$f/REPORT.md" 4)"
+    check_nore "P3 渲染出的现价不再是原来的 55" '55\.00 美元 \[测算\]' "$(chap "$f/REPORT.md" 4)"
     check_eq "P3 只渲染不置完成" "" "$(srow "$f" report)"
     P3_RUN="$RUN"; P3_HOME="$home"
 }

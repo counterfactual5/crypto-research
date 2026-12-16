@@ -147,25 +147,38 @@ do_cmd() { # runs the command of the last NEXT line; CMD_OUT and CMD_RC hold wha
 walk() { # <max steps>: follows next through the stages this probe owns (scope, then market). Exit 0 when next no
          # longer offers one of them — DONE, or the command of a stage a later feature added — once the market stage
          # has run | 1 a command next gave failed | 2 next failed, offered anything else, or stopped before the market
-         # stage ran | 3 out of steps
-    local i rc
+         # stage ran | 3 out of steps. After scope, next may also offer fundamentals in parallel; this probe runs
+         # only scope/market lines and treats a fundamentals-only offer as the hand-off (WALK_FINAL).
+    local i rc line has_owned owned_cmd
     WALK_LOG=""; WALK_FINAL=""; WALK_CMDS=""; WALK_MARKET_OUT=""
     for ((i = 1; i <= $1; i++)); do
         do_next; rc=$?
         WALK_LOG="${WALK_LOG}${NEXT_OUT}"$'\n'
         if [[ "$rc" -ne 0 ]]; then WALK_ERR="$NEXT_OUT"; return 2; fi
+        has_owned=0
+        while IFS= read -r line; do
+            [[ -n "$line" ]] || continue
+            case "$line" in
+                NEXT:*crypto_research_ctl.sh\ scope\ "$RUN"|NEXT:*crypto_research_ctl.sh\ market\ "$RUN")
+                    has_owned=1
+                    owned_cmd="${line#NEXT:}"
+                    WALK_CMDS="${WALK_CMDS}${owned_cmd}"$'\n'
+                    CMD_OUT="$( cd "$CR_ROOT" && eval "$owned_cmd" 2>&1 )"; CMD_RC=$?
+                    WALK_LOG="${WALK_LOG}${CMD_OUT}"$'\n'
+                    if [[ "$CMD_RC" -ne 0 ]]; then WALK_ERR_CMD="$owned_cmd"; WALK_ERR="$CMD_OUT"; return 1; fi
+                    case "$line" in *\ market\ *) WALK_MARKET_OUT="$CMD_OUT" ;; esac
+                    ;;
+            esac
+        done <<EOF
+$(printf '%s\n' "$NEXT_OUT" | grep '^NEXT:' || true)
+EOF
+        if [[ "$has_owned" -eq 1 ]]; then continue; fi
         case "$NEXT_LAST" in
-            NEXT:*crypto_research_ctl.sh\ scope\ "$RUN"|NEXT:*crypto_research_ctl.sh\ market\ "$RUN")
-                WALK_CMDS="${WALK_CMDS}${NEXT_LAST#NEXT:}"$'\n' ;;
             DONE:*|NEXT:*crypto_research_ctl.sh\ *\ "$RUN")
                 [[ -n "$WALK_MARKET_OUT" ]] || { WALK_ERR="$NEXT_OUT"; return 2; }
                 WALK_FINAL="$NEXT_LAST"; return 0 ;;
             *) WALK_ERR="$NEXT_OUT"; return 2 ;;
         esac
-        do_cmd
-        WALK_LOG="${WALK_LOG}${CMD_OUT}"$'\n'
-        if [[ "$CMD_RC" -ne 0 ]]; then WALK_ERR_CMD="${NEXT_LAST#NEXT:}"; WALK_ERR="$CMD_OUT"; return 1; fi
-        case "$NEXT_LAST" in *\ market\ *) WALK_MARKET_OUT="$CMD_OUT" ;; esac
     done
     return 3
 }
@@ -735,11 +748,14 @@ s5_no_price_at_all() {
     check_re "S5 next 的第一条指令进范围阶段" '^NEXT: .* scope ' "$NEXT_LAST"
     do_cmd; check_eq "S5 范围阶段照常通过" 0 "$CMD_RC"
     do_next
-    check_re "S5 next 的第二条指令进行情阶段" '^NEXT: .* market ' "$NEXT_LAST"
-    do_cmd; check_eq "S5 现价的来源全部失败时 market 退出 3" 3 "$CMD_RC"
+    check_re "S5 next 的第二条指令进行情阶段" '^NEXT: .* market ' \
+        "$(printf '%s\n' "$NEXT_OUT" | grep '^NEXT: .* market ' | head -n 1)"
+    CMD_OUT="$( cd "$CR_ROOT" && eval "$(printf '%s\n' "$NEXT_OUT" | grep '^NEXT: .* market ' | head -n 1 | sed 's/^NEXT: //')" 2>&1 )"; CMD_RC=$?
+    check_eq "S5 现价的来源全部失败时 market 退出 3" 3 "$CMD_RC"
     check_re "S5 market 指出缺现价" '现价' "$CMD_OUT"
     do_next
-    check_re "S5 没放行：next 仍然给行情阶段的指令，不是 DONE" '^NEXT: .* market ' "$NEXT_LAST"
+    check_re "S5 没放行：next 仍然给行情阶段的指令，不是 DONE" '^NEXT: .* market ' \
+        "$(printf '%s\n' "$NEXT_OUT" | grep '^NEXT: .* market ' | head -n 1)"
 }
 
 s6_short_history() {

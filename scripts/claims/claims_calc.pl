@@ -46,7 +46,9 @@ usage_die("unknown claim topic: $topic\n")
 refuse('主张文本为空或带制表符/换行，拒绝登记') if $text eq '' || has_break($text);
 refuse('主张缺来源或来源带制表符/换行，拒绝登记') if $source eq '' || has_break($source);
 refuse('备注带制表符或换行，拒绝登记') if has_break($note);
-refuse('解锁主张缺月份：加 --date <YYYY-MM 或 YYYY-MM-DD>') if $topic eq 'unlocks' && $date eq '';
+# 检索范围内未发现 means no unlock schedule was found — inventing a month would be worse than "-"
+refuse('解锁主张缺月份：加 --date <YYYY-MM 或 YYYY-MM-DD>')
+    if $topic eq 'unlocks' && $date eq '' && $text ne '检索范围内未发现';
 usage_die("date is neither YYYY-MM nor YYYY-MM-DD: $date\n")
     if $date ne '' && $date !~ /\A[0-9]{4}-[0-9]{2}(-[0-9]{2})?\z/;
 

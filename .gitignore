@@ -6,6 +6,9 @@
 # run state of the delivery pipeline (ledger, notes, transcripts)
 /docs/.local/
 
+# agent drafts and plans (AGENTS.md); never part of the repository
+/.local/
+
 *.log
 
 # pointer file the host's video-agent plugin writes into whatever directory a tool runs in; not part of the repository

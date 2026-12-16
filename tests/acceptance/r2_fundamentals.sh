@@ -15,7 +15,7 @@
 #   F1 happy path        after 行情完成 next gives fundamentals; without a slug exit 3; with --llama the
 #                        script part books tvl, fees, revenue and non_circulating as the oracle expects and
 #                        leaves the market stage's supply rows untouched; two claims get registered; the done
-#                        gate writes 检索范围内未发现 for the topic without a claim; next gives DONE or the
+#                        gate refuses missing claim topics (no auto-write); next gives DONE or the
 #                        command of a later stage (the thesis stage, added by R3)
 #   F2 DefiLlama down    tvl, fees and revenue are n.d. + 源不可用, the slug is still registered, the gate
 #                        lets the stage complete and names the items
@@ -102,15 +102,20 @@ use_home2() { # <home> <market variant> <fundamentals variant> [endpoints that a
     export CRYPTO_RESEARCH_FETCH="bash $WORK/stub2.sh"
 }
 
-to_market_done() { # after do_init: follows next through the scope and market stages; exit 1 when one of them failed
+to_market_done() { # after do_init: follows next through the scope and market stages; exit 1 when one of them failed.
+                  # After scope, next may also offer fundamentals in parallel — this helper only runs market.
+    local market_line
     do_next
     check_re "$SCN next 的第一条指令进范围阶段" '^NEXT: .* scope ' "$NEXT_LAST"
     do_cmd
     if [[ "$CMD_RC" -ne 0 ]]; then notok "$SCN 范围阶段退出 0" "got:  exit $CMD_RC"; excerpt "$CMD_OUT"; return 1; fi
     ok "$SCN 范围阶段退出 0"
     do_next
-    check_re "$SCN next 的第二条指令进行情阶段" '^NEXT: .* market ' "$NEXT_LAST"
-    do_cmd
+    market_line="$(printf '%s\n' "$NEXT_OUT" | grep '^NEXT: .* market ' | head -n 1)"
+    check_re "$SCN next 在范围后给出行情（可与基本面并行）" '^NEXT: .* market ' "$market_line"
+    check_re "$SCN next 在范围后同时给出基本面脚本" '^NEXT: .* fundamentals ' \
+        "$(printf '%s\n' "$NEXT_OUT" | grep '^NEXT: .* fundamentals ' | head -n 1)"
+    CMD_OUT="$( cd "$CR_ROOT" && eval "${market_line#NEXT:}" 2>&1 )"; CMD_RC=$?
     if [[ "$CMD_RC" -ne 0 ]]; then notok "$SCN 行情阶段退出 0" "got:  exit $CMD_RC"; excerpt "$CMD_OUT"; return 1; fi
     ok "$SCN 行情阶段退出 0"
 }
@@ -308,6 +313,8 @@ f1_happy_path() {
     check_re "F1 登记成功打印编号" 'c0[0-9]' "$CR_OUT"
     cr claim "$RUN" add --topic unlocks --text "2027 年 1 月解锁 860 万枚，属于团队份额" --source "https://blog.example/unlock-2027-01" --date 2027-01
     check_eq "F1 登记一条解锁主张退出 0" 0 "$CR_RC"
+    cr claim "$RUN" add --topic value_capture --text "回购开关存在，2026 年未开启" --source "https://docs.example/buyback"
+    check_eq "F1 登记一条价值捕获主张退出 0" 0 "$CR_RC"
     cr claim "$RUN" list
     check_eq "F1 claim list 退出 0" 0 "$CR_RC"
     check_re "F1 claim list 列出了登记的主张" '年化排放' "$CR_OUT"
@@ -320,8 +327,7 @@ f1_happy_path() {
     do_cmd; check_eq "F1 完成闸门退出 0" 0 "$CMD_RC"
     check_re "F1 打印基本面完成" '基本面完成' "$CMD_OUT"
     check_claims "F1 完成" "$f"
-    check_eq "F1 没有登记主张的主题由闸门代写检索范围内未发现" "检索范围内未发现" "$(crow "$f" value_capture 3)"
-    check_eq "F1 代写的那一行核验状态也是检索范围内未发现" "检索范围内未发现" "$(crow "$f" value_capture 6)"
+    check_eq "F1 价值捕获主张仍在账本" "回购开关存在，2026 年未开启" "$(crow "$f" value_capture 3)"
     check_eq "F1 已登记的主张没有被闸门改写" "未核验" "$(crow "$f" inflation 6)"
     check_coverage "F1" "$f"
     do_next
@@ -353,13 +359,17 @@ f2_llama_down() {
     check_re "F2 费用的理由是源不可用" '源不可用' "$(ff "$f" fees_30d 8)"
     check_exact "F2 DefiLlama 没有响应时差额照常算出" 666130000 "$(ff "$f" non_circulating 2)"
     do_next; do_cmd
-    check_eq "F2 一条主张都没登记时完成闸门照常放行" 0 "$CMD_RC"
+    check_eq "F2 一条主张都没登记时完成闸门拒绝" 3 "$CMD_RC"
+    check_re "F2 拒绝点名缺主张" '基本面主题还缺主张' "$CMD_OUT"
+    for t in $TOPICS; do
+        cr claim "$RUN" add --topic "$t" --text "检索范围内未发现" --source "https://example.test/$t"
+        check_eq "F2 登记 $t 主张退出 0" 0 "$CR_RC"
+    done
+    do_next; do_cmd
+    check_eq "F2 补主张后完成闸门放行" 0 "$CMD_RC"
     check_re "F2 完成时点名源不可用的项" 'tvl' "$CMD_OUT"
     check_re "F2 完成时写明源不可用" '源不可用' "$CMD_OUT"
     check_claims "F2" "$f"
-    for t in $TOPICS; do
-        check_eq "F2 闸门给 $t 代写了检索范围内未发现" "检索范围内未发现" "$(crow "$f" "$t" 3)"
-    done
     check_coverage "F2" "$f"
     check_re "F2 DefiLlama 不可用时闸门照样打印基本面完成" '基本面完成' "$CMD_OUT"
     do_next
@@ -379,6 +389,9 @@ f3_short_history() {
     check_facts2 "F3" "$f" "$(oracle2 short)"
     check_re "F3 费用一年的理由写明现有与需要的天数" '历史不足（现有 200 天，需要 365 天）' "$(ff "$f" fees_1y 8)"
     check_re "F3 收入一年的理由写明现有与需要的天数" '历史不足（现有 200 天，需要 365 天）' "$(ff "$f" revenue_1y 8)"
+    for t in $TOPICS; do
+        cr claim "$RUN" add --topic "$t" --text "检索范围内未发现" --source "https://example.test/f3-$t"
+    done
     do_next; do_cmd
     check_eq "F3 历史不够长时完成闸门照常放行" 0 "$CMD_RC"
     check_re "F3 历史不够长时闸门照样打印基本面完成" '基本面完成' "$CMD_OUT"
@@ -430,10 +443,15 @@ f5_gates() {
     cr claim "$RUN" add --topic value_capture --text "合法质押有奖励" --source "https://docs.example/y"
     check_eq "F5 同一主题可以登记第二条" 0 "$CR_RC"
     do_next; do_cmd
-    check_eq "F5 完成闸门退出 0" 0 "$CR_RC"
+    check_eq "F5 缺通胀/解锁主张时完成闸门拒绝" 3 "$CMD_RC"
+    check_re "F5 拒绝点名缺主张" '基本面主题还缺主张' "$CMD_OUT"
+    cr claim "$RUN" add --topic inflation --text "年化排放约 2.7%" --source "https://docs.example/inf"
+    cr claim "$RUN" add --topic unlocks --text "2027 年 1 月解锁 860 万枚" --source "https://docs.example/un" --date 2027-01
+    do_next; do_cmd
+    check_eq "F5 三主题齐后完成闸门退出 0" 0 "$CMD_RC"
     check_claims "F5" "$f"
-    check_eq "F5 有主张的主题不被代写" 2 "$(crows "$f" value_capture | grep -c .)"
-    check_eq "F5 没主张的主题只代写一行" 1 "$(crows "$f" inflation | grep -c .)"
+    check_eq "F5 价值捕获仍是两条主张" 2 "$(crows "$f" value_capture | grep -c .)"
+    check_eq "F5 通胀主题一条主张" 1 "$(crows "$f" inflation | grep -c .)"
 }
 
 f6_tamper() {

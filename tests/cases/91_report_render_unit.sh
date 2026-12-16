@@ -2,11 +2,11 @@
 # through Ledger.pm): report <运行编号> exits 0, REPORT.md starts with `# <问题>`, carries the ten
 # headings verbatim and ends with 研究记录，不构成投资建议; the same ledger renders byte for byte the
 # same twice; every placeholder spelling renders to the exact string the contract works out from the
-# ledger tables — a valued raw fact row as 值 单位 [披露][nNN], one whose provider and endpoint has no
-# source row as bare [披露], a 测算 row as 值 单位 [测算] with a unitless value carrying no unit word,
-# an n.d. row as n.d.（理由）, a confirmed claim without a flag as （已确认）[披露][nNN], an unverified
-# one as （未核验）[媒体][nNN], a confirmed one with a flag as （已确认；标注）[媒体][nNN], the gate-written
-# 检索范围内未发现 row without a source number, and the judgment kinds thesis, signpost, scenario,
+# ledger tables — a valued raw fact row as 值 单位 [披露][nNN] (display-rounded), one whose provider and
+# endpoint has no source row as bare [披露], a 测算 row as 值 单位 [测算] with a unitless value carrying no
+# unit word, an n.d. row as n.d.（理由）, a confirmed claim short label without a flag as cNN（已确认）[披露][nNN],
+# an unverified one as cNN（未核验）[媒体][nNN], a flagged one as cNN（已确认；标注）[媒体][nNN], a
+# 检索范围内未发现 claim without a source number (fixture source 闸门), and the judgment kinds thesis, signpost, scenario,
 # catalyst, assumption, ruling, rating and execution card each to the contract's shape; chapter 10
 # lists exactly the sources the body cites, one line each in the contract's format; a run without an
 # execution card renders chapter 8 as the single line （尚未登记执行卡）. Expected values are
@@ -39,6 +39,12 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
         ["price", 55, "USD", "测算", "-", $TS, $TS, "inputs: price_binance,price_coingecko,price_llama"],
         ["tp_target", 66, "USD", "测算", "-", $TS, $TS, "inputs: tp_method1,tp_method2"],
         ["tp_selected_method", 1, "-", "测算", "-", $TS, $TS, "inputs: tp_target；跟: r01（裁定）"],
+        ["valuation_window_days", 365, "天", "测算", "-", $TS, $TS, "inputs: valuation_window；近 365 天实绩"],
+        ["upside_base", 20, "%", "测算", "-", $TS, $TS, "inputs: tp_base,price"],
+        ["compare_30d_tp_method1", 54, "USD", "测算", "-", $TS, $TS, "inputs: compare_30d"],
+        ["compare_30d_tp_method2", 70, "USD", "测算", "-", $TS, $TS, "inputs: compare_30d"],
+        ["compare_90d_tp_method1", 60, "USD", "测算", "-", $TS, $TS, "inputs: compare_90d"],
+        ["compare_90d_tp_method2", 72, "USD", "测算", "-", $TS, $TS, "inputs: compare_90d"],
         ["z_1d", 0.5, "-", "测算", "-", $TS, $TS, "inputs: closes"],
         ["max_supply", "n.d.", "枚", "CoinGecko", "/api/v3/coins/{id}", $TS, $TS, "检索范围内未发现（响应无 max_supply）"],
         ["non_circulating", 123, "枚", "测算", "-", $TS, $TS, "inputs: total_supply,circ_supply"]);
@@ -59,7 +65,7 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
         ["assumption", "-", "收入增速=20（依据：同行增速）", "revenue_growth", "20", "-", "-", "-", "-", "c01", "-", $TS],
         ["scenario", "-", "base：延续现状", "revenue,multiple", "1,1", "12 个月后", "-", "-", "-", "tvl", "-", $TS],
         ["ruling", "-", "目标价跟第 1 法；另一法折价的原因：费用口径更保守", "tp_method1,tp_method2", "1", "-", "-", "-", "-", "tp_method1;tp_method2", "-", $TS],
-        ["rating", "-", "买入（目标空间 20%）；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）", "upside_base", "20", "12 个月后", "-", "docs/SPEC.md:77", "-", "tp_base;price", "-", $TS],
+        ["rating", "-", "买入（目标空间 20%）", "upside_base", "20", "12 个月后", "-", "docs/SPEC.md:77", "-", "tp_base;price", "-", $TS],
         ["execution", "t01", "入场 50-52；证伪位 45；再评估 e01", "50-52", "45", "-", "-", "-", "-", "low_55d;s01;e01", "-", $TS]);
     state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
     reseal($run);
@@ -97,20 +103,30 @@ cr_eq "no placeholder spelling survives into the report" 0 "$(grep -c '{{' "$RUN
 # ---- every placeholder renders to the exact string the contract works out
 chap_has "a valued raw fact row renders 值 单位 [披露][nNN]" 2 '1000 美元 \[披露\]\[n01\]'
 chap_has "a raw row without a source row renders the bare [披露]" 4 '9876543 美元 \[披露\]'
-chap_has "a 测算 row renders 值 单位 [测算]" 4 '55 美元 \[测算\]'
+chap_has "a 测算 row renders display-rounded 值 单位 [测算]" 4 '55\.00 美元 \[测算\]'
 chap_has "a unitless value carries no unit word" 4 '0\.5 \[测算\]'
 chap_has "an n.d. row renders n.d.（理由）" 3 'n\.d\.（检索范围内未发现（响应无 max_supply））'
-chap_has "a confirmed claim without a flag renders （已确认）[披露][nNN]" 2 '年化排放约 2\.7%（已确认）\[披露\]\[n02\]'
-chap_has "an unverified claim renders （未核验）[媒体][nNN]" 3 '回购开关存在（未核验）\[媒体\]\[n03\]'
-chap_has "a confirmed claim with a flag renders （已确认；标注）[媒体][nNN]" 3 '质押收益归协议（已确认；引句未核对）\[媒体\]\[n04\]'
-chap_has "the gate-written row renders without a source number" 3 '检索范围内未发现（检索范围内未发现）\[媒体\]'
+chap_has "a confirmed claim short label renders （已确认）[披露][nNN]" 2 'c01（已确认）\[披露\]\[n02\]'
+chap_has "an unverified claim short label renders （未核验）[媒体][nNN]" 3 'c02（未核验）\[媒体\]\[n03\]'
+chap_has "a confirmed claim with a flag short label renders （已确认；标注）[媒体][nNN]" 3 'c03（已确认；引句未核对）\[媒体\]\[n04\]'
+chap_has "the gate-written row short label renders without a source number" 3 'c04（检索范围内未发现）\[媒体\]'
 chap_has "a thesis renders its text" 7 '论点 论点一：费用增长支撑估值。'
-chap_has "a signpost renders 观测量 阈值（时点）" 6 '近 30 天协议费用 低于 1 亿美元（每月 5 日公布后）'
+chap_has "a signpost renders 观测量 → 阈值（时点）" 6 '近 30 天协议费用 → 低于 1 亿美元（每月 5 日公布后）'
 chap_has "a scenario renders 名称：经营假设（收入 r、倍数 m）" 6 'base：延续现状（收入 1、倍数 1）'
 chap_has "a catalyst renders its 内容" 7 '下一次解锁'
 chap_has "an assumption renders its 内容" 5 '收入增速=20（依据：同行增速）'
 chap_has "a ruling renders its 内容" 5 '目标价跟第 1 法；另一法折价的原因：费用口径更保守'
-chap_has "a rating renders its 内容" 1 '买入（目标空间 20%）；评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）'
+chap_has "a rating renders its short 内容" 1 '买入（目标空间 20%）'
+chap_has "ch1 carries the band legend as its own row" 1 '评级口径'
+chap_has "ch1 labels the default valuation window" 1 '默认窗口：365d'
+chap_has "ch1 carries the multi-horizon table header" 1 '\| 期限 \| 窗口 \| 目标价 \| 较现价 \| 评级 \|'
+chap_has "ch1 short row uses compare_30d method1 against spot" 1 '\| 短期 \| 30d 年化 \| 54\.00 美元 \| -1\.82% \| 中性 \|'
+chap_has "ch1 medium row uses compare_90d method1 against spot" 1 '\| 中期 \| 90d 年化 \| 60\.00 美元 \| 9\.09% \| 增持 \|'
+chap_has "ch1 structure row follows the default window" 1 '\| 结构 \| 365d 实绩 \| 66\.00 美元 \| 20\.00% \| 买入 \|'
+chap_has "ch1 structure row is not a missing-key n.d." 1 '结构'
+cr_eq "ch1 structure does not say 账本无 compare_365d" "0" \
+    "$(chap "$RUN_DIR/REPORT.md" 1 | grep -c '账本无 compare_365d' || true)"
+chap_has "ch1 says other horizons are对照 only" 1 '表内其它期限只作对照'
 chap_has "an execution card renders its 内容" 1 '入场 50-52；证伪位 45；再评估 e01'
 chap_has "chapter 8 leads with the card's 内容 verbatim" 8 '^入场 50-52；证伪位 45；再评估 e01$'
 chap_has "chapter 8's table carries the card fields" 8 '失效条件'
@@ -166,14 +182,16 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
 ' "$RUN_DIR"
 cr_run bash "$ctl" report "$RUN_ID"
 cr_rc "the run with a sentiment reading renders" 0
-chap_has "the latest reading renders with its band in Chinese and its day" 4 '^\| 最新读数 \| 5（极度恐惧） \| 2026-12-10 \|$'
-chap_has "the reading seven days back renders with its day" 4 '^\| 7 天前 \| 12 \| 2026-12-03 \|$'
-chap_has "the change against seven days back renders without a day" 4 '^\| 较 7 天前的变化 \| -7 \| - \|$'
-chap_has "the thirty-day mean renders without a day" 4 '^\| 近 30 天均值 \| 24\.5 \| - \|$'
+chap_has "the latest reading renders with its band in Chinese and its day" 4 '^\| 最新读数 \| 5\.00（极度恐惧） \| 2026-12-10 \|$'
+chap_has "the reading seven days back renders with its day" 4 '^\| 7 天前 \| 12\.00 \| 2026-12-03 \|$'
+chap_has "the change against seven days back renders without a day" 4 '^\| 较 7 天前的变化 \| -7\.00 \| - \|$'
+chap_has "the thirty-day mean renders without a day" 4 '^\| 近 30 天均值 \| 24\.50 \| - \|$'
 chap_has "chapter 4 says the reading is the market's and reaches no valuation" 4 '不是本资产的情绪.*不进估值与评级'
-chap_has "chapter 9 names the reading and keeps positioning uncovered" 9 '^情绪与仓位：情绪只取全市场的恐惧与贪婪指数（最新读数 5，极度恐惧，截至 2026-12-10；Alternative\.me 口径，不是本资产的情绪）；资金费率与未平仓量未取，仓位未覆盖。$'
+chap_has "chapter 9 names the reading and keeps positioning uncovered" 9 '^情绪与仓位：情绪只取全市场的恐惧与贪婪指数（最新读数 5\.00，极度恐惧，截至 2026-12-10；Alternative\.me 口径，不是本资产的情绪）；资金费率与未平仓量未取，仓位未覆盖。$'
+cr_eq "chapter 9 prints a single emotion line when the reading is present" "1" \
+    "$(chap "$RUN_DIR/REPORT.md" 9 | grep -c '情绪与仓位' | tr -d ' ')"
 
-# ---- a degraded verification: chapter 9 names it as not independent and points at the research skill
+# ---- a degraded verification: chapter 9 discloses non-independence next to coverage
 perl -I"$CR_ROOT/scripts/ledger" -e '
     use Ledger qw(state_set reseal);
     my ($run) = @ARGV;
@@ -183,5 +201,46 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
 cr_run bash "$ctl" report "$RUN_ID"
 cr_rc "the degraded run renders" 0
 chap_has "chapter 9's coverage line carries the reason" 9 '覆盖范围：核验 源不可用（未装 research：'
-chap_has "chapter 9 says the verification was not independent" 9 '^核验未独立：'
-chap_has "chapter 9 points at installing the research skill" 9 'research skill'
+chap_has "chapter 9 discloses driver self-check non-independence" 9 '^核验未独立（驱动者自查）：'
+chap_has "chapter 9 forbids writing only 核验 ok" 9 '不得仅写核验 ok'
+
+# ---- ok（非独立） also gets the same disclosure
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(state_set reseal);
+    my ($run) = @ARGV;
+    state_set($run, "thesis_verify", "ok（非独立）");
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID"
+cr_rc "the ok（非独立） run renders" 0
+chap_has "ok（非独立） coverage line carries the verdict" 9 '覆盖范围：核验 ok（非独立）'
+chap_has "ok（非独立） also discloses driver self-check" 9 '^核验未独立（驱动者自查）：'
+
+# ---- short primary window: structure row reads compare_365d_*, never 「账本无 compare_365d_*」
+cr_run bash "$ctl" init "渲染单测：短窗结构对照" --asset HYPE
+RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"; RUN_DIR="$home/$RUN_ID"
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert judgments_append state_set reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    facts_upsert($run,
+        ["price", 55, "USD", "测算", "-", $TS, $TS, "inputs: price_binance"],
+        ["tp_target", 80, "USD", "测算", "-", $TS, $TS, "inputs: tp_method1,tp_method2"],
+        ["tp_selected_method", 1, "-", "测算", "-", $TS, $TS, "inputs: tp_target；跟: 取两法中较低者"],
+        ["valuation_window_days", 30, "天", "测算", "-", $TS, $TS, "inputs: valuation_window；近 30 天之和年化"],
+        ["upside_base", 45.4545, "%", "测算", "-", $TS, $TS, "inputs: tp_base,price"],
+        ["compare_30d_tp_method1", 80, "USD", "测算", "-", $TS, $TS, "inputs: compare_30d"],
+        ["compare_90d_tp_method1", 70, "USD", "测算", "-", $TS, $TS, "inputs: compare_90d"],
+        ["compare_365d_tp_method1", 66, "USD", "测算", "-", $TS, $TS, "inputs: compare_365d"],
+        ["compare_365d_tp_method2", 72, "USD", "测算", "-", $TS, $TS, "inputs: compare_365d"]);
+    judgments_append($run,
+        ["rating", "-", "买入（目标空间 45.4545%）", "upside_base", "45.4545", "12 个月后", "-",
+         "docs/SPEC.md:77", "-", "tp_base;price", "-", $TS]);
+    state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID"
+cr_rc "short-window structure fixture renders" 0
+chap_has "short-window structure row uses compare_365d method1" 1 '\| 结构 \| 365d 实绩 \| 66\.00 美元 \| 20\.00% \| 买入 \|'
+cr_eq "short-window structure does not say 账本无 compare_365d" "0" \
+    "$(chap "$RUN_DIR/REPORT.md" 1 | grep -c '账本无 compare_365d' || true)"

@@ -180,8 +180,8 @@ if ($action eq 'gate') {
     if (!defined $tv) {
         push @problems, '论点阶段还没核验：先执行 verify <运行编号>（next 会给出命令），把主张核验完再过闸门';
     }
-    elsif ($tv =~ /\A无已确认主张/) {
-        push @problems, "核验没有产出已确认的主张（$tv）：把 research 的核验做完后重跑 verify";
+    elsif ($tv =~ /\A(?:无已确认主张|核验未完成)/) {
+        push @problems, "核验尚未完成（$tv）：在 research 轻档完成检索与投票后重跑 verify";
     }
     else {
         unless (@active) {
@@ -192,7 +192,7 @@ if ($action eq 'gate') {
         my @no_sp = grep { !$has_sp{ $_->[0] } } @active;
         push @problems, '这些论点还没有路标（观测量、阈值、时点三件套缺一不可）：' . join(', ', map { $_->[0] } @no_sp)
             if @no_sp;
-        if ($tv eq 'ok') {
+        if ($tv eq 'ok' || $tv eq 'ok（非独立）') {
             my %confirmed = map { $_->[0] => 1 } grep { ( $_->[5] // '' ) eq '已确认' } claims_rows($run);
             my @unsupported;
             for my $t (@active) {

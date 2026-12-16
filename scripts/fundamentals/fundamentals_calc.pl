@@ -2,13 +2,13 @@
 # fundamentals_calc.pl <run dir> [--llama <slug> --basis <basis>] — the script part of the fundamentals
 # stage: registers the DefiLlama slug (validated by the current-TVL request), books tvl, fees and revenue
 # from the summary charts, and derives non_circulating from the supply rows the market stage booked.
-# fundamentals_calc.pl <run dir> --done — the completion gate: writes 检索范围内未发现 for every topic
-# without a claim, checks that every item of docs/design/pipeline.md §5 is covered, marks the stage done.
+# fundamentals_calc.pl <run dir> --done — the completion gate: refuses when inflation/unlocks/
+# value_capture lack claims (does not auto-write 检索范围内未发现), checks §5 coverage, marks done.
 # One write pass, one reseal per command. Exit: 0 ok | 3 gate not met.
 use strict;
 use warnings;
 use JSON::PP ();
-use Ledger qw(table_get table_upsert state_get state_set facts_rows claims_rows claims_append write_atomic reseal utc_now);
+use Ledger qw(table_get table_upsert state_get state_set facts_rows claims_rows write_atomic reseal utc_now);
 use DefiLlama qw(tvl_probe chart_points window_sum);
 
 my $usage = "usage: fundamentals_calc.pl <run dir> [--llama <slug> --basis <basis>]\n"
@@ -54,6 +54,30 @@ die "fundamentals_calc: --llama needs --basis\n" if $opt_llama ne '' && $opt_bas
 gate_fail('论点阶段已完成，基本面不再改写；要改基本面，另起一个新运行')
     if (state_get($run, 'thesis') // '') eq 'done';
 
+# ---------------------------------------------------------------- non_circulating derive (shared by script part and --done)
+
+sub derive_non_circulating { # -> one facts row, or undef when both supply rows are still absent (parallel race)
+    my $c = fact_row('circ_supply');
+    my $t = fact_row('total_supply');
+    return undef if !$c && !$t;
+    my $cv = $c ? num_of($c->[1]) : undef;
+    my $tv = $t ? num_of($t->[1]) : undef;
+    if (defined $cv && defined $tv) {
+        return ['non_circulating', $tv - $cv, '枚', '测算', '-', $NOW, $NOW,
+                'inputs: circ_supply=' . $c->[1] . '（流通量，截至 ' . $c->[5] . '）'
+                . ',total_supply=' . $t->[1] . '（总量，截至 ' . $t->[5] . '）'];
+    }
+    my ($k, $reason);
+    if    (!$c)                       { ($k, $reason) = ('circ_supply', '检索范围内未发现（facts.tsv 没有 circ_supply 行）') }
+    elsif ($c->[1] eq 'n.d.')         { ($k, $reason) = ('circ_supply', $c->[7]) }
+    elsif (!defined num_of($c->[1]))  { ($k, $reason) = ('circ_supply', '检索范围内未发现（facts.tsv 的 circ_supply 不是数字）') }
+    elsif (!$t)                       { ($k, $reason) = ('total_supply', '检索范围内未发现（facts.tsv 没有 total_supply 行）') }
+    elsif ($t->[1] eq 'n.d.')         { ($k, $reason) = ('total_supply', $t->[7]) }
+    else                              { ($k, $reason) = ('total_supply', '检索范围内未发现（facts.tsv 的 total_supply 不是数字）') }
+    return ['non_circulating', 'n.d.', '枚', '测算', '-', $NOW, $NOW,
+            "inputs: $k 不可用（$reason）"];
+}
+
 # ---------------------------------------------------------------- the completion gate
 
 if ($opt_done) {
@@ -61,27 +85,48 @@ if ($opt_done) {
     gate_fail('基本面脚本部分还没做：先执行 fundamentals <运行编号>（next 会给出命令），再 --done')
         unless defined $st && ($st eq 'script' || $st eq 'done');
 
-    # every item of pipeline §5 is a value or an n.d. with a reason
+    # parallel path: script part may have skipped non_circulating; derive in memory, write only after gates pass
+    my $nc = fact_row('non_circulating');
+    my $derived;
+    if (!$nc || ($nc->[1] eq 'n.d.' && ($nc->[7] // '') eq '')) {
+        $derived = derive_non_circulating();
+        gate_fail('基本面未完成：non_circulating 待行情阶段写入供应量后再算；先完成 market，再 fundamentals --done')
+            unless defined $derived;
+    }
+
+    # every item of pipeline §5 is a value or an n.d. with a reason (treat pending derive as present)
     my @need = qw(circ_supply total_supply max_supply tvl fees_30d fees_90d fees_1y revenue_30d revenue_90d revenue_1y holders_revenue_30d holders_revenue_90d holders_revenue_1y non_circulating);
     my @missing;
     for my $k (@need) {
+        if ($k eq 'non_circulating' && defined $derived) {
+            push @missing, $k if $derived->[1] eq 'n.d.' && ($derived->[7] // '') eq '';
+            next;
+        }
         my $r = fact_row($k);
         push @missing, $k if !$r || ($r->[1] eq 'n.d.' && $r->[7] eq '');
     }
     gate_fail('基本面未完成：这些项没有值、也没有带理由的 n.d.：' . join(', ', @missing)) if @missing;
 
-    # a topic without any claim gets one 检索范围内未发现 row written by the gate
+    # Do not auto-write 检索范围内未发现: that planted false permanent claims when --done
+    # ran before claim add in an earlier live run. Missing topics refuse; the driver registers claims first,
+    # or explicitly claims 检索范围内未发现 after a real search.
     my %topics = map { $_->[1] => 1 } claims_rows($run);
-    my @appends;
-    for my $t (qw(inflation unlocks value_capture)) {
-        push @appends, [$t, '检索范围内未发现', '闸门', '-', '检索范围内未发现'] unless $topics{$t};
+    my @miss_topics = grep { !$topics{$_} } qw(inflation unlocks value_capture);
+    if (@miss_topics) {
+        my $rid = ($run =~ m{([^/]+)\z})[0];
+        my @cmds = map {
+            "claim $rid add --topic $_ --text \"…\" --source \"<URL>\""
+            . "（确无发现可 --text 检索范围内未发现）"
+        } @miss_topics;
+        gate_fail('基本面主题还缺主张，闸门不代写：' . join('、', @miss_topics)
+                . '。先登记再 --done：' . join('；', @cmds));
     }
-    claims_append($run, @appends) if @appends;
+    table_upsert($run, 'facts.tsv', $derived) if defined $derived;
 
     # name the items of this stage whose reason is 源不可用
     my @down;
     for my $k (@need) {
-        my $r = fact_row($k);
+        my $r = ($k eq 'non_circulating' && defined $derived) ? $derived : fact_row($k);
         push @down, $k if $r && $r->[7] =~ /源不可用/;
     }
     state_set($run, 'fundamentals', 'done');
@@ -147,28 +192,11 @@ for my $pair (['fees', 'llama_fees', 'dailyFees', '协议费用（毛费用）']
 }
 
 # ---------------------------------------------------------------- non_circulating from the market rows
+# when market has not booked supply yet (parallel after scope), skip the row; --done derives it later
 
 {
-    my $c = fact_row('circ_supply');
-    my $t = fact_row('total_supply');
-    my $cv = $c ? num_of($c->[1]) : undef;
-    my $tv = $t ? num_of($t->[1]) : undef;
-    if (defined $cv && defined $tv) {
-        push @rows, ['non_circulating', $tv - $cv, '枚', '测算', '-', $NOW, $NOW,
-                     'inputs: circ_supply=' . $c->[1] . '（流通量，截至 ' . $c->[5] . '）'
-                     . ',total_supply=' . $t->[1] . '（总量，截至 ' . $t->[5] . '）'];
-    }
-    else {
-        my ($k, $reason);
-        if    (!$c)                    { ($k, $reason) = ('circ_supply', '检索范围内未发现（facts.tsv 没有 circ_supply 行）') }
-        elsif ($c->[1] eq 'n.d.')      { ($k, $reason) = ('circ_supply', $c->[7]) }
-        elsif (!defined num_of($c->[1])) { ($k, $reason) = ('circ_supply', '检索范围内未发现（facts.tsv 的 circ_supply 不是数字）') }
-        elsif (!$t)                    { ($k, $reason) = ('total_supply', '检索范围内未发现（facts.tsv 没有 total_supply 行）') }
-        elsif ($t->[1] eq 'n.d.')      { ($k, $reason) = ('total_supply', $t->[7]) }
-        else                           { ($k, $reason) = ('total_supply', '检索范围内未发现（facts.tsv 的 total_supply 不是数字）') }
-        push @rows, ['non_circulating', 'n.d.', '枚', '测算', '-', $NOW, $NOW,
-                     "inputs: $k 不可用（$reason）"];
-    }
+    my $derived = derive_non_circulating();
+    push @rows, $derived if defined $derived;
 }
 
 # ---------------------------------------------------------------- write once, reseal once

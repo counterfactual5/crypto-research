@@ -62,7 +62,11 @@ if [[ "$host" == api.llama.fi ]]; then
         /tvl/peer-c) printf '%s\n' 200; printf '%s\n' "${STUB_PEER_TVL_C:-}" > "$out"; exit 0 ;;
         /tvl/peer-d) printf '%s\n' 200; printf '%s\n' "${STUB_PEER_TVL_D:-}" > "$out"; exit 0 ;;
         /tvl/*) printf '%s\n' 404; printf '%s' '{"error":"no fixture"}' > "$out"; exit 0 ;;
-        /summary/fees/*) printf '%s\n' 200; cat "${STUB_PEER_CHART:-/dev/null}" > "$out" 2>/dev/null || exit 1; exit 0 ;;
+        /summary/fees/*)
+            if [[ "${STUB_PEER_NO_CHARTS:-}" == 1 || "$path" == *nosuch* ]]; then
+                printf '%s\n' 404; printf '%s' '{"error":"no chart"}' > "$out"; exit 0
+            fi
+            printf '%s\n' 200; cat "${STUB_PEER_CHART:-/dev/null}" > "$out" 2>/dev/null || exit 1; exit 0 ;;
     esac
 fi
 printf '%s\n' 404
@@ -156,7 +160,8 @@ cr_rc "a repeated slug is refused" 1
 cr_run bash "$ctl" peer "$RUN_ID" add --coingecko nosuchcoin --llama peer-z --basis "随手写的"
 cr_rc "an id the market answer lacks exits 3" 3
 cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerb --llama nosuch-slug --basis "随手写的"
-cr_rc "a slug without a TVL exits 3" 3
+cr_rc "a slug without TVL and without fee charts exits 3" 3
+cr_out "unknown slug refusal names 协议标识无法确认" '协议标识无法确认：nosuch-slug'
 STUB_PEER_MODE=down cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerb --llama peer-b --basis "随手写的"
 cr_rc "a fetch without a response exits 3" 3
 cr_out "the down fetch says 源不可用" '源不可用'
@@ -164,9 +169,25 @@ STUB_PEER_LLAMA=down cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerb --l
 cr_rc "a DefiLlama without a response exits 3" 3
 cr_out "the DefiLlama-down refusal says the endpoint did not answer" 'DefiLlama 的 /tvl 没有响应'
 cr_eq "a dead endpoint is not reported as a wrong slug" 0 "$(printf '%s\n' "$CR_OUT" | grep -c '没有这个协议标识')"
-STUB_PEER_TVL_B="not a number" cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerb --llama peer-b --basis "随手写的"
-cr_rc "a TVL answer that is not a number exits 3" 3
-cr_out "the non-numeric TVL refusal names the slug" 'DefiLlama 没有这个协议标识：peer-b'
+# Non-numeric TVL is allowed when fees/revenue charts exist (stub peer-b has charts).
+STUB_PEER_TVL_B="not a number" cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerb --llama peer-b --basis "TVL 非数字但有费用图"
+cr_rc "non-numeric TVL with fee charts registers" 0
+cr_eq "TVL books as n.d." "n.d." "$(awk -F'\t' '$1=="p02_tvl"{print $2; exit}' "$RUN_DIR/facts.tsv")"
+# Wipe peer-b so later cases still see an empty slot; re-seed seal baseline.
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(read_tsv write_atomic reseal);
+    my ($run)=@ARGV;
+    my @p = grep { $_->[0] ne "p02" } read_tsv("$run/peers.tsv");
+    write_atomic("$run/peers.tsv", join("", map { join("\t", @$_)."\n" } @p));
+    my @f = grep { $_->[0] !~ /\Ap02_/ } read_tsv("$run/facts.tsv");
+    write_atomic("$run/facts.tsv", join("", map { join("\t", @$_)."\n" } @f));
+    reseal($run);
+' "$RUN_DIR"
+before="$(cat "$RUN_DIR/peers.tsv"; cat "$RUN_DIR/seal")"
+# TVL non-numeric AND no fee/revenue charts → still refuse
+STUB_PEER_TVL_B="not a number" STUB_PEER_NO_CHARTS=1 cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerb --llama peer-b --basis "随手写的"
+cr_rc "non-numeric TVL without fee charts exits 3" 3
+cr_out "refusal names 协议标识无法确认" '协议标识无法确认：peer-b'
 cr_eq "the refused registrations wrote nothing" "$before" "$(cat "$RUN_DIR/peers.tsv"; cat "$RUN_DIR/seal")"
 
 # ---- the usage errors and refusals of peer add, one by one
@@ -185,6 +206,23 @@ cr_rc "an empty basis is refused (peer add)" 1
 cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama peer-a --basis "$(printf 'a\tb')"
 cr_rc "a tab in the basis is refused (peer add)" 1
 cr_eq "the refused peers wrote nothing" "$before" "$(cat "$RUN_DIR/peers.tsv"; cat "$RUN_DIR/seal")"
+
+# ---- peer cannot be the subject (scope coingecko_id / llama_slug)
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(table_upsert reseal);
+    my ($run) = @ARGV;
+    table_upsert($run, "scope.tsv", ["coingecko_id", "hyperliquid", "范围确认"]);
+    table_upsert($run, "scope.tsv", ["llama_slug", "hyperliquid", "defillama 协议页"]);
+    reseal($run);
+' "$RUN_DIR"
+before="$(cat "$RUN_DIR/peers.tsv"; cat "$RUN_DIR/seal")"
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko hyperliquid --llama peer-b --basis "误把主体当同业"
+cr_rc "peer add matching the subject CoinGecko id is refused" 1
+cr_out "the peer=self refusal names the rule" '同业不能登记成主体自己'
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerb --llama hyperliquid --basis "误把主体协议标识当同业"
+cr_rc "peer add matching the subject llama slug is refused" 1
+cr_out "the peer=self slug refusal names the rule" '同业不能登记成主体自己'
+cr_eq "peer=self refusals wrote nothing" "$before" "$(cat "$RUN_DIR/peers.tsv"; cat "$RUN_DIR/seal")"
 
 # ---- assumption add: rows, supersede, usage errors and refusals
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 80.3 --basis "按解锁表推到 12 个月后" --evidence circ_supply
@@ -231,6 +269,16 @@ cr_rc "evidence naming an unknown fact is refused" 1
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 1 --basis "随手写的" --evidence c99
 cr_rc "evidence naming an unknown claim is refused" 1
 cr_eq "the refused assumptions wrote nothing" "$j_before" "$(cat "$RUN_DIR/judgments.tsv"; cat "$RUN_DIR/seal")"
+
+# ---- supply_12m vs circ_supply: extreme ratios refuse at assumption add (circ≈100 in this seed)
+j_before="$(cat "$RUN_DIR/judgments.tsv"; cat "$RUN_DIR/seal")"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 260000000 --basis "照抄冒烟" --evidence circ_supply
+cr_rc "supply_12m far above circ_supply is refused" 1
+cr_out "the extreme supply refusal names the smoke fixture" '260000000'
+cr_out "the extreme supply refusal names the ratio band" '1/3'
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 10 --basis "过小" --evidence circ_supply
+cr_rc "supply_12m far below circ_supply is refused" 1
+cr_eq "extreme supply_12m refusals wrote nothing" "$j_before" "$(cat "$RUN_DIR/judgments.tsv"; cat "$RUN_DIR/seal")"
 
 # ---- scenario add: rows, supersede, usage errors and refusals
 cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "费用与收入都下滑两成" --revenue 0.8 --multiple 0.8 --facts tvl
@@ -404,10 +452,10 @@ cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerc --llama peer-c --basis "
     --coingecko nosuchcoin --llama peer-d --basis "一个不存在的 id"
 cr_rc "a batch with an id the answer lacks exits 3" 3
 cr_out "the refusal names the id that is missing" 'nosuchcoin'
-cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerc --llama peer-c --basis "一个没有 TVL 的标识" \
-    --coingecko peerd --llama nosuch-slug --basis "一个没有 TVL 的标识"
-cr_rc "a batch with a slug without TVL exits 3" 3
-cr_out "the refusal names the slug without TVL" 'nosuch-slug'
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerc --llama peer-c --basis "一个没有 TVL 且无费用图的标识" \
+    --coingecko peerd --llama nosuch-slug --basis "一个没有 TVL 且无费用图的标识"
+cr_rc "a batch with a slug without TVL and charts exits 3" 3
+cr_out "the refusal names the slug without TVL/charts" 'nosuch-slug'
 STUB_PEER_CG=down cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerc --llama peer-c --basis "限流日" \
     --coingecko peerd --llama peer-d --basis "限流日"
 cr_rc "a batch whose one request is down exits 3" 3
