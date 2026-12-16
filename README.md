@@ -29,11 +29,11 @@ git clone https://github.com/counterfactual5/crypto-research.git ~/.agents/skill
 
 ```bash
 bash scripts/crypto_research_ctl.sh init "<问题原话>" --asset <ticker>
-bash scripts/crypto_research_ctl.sh wave <运行编号>   # 优先：READY 包可并行派 subagent；见 docs/design/orchestration.md
+bash scripts/crypto_research_ctl.sh wave <运行编号>   # 优先：READY 包可并行派 subagent；见 references/orchestration.md
 bash scripts/crypto_research_ctl.sh next <运行编号>   # 或单条/双条 NEXT: 提示，走到 DONE: 报告完成
 ```
 
-启动与各阶段的做法见 [SKILL.md](SKILL.md) 与 `references/`。编排波次见 [orchestration.md](docs/design/orchestration.md)。运行目录默认在仓库下的 `workspace/`，可用环境变量 `CRYPTO_RESEARCH_HOME` 改；报告渲染在运行目录里的 `REPORT.md`。
+启动与各阶段见 [SKILL.md](SKILL.md) 与 `references/`。编排波次见 [orchestration.md](references/orchestration.md)。运行目录默认在仓库下的 `workspace/`，可用环境变量 `CRYPTO_RESEARCH_HOME` 改；报告在运行目录的 `REPORT.md`。
 
 ## 测试
 

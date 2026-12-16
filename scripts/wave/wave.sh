@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # wave/wave.sh — read-only orchestration hint: <run dir>. Prints READY packets for the current wave
-# (docs/design/orchestration.md). The entry has taken the run lock and verified the seal.
+# (references/orchestration.md). The entry has taken the run lock and verified the seal.
 set -u
 export LC_ALL=C
 PATH="/usr/bin:/bin:/usr/sbin:/sbin${PATH:+:$PATH}"

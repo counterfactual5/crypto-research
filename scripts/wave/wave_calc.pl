@@ -1,7 +1,7 @@
 #!/usr/bin/perl
 # wave_calc.pl <run dir>
 # Read-only: print the current orchestration wave and which parallel packets are READY
-# (docs/design/orchestration.md). Does not write the ledger. Exit: 0 ok | 2 usage.
+# (references/orchestration.md). Does not write the ledger. Exit: 0 ok | 2 usage.
 use strict;
 use warnings;
 use Ledger qw(state_get claims_rows peers_rows);

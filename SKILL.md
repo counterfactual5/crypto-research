@@ -18,7 +18,7 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 ## 启动三步
 
 1. `bash scripts/crypto_research_ctl.sh init "<问题原话>" --asset <ticker>`
-2. `bash scripts/crypto_research_ctl.sh wave <运行编号>`：**优先**——读 `WAVE:` / `READY:` / `PACKET:`，对每个包打开 `references/waves/<id>.md`，宿主允许则**一次并行派** READY 包的 subagent；汇合后再 `wave`。只经本 ctl 写账本。编排说明见 [orchestration.md](docs/design/orchestration.md)。
+2. `bash scripts/crypto_research_ctl.sh wave <运行编号>`：**优先**——读 `WAVE:` / `READY:` / `PACKET:`，对每个包打开 `references/waves/<id>.md`，宿主允许则**一次并行派** READY 包的 subagent；汇合后再 `wave`。只经本 ctl 写账本。编排说明见 [orchestration.md](references/orchestration.md)。
 3. 也可用 `bash scripts/crypto_research_ctl.sh next <运行编号>`（单条/双条 `NEXT:` 提示）；并行编排以 `wave` 为准。走到 `DONE: 报告完成…` 为止。
 4. `bash scripts/crypto_research_ctl.sh facts <运行编号>`：每个数字的来源、端点与取数时间
 
@@ -56,6 +56,6 @@ description: 加密资产投研模式：对用户点名的代币或协议走完 
 
 ## 联网冒烟
 
-`bash scripts/smoke.sh <ticker> [--llama <协议标识> --basis "<依据>"] [--peers <CoinGecko id:协议标识,…>]`：临时家目录、真实网络，用写死的冒烟内容从 init 走到 `DONE: 报告完成`（冒烟用的固定内容，不是投研结论）；冒烟在验证链之外，结果记入 [data-sources.md](docs/design/data-sources.md) 第 4 节。
+`bash scripts/smoke.sh <ticker> [--llama <协议标识> --basis "<依据>"] [--peers <CoinGecko id:协议标识,…>]`：临时家目录、真实网络，用写死的冒烟内容从 init 走到 `DONE: 报告完成`（冒烟用的固定内容，不是投研结论）；冒烟在验证链之外。
 
-设计与数据来源：[pipeline.md](docs/design/pipeline.md)（完整流水线设计）、[data-sources.md](docs/design/data-sources.md)（端点与可用性）。
+阶段判据与命令面见 `references/`；波次编排见 [orchestration.md](references/orchestration.md)。完整设计笔记在本地 `docs/`（不随仓库发布）。

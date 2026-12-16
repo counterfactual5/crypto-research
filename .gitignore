@@ -3,8 +3,8 @@
 # research runs written by the skill at run time (the default research home); never part of the repository
 /workspace/
 
-# run state of the delivery pipeline (ledger, notes, transcripts)
-/docs/.local/
+# product design, survey notes, internal plans/reports, and coding-pipeline state — local only, not published
+/docs/
 
 # agent drafts and plans (AGENTS.md); never part of the repository
 /.local/
