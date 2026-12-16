@@ -128,10 +128,18 @@ thesis_registered() {
     step catalyst "$run_id" add --date 2030-01-01 --source "$NOTE" --text "冒烟固定催化" --impact low
 }
 valuation_registered() {
-    local b
-    # supply_12m is a token count, the denominator of both methods (references/valuation.md 四个假设);
-    # a ratio here divides the implied market caps by 1.1 and the target price comes out in billions of USD
-    step assumption "$run_id" add --key supply_12m --value 260000000 --basis "$NOTE"
+    local b circ supply_12m
+    # supply_12m is a token count, the denominator of both methods (references/valuation.md 四个假设).
+    # Canned unlocks claim is substantive, so the value must move ≥2% off circ_supply (valuation --done
+    # refuses supply≈circ when unlocks are not 检索范围内未发现). +10% is a fixed smoke stand-in for
+    # planned unlocks — not a view of the asset. Absent/n.d. circ falls back to the old HYPE fixture.
+    circ="$(awk -F'\t' '$1 == "circ_supply" && $2 != "" && $2 != "n.d." { print $2; exit }' "$home/$run_id/facts.tsv" 2>/dev/null || true)"
+    if [[ -n "$circ" ]]; then
+        supply_12m="$(perl -e 'printf "%.12g", $ARGV[0] * 1.1' -- "$circ")"
+    else
+        supply_12m="260000000"
+    fi
+    step assumption "$run_id" add --key supply_12m --value "$supply_12m" --basis "$NOTE"
     step assumption "$run_id" add --key revenue_growth --value 30 --basis "$NOTE" # +30%: far enough from method 1 to need the canned ruling
     step assumption "$run_id" add --key holder_share --value 50 --basis "$NOTE"
     step assumption "$run_id" add --key discount_rate --value 0.1 --basis "$NOTE"
