@@ -24,12 +24,12 @@
 
 同业 **E** 绝不对竞品跑 A–G。`W1_peer_shortlist` 只选题；`W2_peer_add` 才薄取数。
 
-## 驱动者纪律
+## 驱动者纪律（SKILL 硬纪律第 6 条）
 
-1. 优先 `wave <运行编号>`，对每个 `PACKET:` 读 `references/waves/<id>.md`，**一次响应里并行派** READY 包（宿主允许时）。
-2. Worker **只**经 `crypto_research_ctl.sh` 写账本；禁止手改 `*.tsv`。
-3. 本波 READY 都做完后再 `wave`；不要跳波。
-4. `next` 仍可用（单条提示）；要并行编排用 `wave`。
+1. 用户只激活 skill；**驱动 Agent** 执行命令，不指望用户手敲 ctl。
+2. `init` 后主循环**必须** `wave` → 读 `PACKET:` → 打开 `references/waves/<id>.md` → **一次响应并行派**全部 READY（无并行能力则按包串行做完）→ 汇合再 `wave`，直到 `WAVE: done`。
+3. 禁止以串行 `next`、或「只派 research 两票」代替波次派工；`next` 仅无 subagent 时的兜底。
+4. Worker **只**经 `crypto_research_ctl.sh` 写账本；禁止手改 `*.tsv`；不对竞品跑 A–G。
 
 ## 命令
 
