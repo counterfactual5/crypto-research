@@ -14,7 +14,7 @@
 use strict;
 use warnings;
 use Ledger qw(facts_rows facts_upsert claims_rows judgments_rows judgments_append judgments_set_state
-              peers_rows peers_append state_get state_set reseal utc_now);
+              peers_rows peers_append state_get state_set reseal utc_now table_get);
 use Fetch qw(fetch_json);
 use DefiLlama qw(tvl_probe chart_points window_sum);
 
@@ -120,8 +120,112 @@ sub stage_gates_write { # every valuation action that writes runs behind these t
 }
 
 my $BAND_LINE = '评级口径: 买入 >15% · 增持 5-15% · 中性 -5-5% · 减持 <-5%（较现价的目标空间）';
+# supply_12m vs circ_supply: assumption add refuses outside [1/3, 3]; valuation --done GATEs outside [0.5, 2.0]
+# (a copy of the smoke fixture 260000000 onto a ~50M-circ asset). Absent/n.d./non-positive circ skips.
+my $SUPPLY_ASSUME_LO = 1 / 3;
+my $SUPPLY_ASSUME_HI = 3;
+my $SUPPLY_GATE_LO = 0.5;
+my $SUPPLY_GATE_HI = 2.0;
+# substantive unlocks claim + supply_12m ≈ circ → GATE (unlock schedule ignored in the denominator)
+my $SUPPLY_UNLOCK_FLAT_MAX = 0.02;
+# Cross-comp sanity (valuation --done): a peer fee/revenue multiple vs the subject's own of the same kind.
+# Ratio >100 either way (or absolute fee multiple >1000) GATEs; median fee mult >20× subject is a soft NOTE.
+# Legitimate AI-infra comps that are merely 2–5× apart stay quiet.
+my $PEER_MULT_RATIO_MAX = 100;
+my $PEER_FEE_MULT_ABS_MAX = 1000;
+my $PEER_MEDIAN_SOFT_RATIO = 20;
+# peer flow as_of older than the subject's same-window as_of by more than this many UTC days
+# is dropped from the median (Chutes-style series that stopped months earlier must not enter a 30d primary)
+my $PEER_STALE_GRACE_DAYS = 14;
 sub gate_peer { # the no-peer gate names the command with this run's id
     return "估值还没有同业：先用 peer $run_id add --coingecko <CoinGecko id> --llama <协议标识> --basis \"<依据>\" 登记同业";
+}
+
+sub parse_utc_epoch { # YYYY-MM-DDTHH:MM:SSZ -> epoch seconds, or undef
+    my ($s) = @_;
+    return undef unless defined $s && $s =~ /\A(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z\z/;
+    require Time::Local;
+    return Time::Local::timegm($6, $5, $4, $3, $2 - 1, $1);
+}
+
+sub fact_as_of { # <fact map> <key> -> as_of string or undef
+    my ($fm, $key) = @_;
+    my $r = $fm->{$key} or return undef;
+    my $a = $r->[5] // '';
+    return ($a ne '' && $a ne '-') ? $a : undef;
+}
+
+sub subject_flow_as_of { # <fact map> <fees_30d|…> -> best as_of for the subject's window end
+    my ($fm, $dkey) = @_;
+    my @keys = ($dkey);
+    if ($dkey =~ /\Afees_/) {
+        my $alt = $dkey; $alt =~ s/\Afees_/revenue_/;
+        push @keys, $alt;
+    }
+    elsif ($dkey =~ /\Arevenue_/) {
+        my $alt = $dkey; $alt =~ s/\Arevenue_/fees_/;
+        push @keys, $alt;
+    }
+    for my $k (@keys) {
+        my $a = fact_as_of($fm, $k);
+        return $a if defined $a;
+    }
+    my $scope = table_get($run, 'scope.tsv', 'as_of');
+    return ($scope && $scope ne '-') ? $scope : undef;
+}
+
+sub peer_metric_stale_p { # <fact map> <peer id> <denom key e.g. fees_30d> -> 1 when peer as_of is too old
+    my ($fm, $pid, $dkey) = @_;
+    return 0 unless $dkey =~ /\A(?:fees|revenue)_/; # TVL is a cross-section; stale rule is for flow series
+    my $peer_as = fact_as_of($fm, "${pid}_$dkey");
+    return 0 unless defined $peer_as;
+    my $subj_as = subject_flow_as_of($fm, $dkey);
+    return 0 unless defined $subj_as;
+    my ($pe, $se) = (parse_utc_epoch($peer_as), parse_utc_epoch($subj_as));
+    return 0 unless defined $pe && defined $se;
+    return ($se - $pe) > ($PEER_STALE_GRACE_DAYS * 86400) ? 1 : 0;
+}
+
+sub subject_ids { # -> (coingecko_id or '', llama_slug or '')
+    return ((table_get($run, 'scope.tsv', 'coingecko_id') // ''),
+            (table_get($run, 'scope.tsv', 'llama_slug') // ''));
+}
+
+sub peer_is_subject { # <cg id> <llama slug> -> 1 when either identity matches the subject
+    my ($cg, $slug) = @_;
+    my ($sub_cg, $sub_slug) = subject_ids();
+    return 1 if $sub_cg ne '' && $cg eq $sub_cg;
+    return 1 if $sub_slug ne '' && $slug eq $sub_slug;
+    return 0;
+}
+
+sub circ_supply_num { # -> positive circ_supply number, or undef when absent / n.d. / not usable
+    for my $r (facts_rows($run)) {
+        next unless ($r->[0] // '') eq 'circ_supply';
+        return undef if ($r->[1] // '') eq 'n.d.';
+        my $c = num_of($r->[1]);
+        return (defined $c && $c > 0) ? $c : undef;
+    }
+    return undef;
+}
+
+sub supply_ratio_msg { # <supply> <circ> <lo> <hi> <kind assume|gate> -> Chinese fix text
+    my ($s, $c, $lo, $hi, $kind) = @_;
+    my $ratio = $s / $c;
+    my $band = $kind eq 'gate' ? sprintf('[%.1f, %.1f]', $lo, $hi) : '[1/3, 3]';
+    my $head = $kind eq 'gate' ? 'supply_12m 相对 circ_supply 偏离过大' : 'supply_12m 相对 circ_supply 偏离过大，拒绝登记';
+    return sprintf(
+        '%s（supply_12m=%s，circ_supply=%s，比值 %s，允许 %s）：按本资产解锁表推算 12 个月后流通量，不要照抄冒烟夹具 260000000',
+        $head, fmt($s), fmt($c), fmt($ratio), $band);
+}
+
+sub check_supply_vs_circ { # <supply> <lo> <hi> <kind assume|gate> -> (ok, message); ok when circ missing or ratio inside
+    my ($s, $lo, $hi, $kind) = @_;
+    my $c = circ_supply_num();
+    return (1, '') unless defined $c;
+    my $ratio = $s / $c;
+    return (1, '') if $ratio >= $lo && $ratio <= $hi;
+    return (0, supply_ratio_msg($s, $c, $lo, $hi, $kind));
 }
 
 # ---------------------------------------------------------------- peer add
@@ -154,6 +258,7 @@ if ($action eq 'peer') {
         refuse('依据为空或带制表符/换行，拒绝登记') if has_break($g->{basis});
         refuse("同一批里同一个 CoinGecko id 出现两次是拒绝：$g->{cg}") if $seen_cg{ $g->{cg} }++;
         refuse("同一批里同一个协议标识出现两次是拒绝：$g->{slug}") if $seen_slug{ $g->{slug} }++;
+        refuse('同业不能登记成主体自己') if peer_is_subject($g->{cg}, $g->{slug});
     }
     for my $r (peers_rows($run)) { # duplicates are refused before anything is fetched
         for my $g (@groups) {
@@ -225,17 +330,15 @@ if ($action eq 'peer') {
         push @mk, \%m;
     }
 
-    my @tv; # one TVL probe per group, every one of them before the ledger is touched
+    my @tv; # one TVL probe per group before the ledger is touched
     for my $g (@groups) {
         my $t = tvl_probe($run, $g->{slug}, 'p_tvl_' . raw_name($g->{slug}));
         if ($t->{class} eq 'down') {
             gate_fail("DefiLlama 的 /tvl 没有响应（$t->{reason}），不登记、不入账；稍后重试 "
                     . "peer $run_id add --coingecko $g->{cg} --llama $g->{slug} --basis \"<依据>\"");
         }
-        elsif ($t->{class} eq 'not_found' || !defined $t->{value}) {
-            my $why = $t->{reason} ne '' ? $t->{reason} : '检索范围内未发现（TVL 响应不是数字）';
-            gate_fail("DefiLlama 没有这个协议标识：$g->{slug}（$why），不登记、不入账；换一个 --llama <协议标识> 重试");
-        }
+        # Empty / non-numeric TVL is allowed (AI app tokens often have no DeFi TVL); slug is
+        # confirmed below via fees/revenue charts when TVL is missing (an earlier live run hit this).
         push @tv, $t;
     }
     my @charts; # per group: the fees chart and the revenue chart, fetched before anything is written
@@ -246,6 +349,16 @@ if ($action eq 'peer') {
             push @pair, chart_points($run, $g->{slug}, $dt, 'p_' . $k . '_' . raw_name($g->{slug}));
         }
         push @charts, \@pair;
+    }
+    for my $i (0 .. $#groups) {
+        next if defined $tv[$i]->{value};
+        my ($fees_ch, $rev_ch) = @{ $charts[$i] };
+        my $fees_ok = ($fees_ch->{class} // '') eq 'ok' && $fees_ch->{vals} && @{ $fees_ch->{vals} };
+        my $rev_ok  = ($rev_ch->{class} // '') eq 'ok' && $rev_ch->{vals} && @{ $rev_ch->{vals} };
+        next if $fees_ok || $rev_ok;
+        my $why = ($tv[$i]->{reason} // '') ne '' ? $tv[$i]->{reason} : '检索范围内未发现（TVL 响应不是数字）';
+        gate_fail("DefiLlama 协议标识无法确认：$groups[$i]->{slug}（TVL 非数字且费用/收入图皆空：$why），"
+                . "不登记、不入账；换一个 --llama <协议标识> 重试");
     }
 
     my @ids = peers_append($run, map { [$_->{cg}, $_->{slug}, $_->{basis}] } @groups);
@@ -310,6 +423,10 @@ if ($action eq 'assumption') {
         my %facts = map { $_->[0] => 1 } facts_rows($run);
         my %claims = map { $_->[0] => 1 } claims_rows($run);
         refuse("证据不存在：$ev（--evidence 给事实 key 或主张编号）") unless $facts{ $ev } || $claims{ $ev };
+    }
+    if ($key eq 'supply_12m') {
+        my ($ok, $msg) = check_supply_vs_circ($v, $SUPPLY_ASSUME_LO, $SUPPLY_ASSUME_HI, 'assume');
+        refuse($msg) unless $ok;
     }
     my ($new_id) = judgments_append($run, ['assumption', '-', "$key=$value（依据：$basis）", $key, $value,
                                            '-', '-', ($ev ne '' ? $ev : '[待证据]'), '-',
@@ -457,6 +574,44 @@ sub mult_of { # <map> <peer id or ''> <key> -> (value or undef, reason or undef)
 
 sub annualized { return defined $_[0] ? $_[0] * 365 / $_[1] : undef }
 
+sub claim_text_plain { # strip optional （备注：…） suffix the claims writer may append
+    my ($t) = @_;
+    $t = '' unless defined $t;
+    $t =~ s/（备注：.*）\z//;
+    return $t;
+}
+
+sub substantive_claims_p { # <topic> -> 1 when any claim of that topic is not exactly 检索范围内未发现
+    my ($topic) = @_;
+    for my $c (claims_rows($run)) {
+        next unless ($c->[1] // '') eq $topic;
+        return 1 if claim_text_plain($c->[2]) ne '检索范围内未发现';
+    }
+    return 0;
+}
+
+sub only_absent_claims_p { # <topic> -> 1 when the topic has ≥1 claim and every plain text is 检索范围内未发现
+    my ($topic) = @_;
+    my $n = 0;
+    for my $c (claims_rows($run)) {
+        next unless ($c->[1] // '') eq $topic;
+        $n++;
+        return 0 if claim_text_plain($c->[2]) ne '检索范围内未发现';
+    }
+    return $n > 0 ? 1 : 0;
+}
+
+# Method 2 discounts holder accrual (burn / buyback-burn / fee share), not treasury cash.
+# No path → n.d.; missing value_capture rows (unit fixtures) do not block.
+sub holder_path_missing_reason {
+    my ($hs) = @_;
+    return '源不可用（无持币人路径：holder_share=0；第二法折的是持币人经济流，不是金库余额）'
+        if defined $hs && $hs == 0;
+    return '源不可用（无持币人路径：价值捕获主张为检索范围内未发现）'
+        if only_absent_claims_p('value_capture');
+    return undef;
+}
+
 sub compute { # -> everything one calc pass books and the gate re-derives
     my ($window, $comparison) = @_;
     my ($suffix, $days) = @{ $WINDOW{$window} };
@@ -508,9 +663,11 @@ sub compute { # -> everything one calc pass books and the gate re-derives
             my ($v, $why) = mult_of($fm, $id, $k, $days);
             my $d = $MDEF{ $k };
             my $koujing = $d->[4] ? "$d->[2] / $d->[3]（$flow_basis）" : "$d->[2] / $d->[3]（不年化）";
+            my $stale = peer_metric_stale_p($fm, $id, $d->[1]);
             if (defined $v) {
-                push @rows, ["${id}_mult_$k", fmt($v), '倍', '测算', '-', $NOW, $NOW,
-                             "inputs: ${id}_$d->[0],${id}_$d->[1]；口径: $koujing"];
+                my $note = "inputs: ${id}_$d->[0],${id}_$d->[1]；口径: $koujing";
+                $note .= '；序列陈旧，未进中位' if $stale;
+                push @rows, ["${id}_mult_$k", fmt($v), '倍', '测算', '-', $NOW, $NOW, $note];
             }
             else {
                 push @rows, ["${id}_mult_$k", 'n.d.', '倍', '测算', '-', $NOW, $NOW,
@@ -520,16 +677,23 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     }
 
     # the peer medians with the modified z score (0.6745 × (x − median) ÷ MAD, |z| > 3.5 flags);
-    # fewer than three values or a MAD of zero flags nobody
-    my %med; my %sample; my %outliers;
+    # fewer than three values or a MAD of zero flags nobody. Stale flow series (as_of too old vs subject)
+    # stay out of the median — they may still have a per-peer mult row for disclosure.
+    my %med; my %sample; my %outliers; my %stale;
     for my $k (@MKEYS) {
-        my (@v, @have);
+        my (@v, @have, @stale_ids);
+        my $d = $MDEF{ $k };
         for my $p (@peers) {
             my ($pv) = mult_of($fm, $p->[0], $k, $days);
             next unless defined $pv;
+            if (peer_metric_stale_p($fm, $p->[0], $d->[1])) {
+                push @stale_ids, $p->[0];
+                next;
+            }
             push @v, $pv;
             push @have, $p->[0];
         }
+        $stale{ $k } = @stale_ids ? join(',', @stale_ids) : '';
         $sample{ $k } = scalar @v;
         $med{ $k } = @v ? median(@v) : undef;
         my @out;
@@ -540,22 +704,25 @@ sub compute { # -> everything one calc pass books and the gate re-derives
             }
         }
         $outliers{ $k } = @out ? join(',', map { $have[$_] } @out) : '无';
-        my $d = $MDEF{ $k };
         if (defined $med{ $k }) {
             my $note = 'inputs: ' . join(',', map { "$_\_mult_$k" } @have)
                      . "；口径: $d->[2] / $d->[3]"
                      . "；同业 $sample{$k} 个（" . join(',', @have) . "）"
                      . "；离群: $outliers{$k}";
+            $note .= "；剔除陈旧: $stale{$k}" if $stale{$k} ne '';
             push @rows, ["peer_median_mult_$k", fmt($med{ $k }), '倍', '测算', '-', $NOW, $NOW, $note];
         }
         else {
-            push @rows, ["peer_median_mult_$k", 'n.d.', '倍', '测算', '-', $NOW, $NOW,
-                         '源不可用（没有同业有这一项）'];
+            my $why = '源不可用（没有同业有这一项）';
+            $why = "源不可用（同业均陈旧或缺失；剔除陈旧: $stale{$k}）" if $stale{$k} ne '';
+            push @rows, ["peer_median_mult_$k", 'n.d.', '倍', '测算', '-', $NOW, $NOW, $why];
         }
     }
 
-    # method 1: the three market-cap medians each multiply the subject's metric, the median of the
-    # three implied caps divided by supply_12m
+    # method 1: each market-cap (or fdv) peer median multiplies the subject's metric; median only over
+    # valid legs. A leg is invalid when its peer median is missing, the subject's metric is missing/n.d.,
+    # or (TVL leg) the subject's TVL is zero or non-positive — do not feed a zero TVL into the median.
+    # N=0 → 源不可用; N≥1 → compute and remark which legs (pipeline.md §7).
     my $S  = defined $ass{supply_12m}       ? num_of($ass{supply_12m}[1])       : undef;
     my $G  = defined $ass{revenue_growth}   ? num_of($ass{revenue_growth}[1])   : undef;
     my $HS = defined $ass{holder_share}     ? num_of($ass{holder_share}[1])     : undef;
@@ -564,47 +731,92 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     my $ar = annualized(fnum($fm, $revenue), $days);
     my $tvl = fnum($fm, 'tvl');
 
-    my @missing1 = ( !defined $S ? 'supply_12m' : () );
-    for my $t (['peer_median_mult_fees', $med{fees}], ['peer_median_mult_revenue', $med{revenue}],
-               ['peer_median_mult_tvl', $med{tvl}], [$fee, $af], [$revenue, $ar], ['tvl', $tvl]) {
-        push @missing1, $t->[0] unless defined $t->[1];
+    # peers with a usable fees or revenue multiple in this window (the gate refuses n < 2);
+    # a peer whose only usable flow legs are stale does not count
+    my $peer_flow_n = 0;
+    my @stale_flow;
+    for my $p (@peers) {
+        my $id = $p->[0];
+        my ($fv) = mult_of($fm, $id, 'fees', $days);
+        my ($rv) = mult_of($fm, $id, 'revenue', $days);
+        my $fees_ok = defined $fv && !peer_metric_stale_p($fm, $id, $MDEF{fees}[1]);
+        my $rev_ok  = defined $rv && !peer_metric_stale_p($fm, $id, $MDEF{revenue}[1]);
+        if ($fees_ok || $rev_ok) { $peer_flow_n++; next }
+        if ((defined $fv && peer_metric_stale_p($fm, $id, $MDEF{fees}[1]))
+            || (defined $rv && peer_metric_stale_p($fm, $id, $MDEF{revenue}[1]))) {
+            push @stale_flow, $id;
+        }
     }
-    my ($tp1, $tp1_why);
-    if (@missing1) {
-        $tp1_why = '源不可用（缺：' . join(',', @missing1) . '）';
+    push @rows, ['valuation_peer_flow_n', $peer_flow_n, '-', '测算', '-', $NOW, $NOW,
+                 'inputs: peer fees/revenue multiples'
+                 . (@stale_flow ? '；剔除陈旧: ' . join(',', @stale_flow) : '')];
+
+    my $leg_build = sub { # <fdv?> -> (\@caps, \@names, \@missing_labels)
+        my ($fdv) = @_;
+        my $suf = $fdv ? '_fdv' : '';
+        my (@caps, @names, @miss);
+        for my $pair (['fees', $af, $fee], ['revenue', $ar, $revenue], ['tvl', $tvl, 'tvl']) {
+            my ($name, $metric, $subj_key) = @$pair;
+            my $med_key = $name . $suf;
+            my $pm_key = "peer_median_mult_$med_key";
+            if (!defined $med{$med_key}) { push @miss, $pm_key; next }
+            if (!defined $metric) { push @miss, $subj_key; next }
+            if ($name eq 'tvl' && $metric <= 0) { push @miss, 'tvl（非正，不作第一法腿）'; next }
+            push @caps, $med{$med_key} * $metric;
+            push @names, $name;
+        }
+        return (\@caps, \@names, \@miss);
+    };
+
+    my ($caps1, $names1, $miss_legs1) = $leg_build->(0);
+    my ($tp1, $tp1_why, $method1_n) = (undef, undef, scalar @$caps1);
+    if (!defined $S) {
+        $tp1_why = '源不可用（缺：supply_12m）';
+    }
+    elsif ($method1_n < 1) {
+        $tp1_why = '源不可用（有效腿: 0；缺：' . join(',', @$miss_legs1) . '）';
     }
     else {
-        $tp1 = median($med{fees} * $af, $med{revenue} * $ar, $med{tvl} * $tvl) / $S;
+        $tp1 = median(@$caps1) / $S;
+        my @in_keys = map {
+            ("peer_median_mult_$_", $_ eq 'fees' ? $fee : $_ eq 'revenue' ? $revenue : 'tvl')
+        } @$names1;
         push @rows, ['tp_method1', fmt($tp1), 'USD', '测算', '-', $NOW, $NOW,
-                     "inputs: peer_median_mult_fees,peer_median_mult_revenue,peer_median_mult_tvl,$fee,$revenue,tvl,supply_12m"];
+                     'inputs: ' . join(',', @in_keys) . ",supply_12m；有效腿: $method1_n（" . join(',', @$names1) . '）'];
     }
     push @rows, ['tp_method1', 'n.d.', 'USD', '测算', '-', $NOW, $NOW, $tp1_why] if !defined $tp1;
 
-    my @missing1f = ( !defined $S ? 'supply_12m' : () );
-    for my $t (['peer_median_mult_fees_fdv', $med{fees_fdv}], ['peer_median_mult_revenue_fdv', $med{revenue_fdv}],
-               ['peer_median_mult_tvl_fdv', $med{tvl_fdv}], [$fee, $af], [$revenue, $ar], ['tvl', $tvl]) {
-        push @missing1f, $t->[0] unless defined $t->[1];
+    my ($caps1f, $names1f, $miss_legs1f) = $leg_build->(1);
+    my ($tp1f, $tp1f_why, $method1f_n) = (undef, undef, scalar @$caps1f);
+    if (!defined $S) {
+        $tp1f_why = '源不可用（缺：supply_12m）';
     }
-    my ($tp1f, $tp1f_why);
-    if (@missing1f) {
-        $tp1f_why = '源不可用（缺：' . join(',', @missing1f) . '）';
+    elsif ($method1f_n < 1) {
+        $tp1f_why = '源不可用（有效腿: 0；缺：' . join(',', @$miss_legs1f) . '）';
     }
     else {
-        $tp1f = median($med{fees_fdv} * $af, $med{revenue_fdv} * $ar, $med{tvl_fdv} * $tvl) / $S;
+        $tp1f = median(@$caps1f) / $S;
+        my @in_keys = map {
+            ("peer_median_mult_${_}_fdv", $_ eq 'fees' ? $fee : $_ eq 'revenue' ? $revenue : 'tvl')
+        } @$names1f;
         push @rows, ['tp_method1_fdv', fmt($tp1f), 'USD', '测算', '-', $NOW, $NOW,
-                     "inputs: peer_median_mult_fees_fdv,peer_median_mult_revenue_fdv,peer_median_mult_tvl_fdv,$fee,$revenue,tvl,supply_12m"];
+                     'inputs: ' . join(',', @in_keys) . ",supply_12m；有效腿: $method1f_n（" . join(',', @$names1f) . '）'];
     }
     push @rows, ['tp_method1_fdv', 'n.d.', 'USD', '测算', '-', $NOW, $NOW, $tp1f_why] if !defined $tp1f;
 
-    # method 2: the discounted one-period cash flow, the terminal value at the peer median
+    # method 2: one-period discount of holder accrual (not treasury), terminal at peer median
     # market-cap-over-annualized-revenue multiple
     my $medrev = $med{revenue};
     my @missing2 = ( map { defined $ass{$_} ? () : $_ } qw(supply_12m revenue_growth holder_share discount_rate) );
     push @missing2, 'peer_median_mult_revenue' unless defined $medrev;
     push @missing2, $revenue unless defined $ar;
     my ($tp2, $tp2_why);
+    my $no_path = !@missing2 ? holder_path_missing_reason($HS) : undef;
     if (@missing2) {
         $tp2_why = '源不可用（缺：' . join(',', @missing2) . '）';
+    }
+    elsif (defined $no_path) {
+        $tp2_why = $no_path;
     }
     else {
         my $rev12 = $ar * (1 + $G / 100);
@@ -696,11 +908,12 @@ sub compute { # -> everything one calc pass books and the gate re-derives
         ? ['upside_base', fmt($up), '%', '测算', '-', $NOW, $NOW, 'inputs: tp_base,price']
         : ['upside_base', 'n.d.', '%', '测算', '-', $NOW, $NOW, $up_why];
 
+    # short rating only — band legend is a fixed script line / report table row, not embedded here
     my $band = !defined $up ? '无法评级（两法都没有结果）'
         : $up > 15 ? '买入' : $up >= 5 ? '增持' : $up >= -5 ? '中性' : '减持';
     my $content = $band eq '无法评级（两法都没有结果）'
-        ? "$band；$BAND_LINE"
-        : "$band（目标空间 " . fmt($up) . "%）；$BAND_LINE";
+        ? $band
+        : "$band（目标空间 " . fmt($up) . "%）";
 
     # what the calc is still missing, each with the command that registers it
     my @miss_ass = grep { !$ass{$_} } qw(supply_12m revenue_growth holder_share discount_rate);
@@ -712,40 +925,184 @@ sub compute { # -> everything one calc pass books and the gate re-derives
 
     return {
         rows => \@rows, mult => \%mult, med => \%med, sample => \%sample, outliers => \%outliers,
+        stale => \%stale, stale_flow => \@stale_flow,
         tp1 => $tp1, tp1f => $tp1f, tp2 => $tp2, target => $target, marker => $marker,
         div => $div, selected => $selected, days => $days, tpscen => \%tpscen, up => $up, band => $band, content => $content,
         miss_ass => \@miss_ass, miss_scen => \@miss_scen, miss_sp => \@miss_sp,
         needs_ruling => $needs_ruling,
+        peer_flow_n => $peer_flow_n,
+        method1_n => $method1_n, method1_legs => join(',', @$names1),
+        ruling => $ruling, window => $window,
     };
 }
 
+# Short-window peer medians that are >5× (or <1/5×) the 365d medians make relative-method
+# TPs pathological (an earlier live run: 30d fees median ~8× 365d → +242% 「买入」 vs structural 减持). Same
+# formulas stay; suppress only compare TP rows — medians remain for audit.
+my $COMPARE_MEDIAN_RATIO_MAX = 5;
+
+sub compare_median_unsuitable_reason { # <cmp_w> <\%ref> <\%cmp> -> reason or ''
+    my ($cmp_w, $ref, $cmp) = @_;
+    my @bits;
+    for my $leg (qw(fees revenue)) {
+        my $a = $ref->{$leg}; my $b = $cmp->{$leg};
+        next unless defined $a && defined $b && $a > 0 && $b > 0;
+        my $ratio = $b > $a ? $b / $a : $a / $b;
+        next unless $ratio > $COMPARE_MEDIAN_RATIO_MAX;
+        push @bits, sprintf('%s中位 %s× / %s× ≈ %.1f',
+            ($leg eq 'fees' ? '费用' : '收入'), fmt($b), fmt($a), $ratio);
+    }
+    return '' unless @bits;
+    return "不宜解读：短窗同业倍数相对 365d 偏离过大（$cmp_w：" . join('；', @bits)
+        . "；阈值 >${COMPARE_MEDIAN_RATIO_MAX}×）";
+}
+
 sub compute_with_comparison {
+    # retain 30d/90d (and 365d when the primary is short) comps beside the main window;
+    # they never drive tp_target / rating. When primary is already 365d, BRIEF/ch1 结构 reads
+    # primary tp_*; skip compare_365d_* so the ledger does not duplicate the same numbers.
+    # A compare window with peer_flow_n < 2 books tp_method* as n.d.（单同业情景）so BRIEF
+    # never presents a one-peer structure row as solid 实绩.
+    # When 30d/90d peer median fees/revenue vs 365d exceed COMPARE_MEDIAN_RATIO_MAX, book
+    # compare tp_method* as n.d.（不宜解读）— same relative method, not a second formula.
     my ($window) = @_;
     my $c = compute($window);
-    my $short = $window eq '30d' ? $c : compute('30d', 1);
-    my @comparison_rows = @{ $short->{rows} };
-    for my $r (@comparison_rows) {
-        next unless $r->[0] =~ /\A(?:tp_method[12]|peer_median_mult_(?:fees|revenue))\z/;
-        push @{ $c->{rows} }, ["compare_30d_$r->[0]", @{$r}[1 .. 7]];
+    my %side_by_w = ($window => $c);
+    for my $cmp_w (qw(30d 90d 365d)) {
+        next if $cmp_w eq '365d' && $window eq '365d';
+        my $side = $window eq $cmp_w ? $c : compute($cmp_w, 1);
+        $side_by_w{$cmp_w} = $side;
+        my $weak = ($side->{peer_flow_n} // 0) < 2;
+        for my $r (@{ $side->{rows} }) {
+            next unless $r->[0] =~ /\A(?:tp_method[12]|peer_median_mult_(?:fees|revenue)|valuation_peer_flow_n)\z/;
+            my @cell = @{$r}[1 .. 7];
+            if ($weak && $r->[0] =~ /\Atp_method[12]\z/) {
+                $cell[0] = 'n.d.';
+                $cell[6] = '同业不足（n=' . ($side->{peer_flow_n} // 0) . '，单同业情景）';
+            }
+            push @{ $c->{rows} }, ["compare_${cmp_w}_$r->[0]", @cell];
+        }
+    }
+    # Structural reference medians: primary when it is 365d, else the compare_365d side.
+    my $ref_side = $window eq '365d' ? $c : ($side_by_w{'365d'} // undef);
+    my %ref_med;
+    if ($ref_side) {
+        $ref_med{fees} = $ref_side->{med}{fees};
+        $ref_med{revenue} = $ref_side->{med}{revenue};
+    }
+    if (defined $ref_med{fees} || defined $ref_med{revenue}) {
+        for my $cmp_w (qw(30d 90d)) {
+            next if $cmp_w eq $window; # never suppress the primary window's own TPs via compare_*
+            my $side = $side_by_w{$cmp_w} or next;
+            next if ($side->{peer_flow_n} // 0) < 2; # already n.d. 单同业情景
+            my %cmp_med = (
+                fees => $side->{med}{fees},
+                revenue => $side->{med}{revenue},
+            );
+            my $why = compare_median_unsuitable_reason($cmp_w, \%ref_med, \%cmp_med);
+            next if $why eq '';
+            for my $r (@{ $c->{rows} }) {
+                next unless $r->[0] =~ /\Acompare_${cmp_w}_tp_method[12]\z/;
+                # keep 单同业情景; overwrite numeric or 源不可用 — pathology is the compare message
+                next if ($r->[7] // '') =~ /单同业情景/;
+                $r->[1] = 'n.d.';
+                $r->[7] = $why;
+            }
+        }
     }
     return $c;
+}
+
+sub ruling_prose_mismatch { # <ruling row> <compute hash> -> GATE text or undef
+    # Active ruling prose that cites 「N 倍」or「只有一家」must agree with the current medians / sample.
+    my ($rul, $c) = @_;
+    return undef unless $rul;
+    my $reason = $rul->[3] // '';
+    my @meds;
+    for my $k (qw(fees revenue tvl fees_fdv revenue_fdv tvl_fdv)) {
+        push @meds, $c->{med}{$k} if defined $c->{med}{$k};
+    }
+    my @cited;
+    while ($reason =~ /([0-9]+(?:\.[0-9]+)?)\s*倍/g) { push @cited, $1 + 0 }
+    for my $cited (@cited) {
+        my $ok = 0;
+        for my $m (@meds) {
+            next unless defined $m;
+            if ($m == 0) { $ok = 1 if abs($cited) < 1e-9; next }
+            my $ratio = $cited > $m ? $cited / $m : $m / $cited;
+            if ($ratio <= 1.25 || abs($cited - $m) <= 1) { $ok = 1; last }
+        }
+        # also accept a cited figure that matches the subject's own multiples (fees/revenue legs)
+        unless ($ok) {
+            for my $m (values %{ $c->{mult} // {} }) {
+                next unless defined $m && $m != 0;
+                my $ratio = $cited > $m ? $cited / $m : $m / $cited;
+                if ($ratio <= 1.25 || abs($cited - $m) <= 1) { $ok = 1; last }
+            }
+        }
+        unless ($ok) {
+            my $shown = join('、', map { fmt($_) . '×' } @meds);
+            $shown = '（无）' if $shown eq '';
+            return "裁定理由引用的倍数 ${cited}× 与当前同业中位 $shown 不符：重写 ruling 后再 valuation $run_id";
+        }
+    }
+    if ($reason =~ /只有.{0,30}一家|有效样本只有|同业\s*1\s*个|单一同业|一家（/) {
+        my $n = $c->{peer_flow_n} // 0;
+        my $sf = $c->{sample}{fees} // 0;
+        my $sr = $c->{sample}{revenue} // 0;
+        if ($n >= 2 || $sf >= 2 || $sr >= 2) {
+            return "裁定理由称仅单一同业样本，但当前费用/收入同业有效 n≥2（peer_flow_n=$n）：重写 ruling 后再 valuation $run_id";
+        }
+    }
+    return undef;
+}
+
+sub append_window_note { # <compute hash> <window> <n365> -> forced reason string ('' when default 365d)
+    my ($c, $window, $n365) = @_;
+    my $forced = ($window ne '365d')
+        ? "被迫短窗：$window（365d 同业费用/收入有效样本不足 n=$n365）"
+        : '';
+    if ($forced ne '') {
+        push @{ $c->{rows} }, ['valuation_window_note', '被迫短窗', '-', '测算', '-', $NOW, $NOW, $forced];
+    }
+    else {
+        push @{ $c->{rows} }, ['valuation_window_note', '-', '-', '测算', '-', $NOW, $NOW, '默认 365d'];
+    }
+    $c->{forced_reason} = $forced;
+    return $forced;
 }
 
 # ---------------------------------------------------------------- calc: write one pass
 
 if ($action eq 'calc') {
-    my $window = booked_window();
-    if (@ARGV) {
-        usage_die() unless @ARGV == 2 && $ARGV[0] eq '--window' && exists $WINDOW{$ARGV[1]};
-        $window = $ARGV[1];
-    }
     gate_fail('论点阶段还没完成：估值接在论点之后（next 会给出命令）') unless thesis_done_p();
     gate_fail('估值阶段已完成，账本不再改写；要改估值，另起一个新运行') if valuation_done_p();
     gate_fail(gate_peer()) unless peers_rows($run);
 
+    # Default-window discipline: prefer 365d. A short window is allowed only when 365d peer
+    # effective n < 2; BRIEF then marks 被迫短窗. Explicit --window 30d|90d while 365d is
+    # viable is refused so drivers cannot silently treat 30d as the default.
+    my $probe365 = compute('365d', 1);
+    my $n365 = $probe365->{peer_flow_n} // 0;
+    my $window;
+    if (@ARGV) {
+        usage_die() unless @ARGV == 2 && $ARGV[0] eq '--window' && exists $WINDOW{$ARGV[1]};
+        $window = $ARGV[1];
+    }
+    else {
+        # bare calc: upgrade to 365d whenever its peer sample is enough; else keep the booked short window
+        $window = ($n365 >= 2) ? '365d' : booked_window();
+    }
+    if ($window ne '365d' && $n365 >= 2) {
+        gate_fail("默认窗应是 365d（365d 同业费用/收入有效样本 n=$n365≥2）；不得改用 $window。"
+                . "去掉 --window 重跑 valuation $run_id");
+    }
+
     my $c = compute_with_comparison($window);
+    my $forced = append_window_note($c, $window, $n365);
     facts_upsert($run, @{ $c->{rows} });
     state_set($run, 'valuation_window', $window);
+    state_set($run, 'valuation_window_forced', $forced ne '' ? $forced : '-');
     my @cur_ratings = active_of('rating'); # every rating row nothing superseded, whatever marker it was written with
     # the row keeps the thirteen-column shape of pipeline.md §1: the 论点 cell is '-' and the 内容 cell
     # carries the band text (a later stage reads it there). A current row's 状态 cell is '-' like every
@@ -788,7 +1145,17 @@ if ($action eq 'gate') {
 
     my $c;
     if ($calced) {
-        $c = compute_with_comparison(booked_window());
+        my $booked = booked_window();
+        my $n365_gate = ($booked eq '365d')
+            ? undef
+            : (compute('365d', 1)->{peer_flow_n} // 0);
+        $c = compute_with_comparison($booked);
+        $n365_gate = $c->{peer_flow_n} // 0 if $booked eq '365d';
+        if ($booked ne '365d' && $n365_gate >= 2) {
+            push @problems, "默认窗应是 365d（365d 同业费用/收入有效样本 n=$n365_gate≥2）；"
+                . "当前短窗 $booked 不再允许：去掉 --window 重跑 valuation $run_id";
+        }
+        append_window_note($c, $booked, $n365_gate // ($c->{peer_flow_n} // 0));
         my $fm = fact_map();
         for my $pair (['1', 'tp_method1'], ['2', 'tp_method2']) {
             push @problems, "第 $pair->[0] 法没有结果行（既没有值、也没有 n.d.）：先执行 valuation $run_id"
@@ -817,7 +1184,7 @@ if ($action eq 'gate') {
         }
         for my $row (@{ $c->{rows} }) {
             my $key = $row->[0];
-            next unless $key =~ /\A(?:mult_|p[0-9]+_mult_|peer_median_mult_|compare_30d_|tp_selected_method\z|valuation_window_days\z)/;
+            next unless $key =~ /\A(?:mult_|p[0-9]+_mult_|peer_median_mult_|compare_(?:30|90|365)d_|tp_selected_method\z|valuation_window_days\z|valuation_peer_flow_n\z|valuation_window_note\z)/;
             my $stored = $fm->{$key};
             push @mismatch, $key unless $stored && $stored->[1] eq $row->[1] && ($stored->[7] // '') eq $row->[7];
         }
@@ -851,6 +1218,77 @@ if ($action eq 'gate') {
             push @problems, "这些情景还没有路标：$b：signpost $run_id add --scenario $b"
                 . ' --observe "<观测量>" --threshold "<阈值>" --at "<时点>"';
         }
+        # effective peer sample for fee/revenue multiples of the active window: n < 2 refuses
+        # (outlier detection already needs ≥3; a single usable peer is not a comps set)
+        if (($c->{peer_flow_n} // 0) < 2) {
+            push @problems, "当前窗口同业费用/收入倍数有效样本不足（n=$c->{peer_flow_n}）："
+                . "先 peer $run_id add --coingecko <id> --llama <协议标识> --basis \"<依据>\" 再登记同业，"
+                . "或（仅当 365d 同业不足时）改用更短窗口 valuation $run_id --window 30d|90d"
+                . "（BRIEF 将标被迫短窗）";
+        }
+        if (my $rm = ruling_prose_mismatch($c->{ruling}, $c)) {
+            push @problems, $rm;
+        }
+        for my $p (peers_rows($run)) {
+            if (peer_is_subject($p->[1] // '', $p->[2] // '')) {
+                push @problems, '同业不能登记成主体自己';
+                last;
+            }
+        }
+        # Extreme peer multiples vs subject (active window): ratio either way >100, or absolute fee mult >1000
+        {
+            my %peer_mult;
+            for my $r (@{ $c->{rows} }) {
+                next unless ($r->[0] // '') =~ /\A(p[0-9]+)_mult_(fees|revenue)\z/;
+                next if ($r->[1] // '') eq 'n.d.';
+                my $n = num_of($r->[1]);
+                $peer_mult{"$1\t$2"} = $n if defined $n;
+            }
+            my @extreme;
+            for my $kind (qw(fees revenue)) {
+                my $s = $c->{mult}{$kind};
+                my $label = $kind eq 'fees' ? '费用' : '收入';
+                for my $p (peers_rows($run)) {
+                    my $id = $p->[0];
+                    my $pv = $peer_mult{"$id\t$kind"};
+                    next unless defined $pv;
+                    if ($kind eq 'fees' && $pv > $PEER_FEE_MULT_ABS_MAX) {
+                        push @extreme, "$id ${label}倍数=" . fmt($pv)
+                            . "（绝对上限 $PEER_FEE_MULT_ABS_MAX）";
+                        next;
+                    }
+                    next unless defined $s && $s > 0;
+                    my $ratio = $pv > $s ? $pv / $s : $s / $pv;
+                    if ($ratio > $PEER_MULT_RATIO_MAX) {
+                        push @extreme, "$id ${label}倍数=" . fmt($pv)
+                            . "、主体=" . fmt($s) . "、比值=" . fmt($ratio)
+                            . "（允许 ≤$PEER_MULT_RATIO_MAX）";
+                    }
+                }
+            }
+            if (@extreme) {
+                my %seen_ex;
+                push @problems, '同业倍数相对主体偏离过大（'
+                    . join('；', grep { !$seen_ex{$_}++ } @extreme)
+                    . "）：换掉不可比同业后重算 valuation $run_id";
+            }
+        }
+        my ($cur_supply) = map { num_of($_->[5]) } grep { ($_->[4] // '') eq 'supply_12m' } active_of('assumption');
+        if (defined $cur_supply) {
+            my ($ok, $msg) = check_supply_vs_circ($cur_supply, $SUPPLY_GATE_LO, $SUPPLY_GATE_HI, 'gate');
+            push @problems, $msg unless $ok;
+            my $circ = fnum(fact_map(), 'circ_supply');
+            if (substantive_claims_p('unlocks') && defined $circ && $circ > 0) {
+                my $ratio = $cur_supply / $circ;
+                my $dev = abs($ratio - 1);
+                if ($dev < $SUPPLY_UNLOCK_FLAT_MAX) {
+                    push @problems,
+                        sprintf('有解锁主张却 supply_12m 相对 circ_supply 几乎不变（supply_12m=%s，circ_supply=%s，比值 %s，允许偏离 ≥%s%%）：按解锁表重推 12 个月后流通量（circ + 净增发 − 销毁 + 计划解锁）',
+                            fmt($cur_supply), fmt($circ), fmt($ratio),
+                            fmt($SUPPLY_UNLOCK_FLAT_MAX * 100));
+                }
+            }
+        }
     }
 
     if (@problems) {
@@ -871,6 +1309,35 @@ if ($action eq 'gate') {
         print "[待证据]: $r->[0]（$r->[4]）\n" if ($r->[11] // '') eq '待证据';
     }
     print "评级: $c->{content}\n";
+    print "$BAND_LINE\n";
+    # soft notes: do not fail the gate
+    my @notes;
+    if (($c->{method1_n} // 0) == 1 && defined $c->{tp1}) {
+        push @notes, "第一法有效腿仅 1 条（$c->{method1_legs}）";
+    }
+    {
+        my $s = $c->{mult}{fees};
+        my $med = $c->{med}{fees};
+        if (defined $s && $s > 0 && defined $med && ($med / $s) > $PEER_MEDIAN_SOFT_RATIO) {
+            push @notes, "同业中位费用倍数 " . fmt($med) . " 相对主体 " . fmt($s)
+                . " 超过 ${PEER_MEDIAN_SOFT_RATIO} 倍（未触硬闸，请复核同业集是否可比）";
+        }
+    }
+    if ($c->{forced_reason} && $c->{forced_reason} ne '') {
+        push @notes, $c->{forced_reason};
+    }
+    my @stale_ids;
+    for my $k (qw(fees revenue)) {
+        my $s = $c->{stale}{$k} // '';
+        push @stale_ids, split /,/, $s if $s ne '';
+    }
+    if (@stale_ids) {
+        my %seen_st;
+        my @uniq = grep { !$seen_st{$_}++ } @stale_ids;
+        push @notes, '同业费用/收入序列陈旧已剔出中位：' . join(',', @uniq)
+            . "（as_of 比主体同窗早超过 ${PEER_STALE_GRACE_DAYS} 天）";
+    }
+    print "NOTE: $_\n" for @notes;
     exit 0;
 }
 

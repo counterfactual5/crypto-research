@@ -112,15 +112,19 @@ cr_eq "the state moves to script" "script" "$(awk -F'\t' '$1 == "fundamentals" {
 cr_run bash "$ctl" next "$RUN_ID"
 cr_out "after the script part next offers the done gate" '^NEXT: bash scripts/crypto_research_ctl.sh fundamentals .* --done$'
 
-# ---- the gate: the three topics without claims get 检索范围内未发现 rows, then DONE
+# ---- the gate refuses when topics lack claims (no auto-write)
 cr_run bash "$ctl" fundamentals "$RUN_ID" --done
-cr_rc "the gate exits 0" 0
+cr_rc "the gate exits 3 without claims" 3
+cr_out "the gate names missing topics" '基本面主题还缺主张'
+cr_eq "the gate wrote no claim rows" "0" "$(awk -F'\t' 'END { print NR + 0 }' "$RUN_DIR/claims.tsv")"
+for t in inflation unlocks value_capture; do
+  cr_run bash "$ctl" claim "$RUN_ID" add --topic "$t" --text "检索范围内未发现" --source "https://example.test/$t"
+  cr_rc "claim $t registers" 0
+done
+cr_run bash "$ctl" fundamentals "$RUN_ID" --done
+cr_rc "the gate exits 0 after claims" 0
 cr_out "the gate prints 基本面完成" '基本面完成'
-cr_eq "the gate wrote exactly one row per topic" "3" "$(awk -F'\t' 'END { print NR + 0 }' "$RUN_DIR/claims.tsv")"
-cr_eq "every gate row is a 检索范围内未发现 row" "" \
-    "$(awk -F'\t' '$3 != "检索范围内未发现" || $6 != "检索范围内未发现" { print $1 }' "$RUN_DIR/claims.tsv" | paste -sd, -)"
-cr_eq "the gate rows carry the three topics in order" "inflation,unlocks,value_capture" \
-    "$(awk -F'\t' '{ print $2 }' "$RUN_DIR/claims.tsv" | paste -sd, -)"
+cr_eq "exactly three claim rows" "3" "$(awk -F'\t' 'END { print NR + 0 }' "$RUN_DIR/claims.tsv")"
 cr_run bash "$ctl" next "$RUN_ID"
 cr_out "after the gate next is DONE or a later stage's command" '^(DONE:.*|NEXT: bash scripts/crypto_research_ctl\.sh [a-z_]+ r[0-9]{3}-[0-9]{8})$'
 
@@ -170,6 +174,9 @@ cr_eq "tvl is n.d. when DefiLlama is down" "n.d." "$(col "$home/$RUN5" tvl 2)"
 cr_eq "tvl reasons 源不可用" "源不可用" "$(col "$home/$RUN5" tvl 8 | grep -o '源不可用')"
 cr_eq "fees_30d is n.d. too" "n.d." "$(col "$home/$RUN5" fees_30d 2)"
 cr_eq "non_circulating still computes from the planted rows" "7000000" "$(col "$home/$RUN5" non_circulating 2)"
+for t in inflation unlocks value_capture; do
+  cr_run bash "$ctl" claim "$RUN5" add --topic "$t" --text "检索范围内未发现" --source "https://example.test/r5-$t"
+done
 cr_run bash "$ctl" fundamentals "$RUN5" --done
 cr_rc "the gate lets a fully n.d. stage complete" 0
 cr_out "the gate names the 源不可用 items" '源不可用: .*tvl'
@@ -206,8 +213,49 @@ cr_eq "the n.d. tvl row names 检索范围内未发现" "检索范围内未发�
 cr_eq "the n.d. tvl note is not empty" 1 "$(col "$home/$RUN7" tvl 8 | grep -c .)"
 cr_eq "the slug stays registered" "hyperliquid" "$(awk -F'\t' '$1 == "llama_slug" { print $2 }' "$home/$RUN7/scope.tsv")"
 export FSTUB_MODE="ok"
+for t in inflation unlocks value_capture; do
+  cr_run bash "$ctl" claim "$RUN7" add --topic "$t" --text "检索范围内未发现" --source "https://example.test/r7-$t"
+done
 cr_run bash "$ctl" fundamentals "$RUN7" --done
 cr_rc "the gate lets the stage complete after that" 0
+
+# ---- after scope: next offers market ∥ fundamentals; script part without supply skips non_circulating
+cr_run bash "$ctl" init "并行竞态" --asset HYPE
+cr_rc "parallel-race init exits 0" 0
+RUNP="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+DIRP="$home/$RUNP"
+# scope done, market/fundamentals still todo — no network; same ledger state next sees after a real scope
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(state_set table_upsert reseal);
+    my ($run) = @ARGV;
+    state_set($run, "scope", "done");
+    table_upsert($run, "scope.tsv", ["llama_slug", "hyperliquid", "defillama 协议页"]);
+    reseal($run);
+' "$DIRP"
+cr_run bash "$ctl" next "$RUNP"
+cr_out "after scope next offers market" '^NEXT: bash scripts/crypto_research_ctl\.sh market '
+cr_out "after scope next offers fundamentals" '^NEXT: bash scripts/crypto_research_ctl\.sh fundamentals '
+cr_out "after scope next notes parallel" '可并行'
+cr_out "after scope next notes peer shortlist parallel" '同业短名单'
+cr_no_out "after scope next does not yet offer verify" ' verify '
+cr_run bash "$ctl" fundamentals "$RUNP"
+cr_rc "fundamentals without market supply still exits 0" 0
+cr_eq "tvl is booked without waiting for market" "1234567.5" "$(col "$DIRP" tvl 2)"
+cr_eq "non_circulating is skipped while supply rows are absent" "" "$(col "$DIRP" non_circulating 2)"
+cr_run bash "$ctl" next "$RUNP"
+cr_out "with fund script done and market open next only offers market" '^NEXT: bash scripts/crypto_research_ctl\.sh market '
+cr_no_out "next defers fundamentals --done until market is done" 'fundamentals .* --done'
+cr_run bash "$ctl" fundamentals "$RUNP" --done
+cr_rc "fundamentals --done without supply exits 3" 3
+cr_out "the gate names market before --done" 'market'
+seed_supply "$DIRP" # market supply appears (as if market finished)
+for t in inflation unlocks value_capture; do
+  cr_run bash "$ctl" claim "$RUNP" add --topic "$t" --text "检索范围内未发现" --source "https://example.test/rp-$t"
+done
+cr_run bash "$ctl" fundamentals "$RUNP" --done
+cr_rc "fundamentals --done after supply derives non_circulating" 0
+cr_eq "non_circulating is derived on --done" "7000000" "$(col "$DIRP" non_circulating 2)"
+cr_out "the gate prints 基本面完成 after late derive" '基本面完成'
 
 # ---- help lists the new subcommands
 cr_run bash "$ctl" help

@@ -53,20 +53,26 @@ my ($i, @rows) = (0);
 for my $p (@peers) {
     my ($id, $slug, $mc, $fd, $tvl, $f, $r) = @$p; $i++;
     my $n = sprintf('p%02d', $i);
+    # 90d = 3 × 30d so the annualized peer multiples match across short windows
     push @rows, ["${n}_market_cap", $mc, "USD", "CoinGecko", "/api/v3/coins/markets", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
                 ["${n}_fdv", $fd, "USD", "CoinGecko", "/api/v3/coins/markets", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
                 ["${n}_tvl", $tvl, "USD", "DefiLlama", "/tvl/$slug", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
                 ["${n}_fees_30d", $f, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
-                ["${n}_revenue_30d", $r, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+                ["${n}_fees_90d", $f * 3, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_revenue_30d", $r, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_revenue_90d", $r * 3, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
 }
 push @rows,
     ["price", 10, "USD", "测算", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "inputs: price_binance"],
     ["market_cap", 1000, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
     ["fdv", 1500, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
-    ["circ_supply", 100, "枚", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    # circ_supply stays near supply_12m=3 (run A); run D overwrites it before the band-edge supplies
+    ["circ_supply", 3, "枚", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
     ["tvl", 250, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
     ["fees_30d", 6, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
-    ["revenue_30d", 12, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+    ["fees_90d", 18, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["revenue_30d", 12, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["revenue_90d", 36, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
 facts_upsert($run, @rows);
 peers_append($run, map { [$_->[0], $_->[1], '同赛道'] } @peers);
 state_set($run, $_, 'done') for qw(scope market fundamentals);
@@ -103,6 +109,19 @@ cr_has "the tvl multiple's note says it is not annualized" "$RUN_DIR/facts.tsv" 
 cr_eq "peer_median_mult_fees is the median of 10/11/100" "$(g 11)" "$(fcol peer_median_mult_fees)"
 cr_eq "peer_median_mult_revenue is the median of 5/5.5/100" "$(g 5.5)" "$(fcol peer_median_mult_revenue)"
 cr_eq "peer_median_mult_tvl is the median of 10/11/10" "$(g 10)" "$(fcol peer_median_mult_tvl)"
+# 30d main window still books both short/medium comparisons; matching annualized rates → same medians
+cr_eq "compare_30d revenue median mirrors the 30d main window" "$(g 5.5)" "$(fcol compare_30d_peer_median_mult_revenue)"
+cr_eq "compare_90d revenue median matches when 90d = 3×30d" "$(g 5.5)" "$(fcol compare_90d_peer_median_mult_revenue)"
+cr_eq "compare_90d tp_method1 matches the 30d method when rates match" "$(g 803/3)" "$(fcol compare_90d_tp_method1)"
+cr_eq "compare_90d tp_method2 matches the 30d method when rates match" "$(g 100)" "$(fcol compare_90d_tp_method2)"
+# seedA has no *_1y rows: fee/revenue compare_365d medians are n.d., but the key must exist (not absent → BRIEF「账本无键」);
+# peer_flow_n < 2 → compare tp is n.d.（单同业情景）, not a TVL-only solid structure print
+cr_eq "short primary without 365d peers books 被迫短窗" "被迫短窗" "$(fcol valuation_window_note)"
+cr_eq "compare_365d revenue median is booked even without 1y history" "n.d." "$(fcol compare_365d_peer_median_mult_revenue)"
+cr_eq "compare_365d fees median discloses missing 1y peers" "n.d." "$(fcol compare_365d_peer_median_mult_fees)"
+cr_has "compare_365d_tp_method1 is booked on a short primary window" "$RUN_DIR/facts.tsv" '^compare_365d_tp_method1\t'
+cr_eq "compare_365d_tp_method1 is n.d. under fee/revenue peer shortage" "n.d." "$(fcol compare_365d_tp_method1)"
+cr_has "compare_365d_tp_method1 names 单同业情景" "$RUN_DIR/facts.tsv" 'compare_365d_tp_method1\tn\.d\.\t.*单同业情景'
 cr_has "the fees median names three peers" "$RUN_DIR/facts.tsv" 'peer_median_mult_fees.*同业 3 个（p01,p02,p03）'
 cr_has "the fees median flags the outlier p03" "$RUN_DIR/facts.tsv" 'peer_median_mult_fees.*离群: p03'
 cr_has "the tvl median has MAD 0 so no outlier" "$RUN_DIR/facts.tsv" 'peer_median_mult_tvl.*离群: 无'
@@ -228,6 +247,13 @@ cr_eq "one method means no divergence" "n.d." "$(fcol tp_divergence)"
 # ---- run D: the rating band edges, each solved by supply_12m alone; every edge supersedes the
 # assumption and the rating row of the edge before. 803 / S lands the base price p% above 10.
 seed_thesis_done "估值算术单测 D" "$tmp/seedA.pl"
+# band-edge supplies land near 70–85; keep circ_supply inside the [1/3, 3] assume band
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    facts_upsert($run, ["circ_supply", 80, "枚", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""]);
+    reseal($run);
+' "$RUN_DIR"
 cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "下滑两成" --revenue 0.8 --multiple 0.8 --facts tvl
 cr_run bash "$ctl" scenario "$RUN_ID" add --name base --text "延续" --revenue 1 --multiple 1 --facts tvl
 cr_run bash "$ctl" scenario "$RUN_ID" add --name bull --text "各增两成" --revenue 1.25 --multiple 1.2 --facts tvl
@@ -291,8 +317,8 @@ cr_eq "tp_method1_fdv = median(1095, 2463.75, 3750) / 3" "$(g 821.25)" "$(fcol t
 cr_eq "method 2 stays n.d. without its assumptions" "n.d." "$(fcol tp_method2)"
 cr_eq "the target follows the only method with a result (run E)" "$(g 547.5)" "$(fcol tp_target)"
 
-# ---- run F: no peer has a revenue row: the revenue median is n.d., and with it method 1 (it needs all
-# three medians) and method 2 (its terminal value is the revenue median), whatever the assumptions say
+# ---- run F: no peer has a revenue row: the revenue median is n.d.; method 1 drops that leg and
+# still computes over fees+tvl (有效腿: 2); method 2 stays n.d. (terminal needs the revenue median)
 cat > "$tmp/seedF.pl" <<'SEED'
 my @peers = (
     ['peera', 'peer-a', 730, 1095, 73, 6],
@@ -329,7 +355,75 @@ cr_rc "the script part exits 0 on run F" 0
 cr_has "the subject's own revenue multiple is a value" "$RUN_DIR/facts.tsv" "^mult_revenue\t$(g 1000/146)\t"
 cr_has "a peer without a revenue row has an n.d. revenue multiple naming the missing row" "$RUN_DIR/facts.tsv" '^p01_mult_revenue\tn\.d\..*源不可用（缺：p01_revenue_30d）'
 cr_has "the revenue median is n.d. when no peer has it" "$RUN_DIR/facts.tsv" '^peer_median_mult_revenue\tn\.d\..*源不可用（没有同业有这一项）'
-cr_has "method 1 is n.d. without one of its three medians" "$RUN_DIR/facts.tsv" '^tp_method1\tn\.d\..*源不可用（缺：peer_median_mult_revenue）'
+# fees 10×73=730, tvl 10×250=2500; even median of two legs = 1615; / supply 3
+cr_eq "method 1 drops the revenue leg and medians the two valid caps" "$(g 1615/3)" "$(fcol tp_method1)"
+cr_has "method 1 remarks the two valid legs" "$RUN_DIR/facts.tsv" '^tp_method1\t.*有效腿: 2（fees,tvl）'
 cr_has "method 2 is n.d. without the revenue median, all four assumptions given" "$RUN_DIR/facts.tsv" '^tp_method2\tn\.d\..*源不可用（缺：peer_median_mult_revenue）'
-cr_has "no target without both methods" "$RUN_DIR/facts.tsv" '^tp_target\tn\.d\..*源不可用（缺：tp_method1,tp_method2）'
-cr_eq "nothing to rate" "无法评级（两法都没有结果）" "$(printf '%s\n' "$(cur_rating)" | cut -f4 | sed 's/；.*//')"
+cr_eq "the target follows the only method with a result (run F)" "$(g 1615/3)" "$(fcol tp_target)"
+cr_eq "the rating content has no embedded band legend" "-" \
+    "$(printf '%s\n' "$(cur_rating)" | cut -f4 | grep -o '评级口径' || echo '-')"
+
+# ---- run G: subject TVL = 0 drops the TVL leg (does not zero the median into the fee leg alone by force);
+# with fees+revenue still valid, method 1 uses those two
+cat > "$tmp/seedG.pl" <<'SEED'
+my @peers = (
+    ['peera', 'peer-a', 730, 1095, 73, 6, 12],
+    ['peerb', 'peer-b', 1606, 2409, 146, 12, 24],
+);
+my ($i, @rows) = (0);
+for my $p (@peers) {
+    my ($id, $slug, $mc, $fd, $tvl, $f, $r) = @$p; $i++;
+    my $n = sprintf('p%02d', $i);
+    push @rows, ["${n}_market_cap", $mc, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_fdv", $fd, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_tvl", $tvl, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_fees_30d", $f, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_revenue_30d", $r, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+}
+push @rows,
+    ["price", 10, "USD", "测算", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "inputs: price_binance"],
+    ["market_cap", 1000, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["fdv", 1500, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["tvl", 0, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["fees_30d", 6, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["revenue_30d", 12, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+facts_upsert($run, @rows);
+peers_append($run, map { [$_->[0], $_->[1], '同赛道'] } @peers);
+state_set($run, $_, 'done') for qw(scope market fundamentals);
+reseal($run);
+SEED
+seed_thesis_done "估值算术单测 G" "$tmp/seedG.pl"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 3 --basis "12 个月后的流通量"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
+cr_rc "the script part exits 0 on run G (tvl=0)" 0
+cr_eq "mult_tvl is n.d. when subject tvl is zero" "n.d." "$(fcol mult_tvl)"
+# fees med 10.5×73=766.5, revenue med 5.25×146=766.5; median of two = 766.5; /3
+cr_eq "method 1 ignores the zero TVL leg" "$(g 766.5/3)" "$(fcol tp_method1)"
+cr_has "method 1 remarks fees and revenue only" "$RUN_DIR/facts.tsv" '^tp_method1\t.*有效腿: 2（fees,revenue）'
+cr_eq "the rating row does not embed 评级口径" "-" \
+    "$(awk -F'\t' '$2=="rating" && $12=="-" { print $4 }' "$RUN_DIR/judgments.tsv" | grep -o '评级口径' || echo '-')"
+
+# ---- run H: holder_share=0 → method 2 n.d.（无持币人路径）
+seed_thesis_done "估值算术单测 H" "$tmp/seedA.pl"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 3 --basis "12 个月后的流通量" --evidence circ_supply
+cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value -58.9041095890411 --basis "近一年趋势"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 0 --basis "无持币人分配"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 20 --basis "折现率"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
+cr_rc "holder_share=0 calc exits 0" 0
+cr_eq "method 2 is n.d. when holder_share is 0" "n.d." "$(fcol tp_method2)"
+cr_has "method 2 names 无持币人路径 for holder_share=0" "$RUN_DIR/facts.tsv" \
+    '^tp_method2\tn\.d\..*无持币人路径：holder_share=0'
+
+# ---- run I: value_capture all 检索范围内未发现 → method 2 n.d.
+seed_thesis_done "估值算术单测 I" "$tmp/seedA.pl"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic value_capture --text "检索范围内未发现" --source "https://docs.example/vc"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 3 --basis "12 个月后的流通量" --evidence circ_supply
+cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value -58.9041095890411 --basis "近一年趋势"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "回购用掉一半"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 20 --basis "折现率"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
+cr_rc "no-capture-path calc exits 0" 0
+cr_eq "method 2 is n.d. when value_capture is absent" "n.d." "$(fcol tp_method2)"
+cr_has "method 2 names 价值捕获主张为检索范围内未发现" "$RUN_DIR/facts.tsv" \
+    '^tp_method2\tn\.d\..*价值捕获主张为检索范围内未发现'

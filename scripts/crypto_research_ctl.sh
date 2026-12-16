@@ -39,6 +39,7 @@ usage: crypto_research_ctl.sh init "<问题>" --asset <ticker>
        crypto_research_ctl.sh narrative <运行编号>
        crypto_research_ctl.sh execution <运行编号> set --thesis <t 编号> --entry "<价格区间>" --entry-facts <事实 key,…> --stop <止损价> --stop-facts <事实 key 或 s 编号,…> --recheck <e 编号或 s 编号>
        crypto_research_ctl.sh report <运行编号> [--check | --done]
+       crypto_research_ctl.sh brief <运行编号>
        crypto_research_ctl.sh facts <运行编号>
        crypto_research_ctl.sh version | help
 EOF
@@ -135,9 +136,9 @@ case "$sub" in
         [[ "${#ticker}" -le 20 ]] || { echo "error: ticker 只能是 1-20 个字母或数字: $ticker" >&2; exit 2; }
         lock_take "$home/.lock" # the home lock guards the run id allocation
         ledger_out init "$home" "$q" "$ticker" ;;
-    next|scope|market|facts|fundamentals|claim|verify|thesis|signpost|catalyst|peer|assumption|scenario|ruling|valuation|risk|narrative|execution|report|sources)
+    next|scope|market|facts|fundamentals|claim|verify|thesis|signpost|catalyst|peer|assumption|scenario|ruling|valuation|risk|narrative|execution|report|brief|sources)
         case "$sub" in
-            next|market|facts|verify) [[ $# -eq 1 ]] || die_usage ;;
+            next|market|facts|verify|brief) [[ $# -eq 1 ]] || die_usage ;;
             scope) [[ $# -ge 1 && $# -le 3 ]] || die_usage ;;
             fundamentals) [[ $# -ge 1 ]] || die_usage ;;
             valuation) [[ $# -ge 1 && $# -le 3 ]] || die_usage ;;
@@ -152,31 +153,56 @@ case "$sub" in
         seal_check "$RUN_DIR"
         case "$sub" in
             next)
-                # the router: the implemented stages in order, one "name:说明" a row; a new stage is one
-                # more row here. fundamentals has two steps: the script part, then claims and the gate.
+                # the router: scope first; after scope, market ∥ fundamentals until both are done;
+                # thesis and later stages stay serial (pipeline.md §3). fundamentals is two steps
+                # (script, then --done); --done waits until market is done so non_circulating can derive.
                 st="$(ledger_out state "$RUN_DIR")" || exit "$?"
-                for row in "scope:范围（确认资产身份）" "market:行情（现价、市值、供应量、日线与 BTC 基准）"; do
-                    if [[ "$(printf '%s\n' "$st" | awk -F'\t' -v k="${row%%:*}" '$1 == k { print $2; exit }')" == todo ]]; then
-                        echo "阶段：${row#*:}"
-                        echo "NEXT: bash scripts/crypto_research_ctl.sh ${row%%:*} $run_id"
-                        exit 0
-                    fi
-                done
-                fst="$(printf '%s\n' "$st" | awk -F'\t' '$1 == "fundamentals" { print $2; exit }')"
-                if [[ "$fst" != "done" ]]; then
-                    if [[ "$fst" == todo || -z "$fst" ]]; then
-                        echo "阶段：基本面（供应量差额、TVL、费用与收入）"
-                        echo "NEXT: bash scripts/crypto_research_ctl.sh fundamentals $run_id"
-                    else
-                        echo "阶段：基本面（主张与完成闸门）"
-                        echo "NEXT: bash scripts/crypto_research_ctl.sh fundamentals $run_id --done"
-                    fi
+                sst="$(printf '%s\n' "$st" | awk -F'\t' '$1 == "scope" { print $2; exit }')"
+                if [[ "$sst" == todo ]]; then
+                    echo "阶段：范围（确认资产身份）"
+                    echo "NEXT: bash scripts/crypto_research_ctl.sh scope $run_id"
                     exit 0
                 fi
-                # the thesis stage: verify first (and again while the verdict is 无已确认主张), then the
-                # register commands and the gate; the verdict lives in state.tsv as thesis_verify
+                mst="$(printf '%s\n' "$st" | awk -F'\t' '$1 == "market" { print $2; exit }')"
+                fst="$(printf '%s\n' "$st" | awk -F'\t' '$1 == "fundamentals" { print $2; exit }')"
+                if [[ "$mst" != "done" || "$fst" != "done" ]]; then
+                    market_todo=0; fund_script=0; fund_done_gate=0
+                    [[ "$mst" != "done" ]] && market_todo=1
+                    if [[ "$fst" != "done" ]]; then
+                        if [[ "$fst" == todo || -z "$fst" ]]; then fund_script=1
+                        elif [[ "$mst" == "done" ]]; then fund_done_gate=1
+                        fi
+                        # script done but market still open: only offer market; --done needs supply rows
+                    fi
+                    if [[ "$market_todo" -eq 1 && "$fund_script" -eq 1 ]]; then
+                        echo "阶段：行情 ∥ 基本面 ∥ 同业短名单（可并行）"
+                        echo "NOTE: market 与 fundamentals 可并行；两边都完成后才进论点"
+                        echo "NOTE: 同业短名单可与上两项并行：只选题（CoinGecko id + llama slug + 可比依据），不对竞品跑全流水线；peer add 取数仍在论点完成后"
+                        echo "NOTE: fundamentals 若尚无 llama_slug，须加 --llama <协议标识> --basis \"<依据>\""
+                        echo "NEXT: bash scripts/crypto_research_ctl.sh market $run_id"
+                        echo "NEXT: bash scripts/crypto_research_ctl.sh fundamentals $run_id"
+                        exit 0
+                    fi
+                    if [[ "$market_todo" -eq 1 ]]; then
+                        echo "阶段：行情（现价、市值、供应量、日线与 BTC 基准）"
+                        echo "NEXT: bash scripts/crypto_research_ctl.sh market $run_id"
+                        exit 0
+                    fi
+                    if [[ "$fund_script" -eq 1 ]]; then
+                        echo "阶段：基本面（供应量差额、TVL、费用与收入）"
+                        echo "NEXT: bash scripts/crypto_research_ctl.sh fundamentals $run_id"
+                        exit 0
+                    fi
+                    if [[ "$fund_done_gate" -eq 1 ]]; then
+                        echo "阶段：基本面（主张与完成闸门）"
+                        echo "NEXT: bash scripts/crypto_research_ctl.sh fundamentals $run_id --done"
+                        exit 0
+                    fi
+                fi
+                # the thesis stage: verify first (and again while the verdict is still incomplete),
+                # then the register commands and the gate; the verdict lives in state.tsv as thesis_verify
                 tv="$(printf '%s\n' "$st" | awk -F'\t' '$1 == "thesis_verify" { print $2; exit }')"
-                if [[ -z "$tv" || "$tv" == 无已确认主张* ]]; then
+                if [[ -z "$tv" || "$tv" == 无已确认主张* || "$tv" == 核验未完成* ]]; then
                     echo "阶段：论点（经 research 核验主张）"
                     echo "NEXT: bash scripts/crypto_research_ctl.sh verify $run_id"
                     exit 0
@@ -291,7 +317,8 @@ case "$sub" in
                 case "$text" in ''|*$'\t'*|*$'\n'*) refused "主张文本为空或带制表符/换行，拒绝登记" ;; esac
                 case "$source" in ''|*$'\t'*|*$'\n'*) refused "主张缺来源或来源带制表符/换行，拒绝登记" ;; esac
                 case "$note" in *$'\t'*|*$'\n'*) refused "备注带制表符或换行，拒绝登记" ;; esac
-                if [[ "$topic" == unlocks && -z "$cdate" ]]; then
+                # 检索范围内未发现 = no schedule found; do not invent a month
+                if [[ "$topic" == unlocks && -z "$cdate" && "$text" != "检索范围内未发现" ]]; then
                     refused "解锁主张缺月份：加 --date <YYYY-MM 或 YYYY-MM-DD>"
                 fi
                 if [[ -n "$cdate" ]]; then
@@ -721,6 +748,8 @@ case "$sub" in
                 else
                     die_usage
                 fi ;;
+            brief)
+                exec bash "$here/scripts/report/report.sh" "$RUN_DIR" brief ;;
         esac ;;
     *) die_usage ;;
 esac
