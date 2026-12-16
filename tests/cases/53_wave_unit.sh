@@ -33,7 +33,7 @@ cr_out "wave 1 ready fundamentals" 'W1_fundamentals'
 cr_out "wave 1 ready supply claims" 'W1_supply_claims'
 cr_out "wave 1 ready value capture" 'W1_value_capture'
 cr_out "wave 1 ready peer shortlist" 'W1_peer_shortlist'
-cr_out "wave 1 notes parallel subagents" '并行派 subagent'
+cr_out "wave 1 notes one worker per READY packet" '每个 READY 包各开一个 worker'
 
 perl -I"$CR_ROOT/scripts/ledger" -e '
     use Ledger qw(state_set reseal);

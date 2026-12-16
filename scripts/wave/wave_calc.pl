@@ -65,8 +65,8 @@ if ($market ne 'done' || $fund ne 'done') {
     print "阶段：行情 ∥ 基本面 ∥ 供给/捕获主张 ∥ 同业短名单\n";
     print 'READY: ' . join(' ', @ready) . "\n";
     emit_packet($_) for @ready;
-    print "NOTE: 宿主应对 READY 包并行派 subagent（共享运行目录；只经 ctl 写账本）；全部做完再 wave\n";
-    print "NOTE: W1_peer_shortlist 只选题，不对竞品跑全流水线；peer add 在论点后（WAVE 2）\n";
+    print "NOTE: 本波每个 READY 包各开一个 worker，同一轮派齐；宿主能发起并行 worker 则并行派出，否则计划里写降级原因后本线程按 READY 顺序做完；共享运行目录，只经 ctl 写账本；汇合再 wave\n";
+    print "NOTE: W1_peer_shortlist 只选题，不对竞品跑完整投研；peer add 在论点后（WAVE 2）\n";
     if ($market ne 'done') {
         print "HINT: bash scripts/crypto_research_ctl.sh market <运行编号>\n";
     }
@@ -107,7 +107,7 @@ if ($val ne 'done') {
     print "阶段：同业薄取数 ∥ 估值登记与测算（peer 可先于假设；--done 仍串在测算后）\n";
     print 'READY: ' . join(' ', @ready) . "\n";
     emit_packet($_) for @ready;
-    print "NOTE: 同业不对竞品跑 A–G；第二法须有持币人路径；supply_12m 吃解锁表\n";
+    print "NOTE: 本波每个 READY 包各开一个 worker，同一轮派齐；同业不对竞品跑完整投研；第二法须有持币人路径；supply_12m 吃解锁表\n";
     if ($n_peers == 0) {
         print "HINT: bash scripts/crypto_research_ctl.sh peer <运行编号> add --coingecko <id> --llama <slug> --basis \"<依据>\"\n";
     }
@@ -118,11 +118,11 @@ if ($val ne 'done') {
 # ---- wave 3: risk then report (risk packet; report after risk done)
 if ($risk ne 'done') {
     print "WAVE: 3\n";
-    print "阶段：风险（可与报告章起草并行构思；风险闸门仍须先过）\n";
+    print "阶段：风险与报告起草\n";
     print "READY: W3_risk W3_report_draft\n";
     emit_packet('W3_risk');
     emit_packet('W3_report_draft');
-    print "NOTE: 报告 --done 须在风险 done 之后；起草可用占位引用，勿手写数字\n";
+    print "NOTE: 本波每个 READY 包各开一个 worker，同一轮派齐；报告 --done 在风险 done 之后（W4）；起草用占位引用，勿手写数字\n";
     print "HINT: bash scripts/crypto_research_ctl.sh risk <运行编号> --done\n";
     exit 0;
 }
