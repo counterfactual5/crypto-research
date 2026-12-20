@@ -2,6 +2,8 @@
 
 # research runs written by the skill at run time (the default research home); never part of the repository
 /workspace/
+# mistaken CRYPTO_RESEARCH_HOME under the repo root; never part of the repository
+/runs/
 
 # product design, survey notes, internal plans/reports, and coding-pipeline state — local only, not published
 /docs/
