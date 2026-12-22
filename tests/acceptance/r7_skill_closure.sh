@@ -11,11 +11,11 @@
 #     source and run against the entry file as it is now, so a line dropped in the closure cannot slip by
 #   - a copy of the repository without .git in which one linked file is deleted: `make lint` must refuse it
 # Scenarios:
-#   C1 entry file   at most 60 lines and 240 characters on a line; each of the seven reference files is linked
-#   C2 kept words   every documentation assertion of r1 to r6 about SKILL.md still passes, and there are many
-#   C3 references   the first line of each of the seven reference files states its boundary
-#   C4 link check   a copy with a deleted linked file, and copies with a broken link inside a reference file
-#                    and inside a design document, make `make lint` exit non-zero naming each; the real tree lints clean
+#   C1 entry file   at most 60 lines and 240 characters on a line; each of the eight reference files is linked
+#   C2 kept words   every documentation assertion of r1 to r6 about the entry file and its closure still passes, and there are many
+#   C3 references   the first line of each of the eight reference files states its boundary
+#   C4 link check   a copy with a deleted linked file, and copies with a broken link inside two reference files,
+#                    make `make lint` exit non-zero naming each; the real tree lints clean
 shopt -s nullglob
 export LC_ALL=C
 # CR_R6_LIB=1 makes the R6 probe (and through it the earlier ones) define its functions and stop before its scenarios
@@ -34,12 +34,12 @@ at_least() { # <name> <floor> <got>
     if [[ "$3" -ge "$2" ]]; then ok "$1（$3，下限 $2）"; else notok "$1" "got: $3, at least $2"; fi
 }
 OLD_PROBES='r1_pipeline.sh r2_fundamentals.sh r3_thesis.sh r4_valuation.sh r5_risk.sh r6_report.sh'
-doc_lines_of() { # <probe file>: the assertion lines it makes about SKILL.md — the check_* calls whose subject is
-    # the entry file's text or path, and the for loop over the stage table — in file order
+doc_lines_of() { # <probe file>: the assertion lines it makes about the entry file — the check_* calls whose subject is
+    # the entry file's text or path, or the closure text, and the for loop over the stage table — in file order
     awk -v s='skill="$CR_ROOT/SKILL.md"' '
         index($0, s) { on = 1; next }
         on && /^[ \t]*fi[ \t]*$/ { on = 0 }
-        on && /^[ \t]*check_(re|nore|has)[ \t]/ && ($0 ~ /"\$text"/ || $0 ~ /\$skill/) { print }
+        on && /^[ \t]*check_(re|nore|has)[ \t]/ && ($0 ~ /"\$text"/ || $0 ~ /"\$closure"/ || $0 ~ /\$skill/) { print }
         on && /^[ \t]*for a in / { print }
         on && /^[ \t]*done[ \t]*$/ { print }' "$1"
 }
@@ -47,6 +47,7 @@ old_doc_assertions() { # runs the six earlier probes' documentation assertions a
     local p lines
     skill="$CR_ROOT/SKILL.md"
     text="$(cat "$skill")"
+    closure="$(closure_text "$skill")"
     for p in $OLD_PROBES; do
         lines="$(doc_lines_of "$CR_ROOT/tests/acceptance/$p")"
         # shellcheck disable=SC2312  # the lines are the earlier probes' own assertion calls, read from tracked files
@@ -82,10 +83,15 @@ selftest7() { # this probe's own machinery must be right before its red can mean
     at_least "自检：六支旧探针里抽出的 SKILL.md 文档断言行不少于 55" 55 "$n"
     check_eq "自检：r1 的阶段表循环整段抽了出来（for 行、断言行、done 行都在）" 3 \
         "$(doc_lines_of "$CR_ROOT/tests/acceptance/r1_pipeline.sh" | /usr/bin/grep -cE '^[ \t]*(for a in |check_re "SKILL.md 的阶段表有|done[ \t]*$)')"
-    # a stage line dropped from the entry file makes an extracted assertion fail
-    /usr/bin/grep -v 'crypto_research_ctl\.sh catalyst ' "$CR_ROOT/SKILL.md" > "$d/no-catalyst.md"
-    out="$( ( skill="$d/no-catalyst.md"; text="$(cat "$skill")"; eval "$(doc_lines_of "$CR_ROOT/tests/acceptance/r3_thesis.sh")" ) 2>&1 )"
-    check_re "自检：旧探针的文档断言在抽掉一行催化命令的入口文件上会红" '^not ok .*T7 SKILL.md 写了登记催化的命令' "$out"
+    # a command dropped from the whole closure (the entry file and every reference file) makes an extracted
+    # assertion fail
+    rm -rf "$d/closure"; mkdir -p "$d/closure"
+    cp "$CR_ROOT/SKILL.md" "$d/closure/SKILL.md"
+    cp -R "$CR_ROOT/references" "$d/closure/references"
+    find "$d/closure" -name '*.md' -exec perl -ni -e 'print unless /crypto_research_ctl\.sh catalyst |\x60catalyst[\x60 ]/' {} +
+    # shellcheck disable=SC2034  # closure is read by the eval'ed assertion lines, not by name here
+    out="$( ( skill="$d/closure/SKILL.md"; text="$(cat "$skill")"; closure="$(closure_text "$skill")"; eval "$(doc_lines_of "$CR_ROOT/tests/acceptance/r3_thesis.sh")" ) 2>&1 )"
+    check_re "自检：旧探针的文档断言在抽掉催化命令的闭包上会红" '^not ok .*T7 闭包写了登记催化的命令' "$out"
     # the link scenario's machinery on a stand-in tree the selftest builds itself (the real tree gets
     # its checker from the stage): an untouched tree lints clean, a deleted linked file is refused and named
     mkdir -p "$d/standin/tests" "$d/standin/references"
@@ -122,7 +128,7 @@ c1_entry_file() {
     at_most "C1 SKILL.md 不超过 60 行" 60 "$n"
     n="$(longest_char "$skill")"
     at_most "C1 SKILL.md 单行不超过 240 个字符" 240 "$n"
-    for f in ledger market fundamentals thesis valuation risk report; do
+    for f in ledger market fundamentals thesis valuation risk report orchestration; do
         check_re "C1 SKILL.md 链接到 references/$f.md" "\]\(references/$f\.md\)" "$text"
     done
 }
@@ -140,7 +146,7 @@ c3_references() {
         first="$(head -n 1 "$f")"
         check_re "C3 $(basename "$f") 的首行写明了边界" "$FIRST_LINE_SHAPE" "$first"
     done
-    check_eq "C3 references 正好七个文件" 7 "$(ls "$CR_ROOT"/references/*.md | wc -l | tr -d ' ')"
+    check_eq "C3 references 正好八个文件" 8 "$(ls "$CR_ROOT"/references/*.md | wc -l | tr -d ' ')"
 }
 
 c4_link_check() {
@@ -154,13 +160,13 @@ c4_link_check() {
     out="$(make -C "$d/copy" lint 2>&1)"; rc=$?
     check_re "C4 删掉一个被链接的文件后副本的 make lint 退出非 0" '^[1-9][0-9]*$' "$rc"
     check_has "C4 lint 点名断掉的链接" "broken link: SKILL.md -> references/valuation.md" "$out"
-    # a link inside a reference file and one inside a design document are checked too
+    # a link inside a reference file and one inside another reference file are checked too
     printf '\n见 [不存在的文件](no-such-file.md)。\n' >> "$d/copy/references/ledger.md"
-    printf '\n见 [另一个不存在的文件](another-missing.md)。\n' >> "$d/copy/docs/design/pipeline.md"
+    printf '\n见 [另一个不存在的文件](another-missing.md)。\n' >> "$d/copy/references/market.md"
     out="$(make -C "$d/copy" lint 2>&1)"; rc=$?
-    check_re "C4 references 与 docs/design 里的断链也让 make lint 退出非 0" '^[1-9][0-9]*$' "$rc"
+    check_re "C4 两个 reference 文件里的断链也让 make lint 退出非 0" '^[1-9][0-9]*$' "$rc"
     check_has "C4 lint 点名 references 里的断链" "broken link: references/ledger.md -> no-such-file.md" "$out"
-    check_has "C4 lint 点名 docs/design 里的断链" "broken link: docs/design/pipeline.md -> another-missing.md" "$out"
+    check_has "C4 lint 点名另一个 reference 里的断链" "broken link: references/market.md -> another-missing.md" "$out"
     rm -rf "$d"
 }
 

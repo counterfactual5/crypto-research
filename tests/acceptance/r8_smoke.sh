@@ -16,8 +16,7 @@
 #                       some peers known and some not it goes on with the ones it got
 #   S2 usage            --peers mistakes, an unknown option, a second ticker: exit 2, nothing left behind
 #   S3 stopped early    an asset the sources do not know: the smoke fails, still ends with its banner, leaves nothing
-#   S4 documents        docs/design/data-sources.md §4 holds the dated live run; docs/SPEC.md, SKILL.md and
-#                       docs/design/pipeline.md state the new stop
+#   S4 documents        SMOKE.md holds the dated live run; SKILL.md and smoke.sh state the new stop
 #   S5 interrupted      Ctrl-C in the middle of a run: exit 130, still ends with its banner, leaves nothing
 shopt -s nullglob
 export LC_ALL=C
@@ -199,18 +198,17 @@ s3_stopped_early() {
 
 s4_documents() {
     local text
-    text="$(awk '/^## 4\./ { on = 1 } /^## 5\./ { on = 0 } on' "$CR_ROOT/docs/design/data-sources.md" 2>/dev/null)"
-    check_re "S4 data-sources.md 第 4 节记了带日期的 HYPE 联网实跑，走到报告完成" \
+    text="$(cat "$CR_ROOT/SMOKE.md" 2>/dev/null)"
+    check_re "S4 SMOKE.md 记了带日期的 HYPE 联网实跑，走到报告完成" \
         '^- 2026-[0-9]{2}-[0-9]{2}[^·]*· HYPE · `bash scripts/smoke\.sh HYPE[^`]*`.*报告完成' "$text"
-    text="$(cat "$CR_ROOT/docs/SPEC.md" 2>/dev/null)"
-    check_re "S4 docs/SPEC.md 的冒烟那一句写的是七个阶段到报告完成" '冒烟.*七个阶段.*报告完成' "$text"
-    check_nore "S4 docs/SPEC.md 不再说冒烟只跑通行情阶段" '冒烟命令，对一个真实资产跑通行情阶段' "$text"
     text="$(cat "$CR_ROOT/SKILL.md" 2>/dev/null)"
+    check_re "S4 SKILL.md 的冒烟那一句写的是七段到报告完成" 'smoke\.sh.*(七段|七个阶段).*报告完成' "$text"
+    check_nore "S4 SKILL.md 不再说冒烟只跑通行情阶段" '冒烟命令，对一个真实资产跑通行情阶段' "$text"
     check_re "S4 SKILL.md 的冒烟命令写到报告完成" 'smoke\.sh.*报告完成' "$text"
     check_re "S4 SKILL.md 的冒烟命令带了 --peers" 'smoke\.sh.*--peers' "$text"
-    text="$(cat "$CR_ROOT/docs/design/pipeline.md" 2>/dev/null)"
-    check_re "S4 pipeline.md 写了冒烟用的固定内容不是投研结论" 'smoke\.sh.*不是投研结论' "$text"
-    check_re "S4 pipeline.md 写了冒烟把 research 入口指到不存在的路径" 'smoke\.sh.*不存在的路径' "$text"
+    check_re "S4 SKILL.md 写了冒烟用的固定内容不是投研结论" 'smoke\.sh.*不是投研结论' "$text"
+    text="$(cat "$CR_ROOT/scripts/smoke.sh" 2>/dev/null)"
+    check_re "S4 smoke.sh 写了把 research 入口指到不存在的路径" 'The research entry is pointed at a path that' "$text"
 }
 
 # ---------------------------------------------------------------- S5: interrupted in the middle of a run

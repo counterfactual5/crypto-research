@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Rules for every agent (and human) working in this repository. Short and hard on purpose; details live in `docs/SPEC.md` and `docs/design/pipeline.md`.
+Rules for every agent (and human) working in this repository. Short and hard on purpose; details live in `docs/SPEC.md` and `docs/design/pipeline.md`, the maintainer's local notes, which are not in the repository.
 
 ## Focus
 - Work only on the current focus: the "第一个功能" section of `docs/SPEC.md` (or "当前焦点" in `docs/plans/路线图.md` once it exists). Do not start later items early.
@@ -22,7 +22,8 @@ Rules for every agent (and human) working in this repository. Short and hard on 
 ## Verify before done
 - Run `make verify` and see it pass. Do not weaken, skip or delete tests to make it pass.
 - The Full Verify stays one line; new steps go into its entry (the Makefile targets), not a second command.
-- Tests never reach the network or the real research home: they replace the fetch command with a stub and point the home at a temp directory. Live checks are the separate smoke command; its result and date go into `docs/design/data-sources.md`.
+- Tests never reach the network or the real research home: they replace the fetch command with a stub and point the home at a temp directory. Live checks are the separate smoke command; its result and date go into `SMOKE.md`.
+- Everything that ships reads tracked files only: `docs/` is not in the repository, so no test, lint step or script may depend on it.
 - A stage's acceptance is a failing case before the stage is implemented. Expected values in a fixture are computed independently of the code under test, and the fixture says how.
 
 ## Git
@@ -37,6 +38,6 @@ Rules for every agent (and human) working in this repository. Short and hard on 
 |---|---|
 | Spec, stack choice, current focus, assumptions | `docs/SPEC.md` |
 | Pipeline, ledger tables, data items, report skeleton, borrowed rules and where each came from | `docs/design/pipeline.md` |
-| Data sources and when each was last verified | `docs/design/data-sources.md` |
+| Data sources and when each was last verified | `docs/design/data-sources.md` (local); the dated live runs are in `SMOKE.md` |
 | Reading notes the design rests on (transcripts; the originals win) | `docs/survey/` |
 | Full Verify | `docs/SPEC.md` "## Full Verify" |

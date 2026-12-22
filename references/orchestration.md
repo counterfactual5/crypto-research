@@ -31,6 +31,10 @@
 3. 共享同一运行目录；写入只经 `crypto_research_ctl.sh`，不手改 `*.tsv`。主张类包（`claim add`）与取数包可并行；同一键的重复写入以后写覆盖为准，包与包之间不抢同一条 ctl 写命令的中间状态。
 4. 汇合（各 worker 回报验收）后再 `wave`，直到 `WAVE: done`。
 
+## 锁与 BUSY
+
+同一运行同一时刻只有一条 ctl 命令在执行（运行目录的 `.lock`，一条命令从取锁到结束全程持有）。第二条命令最多等 120 秒；等不到就打印 `BUSY: another crypto_research_ctl.sh holds the lock …` 并退出 1，什么都没读也没写。见到 BUSY 就原样重跑同一条命令，不换命令、不手改账本。`market`、`fundamentals`、`peer add` 这类取数命令持锁期间，其他包的命令会排队等它。
+
 ## 命令
 
 ```bash

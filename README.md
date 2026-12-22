@@ -33,13 +33,13 @@ bash scripts/crypto_research_ctl.sh wave <运行编号>   # 优先：READY 包�
 bash scripts/crypto_research_ctl.sh next <运行编号>   # 或单条/双条 NEXT: 提示，走到 DONE: 报告完成
 ```
 
-启动与各阶段见 [SKILL.md](SKILL.md) 与 `references/`。编排波次见 [orchestration.md](references/orchestration.md)。运行目录默认在仓库下的 `workspace/`，可用环境变量 `CRYPTO_RESEARCH_HOME` 改；报告在运行目录的 `REPORT.md`。
+启动与各阶段见 [SKILL.md](SKILL.md) 与 `references/`。`docs/` 是维护者本地的规格与设计笔记，不随仓库发布。编排波次见 [orchestration.md](references/orchestration.md)。运行目录默认在仓库下的 `workspace/`，可用环境变量 `CRYPTO_RESEARCH_HOME` 改；报告在运行目录的 `REPORT.md`。
 
 ## 测试
 
 ```bash
 make verify                 # lint + 单元用例 + 验收探针，全部离线
-bash scripts/smoke.sh HYPE  # 联网冒烟，不在验证链里
+bash scripts/smoke.sh HYPE  # 联网冒烟，不在验证链里；历次实跑记在 [SMOKE.md](SMOKE.md)
 ```
 
 ## 许可证

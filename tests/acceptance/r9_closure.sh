@@ -18,7 +18,7 @@
 #                        and write nothing; a hand-edited ledger is still caught first (exit 12); claim add still writes
 #   G4 the tried path    with both daily-series sources down the closes row names the paths actually requested and its
 #                        reason carries each one; the coins-endpoint rows keep their template
-#   G5 rest              docs/design/pipeline.md and SKILL.md state the three rules
+#   G5 rest              tests/run.sh, tests/run_acceptance.sh, references/ledger.md and SKILL.md state the rules
 shopt -s nullglob
 export LC_ALL=C
 # CR_R6_LIB=1 makes the R6 probe (and through it the earlier ones) define its functions and stop before its scenarios
@@ -300,6 +300,7 @@ g4_tried_path() {
         "$(printf '%s\n' "$NEXT_OUT" | grep '^NEXT: .* market ' | head -n 1)"
     CMD_OUT="$( cd "$CR_ROOT" && eval "$(printf '%s\n' "$NEXT_OUT" | grep '^NEXT: .* market ' | head -n 1 | sed 's/^NEXT: //')" 2>&1 )"; CMD_RC=$?
     check_eq "G4 日线两个来源都取不到时行情仍退出 0（现价有记录）" 0 "$CMD_RC"
+    check_re "G4 行情阶段仍写明「行情完成」" '行情完成' "$CMD_OUT"
     check_eq "G4 closes 是 n.d." "n.d." "$(ff "$dir" closes 2)"
     check_eq "G4 closes 的端点列仍是模板写法" "/api/v3/klines,/api/v3/coins/{id}/market_chart" "$(ff "$dir" closes 5)"
     check_re "G4 closes 的理由按顺序列出实际请求的两个路径" '^Binance /api/v3/klines：.+；CoinGecko /api/v3/coins/hyperliquid/market_chart：.+' "$(ff "$dir" closes 8)"
@@ -314,13 +315,14 @@ g4_tried_path() {
 g5_rest() {
     local text
     SCN=G5
-    text="$(cat "$CR_ROOT/docs/design/pipeline.md" 2>/dev/null)"
-    check_re "G5 pipeline.md 写了零断言与重名判失败" '零断言.*重名' "$text"
-    check_re "G5 pipeline.md 写了下限登记在 floor_of" 'floor_of' "$text"
-    check_re "G5 pipeline.md 写了论点完成后 market 不再写" '论点阶段完成后 `market' "$text"
-    check_re "G5 pipeline.md 写了日线取不到时端点列是实际请求的路径" '实际请求' "$text"
+    text="$(cat "$CR_ROOT/tests/run.sh" 2>/dev/null)"
+    check_re "G5 tests/run.sh 写了零断言与重名判失败" 'no assertion at all.*two assertions' "$text"
+    text="$(cat "$CR_ROOT/tests/run_acceptance.sh" 2>/dev/null)"
+    check_re "G5 tests/run_acceptance.sh 把下限登记在 floor_of" 'floor_of' "$text"
+    text="$(cat "$CR_ROOT/references/ledger.md" 2>/dev/null)"
+    check_re "G5 references/ledger.md 写了日线取不到时端点列是试过的来源与端点" '`n\.d\.` 行的 value 写 `n\.d\.`，source 与 endpoint 写试过的来源与端点' "$text"
     text="$(cat "$CR_ROOT/SKILL.md" 2>/dev/null)"
-    check_re "G5 SKILL.md 写了论点完成后 market 与 fundamentals 不再写" '论点.*`market`.*`fundamentals`' "$text"
+    check_re "G5 SKILL.md 写了论点完成后 market、fundamentals 与 verify 都不再写" '论点完成后.*`market`.*`fundamentals`.*`verify`' "$text"
 }
 
 # ---------------------------------------------------------------- main

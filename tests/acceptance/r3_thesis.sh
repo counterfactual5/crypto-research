@@ -685,13 +685,14 @@ t7_rest() {
     skill="$CR_ROOT/SKILL.md"
     if [[ ! -f "$skill" ]]; then notok "T7 SKILL.md 写明了论点阶段怎么走" "missing: $skill"; else
         text="$(cat "$skill")"
-        check_re "T7 SKILL.md 写了核验的命令" 'crypto_research_ctl\.sh verify ' "$text"
-        check_re "T7 SKILL.md 写了登记论点的命令" 'crypto_research_ctl\.sh thesis ' "$text"
-        check_re "T7 SKILL.md 写了登记路标的命令" 'crypto_research_ctl\.sh signpost ' "$text"
-        check_re "T7 SKILL.md 写了登记催化的命令" 'crypto_research_ctl\.sh catalyst ' "$text"
+        closure="$(closure_text "$skill")"
+        check_re "T7 闭包写了核验的命令" 'crypto_research_ctl\.sh verify |`verify[` ]' "$closure"
+        check_re "T7 闭包写了登记论点的命令" 'crypto_research_ctl\.sh thesis |`thesis[` ]' "$closure"
+        check_re "T7 闭包写了登记路标的命令" 'crypto_research_ctl\.sh signpost |`signpost[` ]' "$closure"
+        check_re "T7 闭包写了登记催化的命令" 'crypto_research_ctl\.sh catalyst |`catalyst[` ]' "$closure"
         check_nore "T7 SKILL.md 阶段表里论点这一行不再是未实现" '^\|[^|]*论点[^|]*\|.*未实现' "$text"
         check_re "T7 SKILL.md 阶段表里仍有论点这一行" '^\|[^|]*论点' "$text"
-        check_re "T7 SKILL.md 写了论点完成这个停点" '论点完成' "$text"
+        check_re "T7 闭包写了论点完成这个停点" '论点完成' "$closure"
         check_re "T7 SKILL.md 仍写了何时不激活" '不激活|不接管|不走|改走|不处理' "$text"
         check_re "T7 SKILL.md 仍写了联网冒烟命令" '冒烟' "$text"
         check_re "T7 SKILL.md 仍写了账本被改时打印 LEDGER TAMPER" 'LEDGER TAMPER' "$text"
@@ -699,7 +700,7 @@ t7_rest() {
     text="$(cat "$CR_ROOT/references/thesis.md" 2>/dev/null)"
     check_re "T7 references/thesis.md 写了路标三件套" '观测量.*阈值.*时点' "$text"
     check_re "T7 references/thesis.md 写了核验走 research" 'research' "$text"
-    check_re "T7 pipeline.md 写了替换 research 入口命令的环境变量" 'CRYPTO_RESEARCH_RESEARCH' "$(cat "$CR_ROOT/docs/design/pipeline.md" 2>/dev/null)"
+    check_re "T7 入口脚本的文件头写了替换 research 入口命令的环境变量" 'CRYPTO_RESEARCH_RESEARCH' "$(cat "$CR_ROOT/scripts/crypto_research_ctl.sh" 2>/dev/null)"
     out="$( cd "$CR_ROOT" && bash tests/run.sh 2>&1 )"; rc=$?
     if [[ "$rc" -eq 0 ]] && printf '%s\n' "$out" | grep -q '^pass 00_scaffold'; then
         ok "T7 单元用例（含脚手架用例 00_scaffold）仍通过（tests/run.sh 退出 0）"

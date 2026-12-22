@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# tests/doc_links.sh — every relative link in the entry file, the reference files and the design
-# documents must point at a file that exists (docs/SPEC.md:97 "加文档链接检查"). `make lint` runs it.
+# tests/doc_links.sh — every relative link in the entry file and the reference files must point at a file
+# that exists (AGENTS.md asks for a link check). The design documents under docs/design/ are the maintainer's
+# local notes and are checked too when they are present. `make lint` runs it.
 # Links to the web, mail addresses and pure anchors (#…) are not this check's business; an anchor
 # after a path (#…) is dropped before the path is resolved. Exit: 0 every link resolves | 1 at least
 # one broken link, each named | 2 the check itself could not run.

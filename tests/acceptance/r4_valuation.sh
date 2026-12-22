@@ -126,6 +126,7 @@ rating_check() { # <tag> <run dir>: one current rating row, its band as the orac
         '^((买入|增持|中性|减持)（目标空间 -?[0-9.]+%）|无法评级（两法都没有结果）)$' "$text"
     check_eq "$tag 评级行的状态是 -" "-" "$(printf '%s\n' "$row" | cut -f12)"
     check_eq "$tag 评级行引用中性情景的目标价与现价" "tp_base;price" "$(printf '%s\n' "$row" | cut -f11)"
+    check_eq "$tag 评级行的来源写 references/valuation.md（评级带在仓库里）" "references/valuation.md" "$(printf '%s\n' "$row" | cut -f9)"
     check_eq "$tag 其余的评级行都写着被谁取代" "" "$(jrows "$f" rating | awk -F'\t' '$12 != "-" && $12 !~ /^已被 v[0-9][0-9] 取代$/' | cut -f1 | paste -sd, -)"
     if [[ "$(xv rating)" != 无法评级* ]]; then
         check_num "$tag 评级行里的目标空间就是 upside_base" "$(ff "$f" upside_base 2)" "$(sed -n 's/^[^（]*（目标空间 \(-\{0,1\}[0-9.]*\)%.*/\1/p' <<< "$text")"
@@ -551,7 +552,7 @@ selftest4() { # this probe's own machinery must be right before its red can mean
         "a01${tab}assumption${tab}-${tab}supply_12m=200000000（依据：解锁表）${tab}supply_12m${tab}200000000${tab}-${tab}-${tab}circ_supply${tab}-${tab}circ_supply${tab}-${tab}$ts" \
         "b01${tab}scenario${tab}-${tab}bear：费用下滑${tab}revenue,multiple${tab}0.8,0.8${tab}12 个月后${tab}-${tab}-${tab}-${tab}tvl${tab}-${tab}$ts" \
         "s02${tab}signpost${tab}b01${tab}-${tab}近 30 天费用${tab}低于 1 亿${tab}每月 5 日${tab}-${tab}-${tab}-${tab}b01${tab}-${tab}$ts" \
-        "v01${tab}rating${tab}-${tab}买入（目标空间 81.8182%）${tab}upside_base${tab}81.8182${tab}12 个月后${tab}-${tab}docs/SPEC.md:77${tab}-${tab}tp_base;price${tab}-${tab}$ts" > "$d/j_ok/judgments.tsv"
+        "v01${tab}rating${tab}-${tab}买入（目标空间 81.8182%）${tab}upside_base${tab}81.8182${tab}12 个月后${tab}-${tab}references/valuation.md${tab}-${tab}tp_base;price${tab}-${tab}$ts" > "$d/j_ok/judgments.tsv"
     perl -pe 's/^v01\trating/x01\trating/' "$d/j_ok/judgments.tsv" > "$d/j_w1/judgments.tsv"
     perl -pe 's/^s02\tsignpost\tb01/s02\tsignpost\tb09/' "$d/j_ok/judgments.tsv" > "$d/j_w2/judgments.tsv"
     perl -pe 's/\tcirc_supply\t-\tcirc_supply\t-\t/\tnosuchkey\t-\tnosuchkey\t-\t/' "$d/j_ok/judgments.tsv" > "$d/j_w3/judgments.tsv"
@@ -582,10 +583,10 @@ selftest4() { # this probe's own machinery must be right before its red can mean
     for p in r_ok r_w1 r_w2 r_w3; do
         printf 'price\t55\tUSD\t测算\t-\t%s\t%s\tinputs: a\ntp_base\t66\tUSD\t测算\t-\t%s\t%s\tinputs: b\nupside_base\t20\t%%\t测算\t-\t%s\t%s\tinputs: c\n' "$ts" "$ts" "$ts" "$ts" "$ts" "$ts" > "$d/$p/facts.tsv"
     done
-    printf 'v01\trating\t-\t%s\tupside_base\t20\t12 个月后\t-\tdocs/SPEC.md:77\t-\ttp_base;price\t-\t%s\n' "$band" "$ts" > "$d/r_ok/judgments.tsv"
-    printf 'v01\trating\t%s\t-\tupside_base\t20\t12 个月后\t-\tdocs/SPEC.md:77\t-\ttp_base;price\t-\t%s\n' "$band" "$ts" > "$d/r_w1/judgments.tsv"
-    printf 'v01\trating\t-\t%s\tupside_base\t20\t12 个月后\t-\tdocs/SPEC.md:77\t-\ttp_base;price\t-\t%s\n' "${band/买入/增持}" "$ts" > "$d/r_w2/judgments.tsv"
-    { cat "$d/r_ok/judgments.tsv"; printf 'v02\trating\t-\t%s\tupside_base\t20\t12 个月后\t-\tdocs/SPEC.md:77\t-\ttp_base;price\t-\t%s\n' "$band" "$ts"; } > "$d/r_w3/judgments.tsv"
+    printf 'v01\trating\t-\t%s\tupside_base\t20\t12 个月后\t-\treferences/valuation.md\t-\ttp_base;price\t-\t%s\n' "$band" "$ts" > "$d/r_ok/judgments.tsv"
+    printf 'v01\trating\t%s\t-\tupside_base\t20\t12 个月后\t-\treferences/valuation.md\t-\ttp_base;price\t-\t%s\n' "$band" "$ts" > "$d/r_w1/judgments.tsv"
+    printf 'v01\trating\t-\t%s\tupside_base\t20\t12 个月后\t-\treferences/valuation.md\t-\ttp_base;price\t-\t%s\n' "${band/买入/增持}" "$ts" > "$d/r_w2/judgments.tsv"
+    { cat "$d/r_ok/judgments.tsv"; printf 'v02\trating\t-\t%s\tupside_base\t20\t12 个月后\t-\treferences/valuation.md\t-\ttp_base;price\t-\t%s\n' "$band" "$ts"; } > "$d/r_w3/judgments.tsv"
     V_EXP="$WORK/self4_rating.tsv"
     printf 'rating\t买入\n' > "$V_EXP"
     out="$( ( rating_check 自检 "$d/r_ok" ) 2>&1 )"; check_nore "自检：rating_check 放过一行对的评级行（内容在第四列）" '^not ok' "$out"
@@ -909,13 +910,14 @@ v8_rest() {
     skill="$CR_ROOT/SKILL.md"
     if [[ ! -f "$skill" ]]; then notok "V8 SKILL.md 写明了估值阶段怎么走" "missing: $skill"; else
         text="$(cat "$skill")"
-        check_re "V8 SKILL.md 写了登记同业的命令" 'crypto_research_ctl\.sh peer ' "$text"
-        check_re "V8 SKILL.md 写了登记假设的命令" 'crypto_research_ctl\.sh assumption ' "$text"
-        check_re "V8 SKILL.md 写了登记情景的命令" 'crypto_research_ctl\.sh scenario ' "$text"
-        check_re "V8 SKILL.md 写了估值脚本部分与闸门的命令" 'crypto_research_ctl\.sh valuation ' "$text"
+        closure="$(closure_text "$skill")"
+        check_re "V8 闭包写了登记同业的命令" 'crypto_research_ctl\.sh peer |`peer[` ]' "$closure"
+        check_re "V8 闭包写了登记假设的命令" 'crypto_research_ctl\.sh assumption |`assumption[` ]' "$closure"
+        check_re "V8 闭包写了登记情景的命令" 'crypto_research_ctl\.sh scenario |`scenario[` ]' "$closure"
+        check_re "V8 闭包写了估值脚本部分与闸门的命令" 'crypto_research_ctl\.sh valuation |`valuation[` ]' "$closure"
         check_nore "V8 SKILL.md 阶段表里估值这一行不再是未实现" '^\|[^|]*估值[^|]*\|.*未实现' "$text"
         check_re "V8 SKILL.md 阶段表里仍有估值这一行" '^\|[^|]*估值' "$text"
-        check_re "V8 SKILL.md 写了估值完成这个停点" '估值完成' "$text"
+        check_re "V8 闭包写了估值完成这个停点" '估值完成' "$closure"
         check_nore "V8 SKILL.md 不再把论点完成写成流水线的终点" '论点完成后停在' "$text"
         check_re "V8 SKILL.md 仍写了何时不激活" '不激活|不接管|不走|改走|不处理' "$text"
         check_re "V8 SKILL.md 仍写了联网冒烟命令" '冒烟' "$text"
@@ -926,8 +928,8 @@ v8_rest() {
     check_re "V8 references/valuation.md 写了假设与它的证据" '证据' "$text"
     check_re "V8 references/valuation.md 写了三档情景与路标" '情景.*路标|路标.*情景' "$text"
     check_re "V8 references/valuation.md 写了分歧与裁定" '裁定' "$text"
-    text="$(cat "$CR_ROOT/docs/design/pipeline.md" 2>/dev/null)"
-    check_re "V8 pipeline.md 写了论点完成后 verify 不再改写" '论点阶段完成后 `verify` 退出 3' "$text"
+    text="$(cat "$CR_ROOT/references/thesis.md" 2>/dev/null)"
+    check_re "V8 references/thesis.md 写了论点完成后 verify 不再改写" '论点阶段完成.*再跑 `verify` 退出 3' "$text"
     out="$( cd "$CR_ROOT" && bash tests/run.sh 2>&1 )"; rc=$?
     if [[ "$rc" -eq 0 ]] && printf '%s\n' "$out" | grep -q '^pass 00_scaffold'; then
         ok "V8 单元用例（含脚手架用例 00_scaffold）仍通过（tests/run.sh 退出 0）"
