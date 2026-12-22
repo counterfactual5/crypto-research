@@ -34,7 +34,8 @@ my $thesis = st('thesis');
 my $val = st('valuation');
 my $risk = st('risk');
 my $report = st('report');
-my $n_peers = scalar peers_rows($run);
+my @peers = peers_rows($run);
+my $n_peers = scalar @peers;
 
 # ---- wave 0: identity
 if ($scope ne 'done') {

@@ -34,6 +34,7 @@ cr_out "wave 1 ready supply claims" 'W1_supply_claims'
 cr_out "wave 1 ready value capture" 'W1_value_capture'
 cr_out "wave 1 ready peer shortlist" 'W1_peer_shortlist'
 cr_out "wave 1 notes one worker per READY packet" '每个 READY 包各开一个 worker'
+cr_no_out "wave 1 with no peers.tsv runs without perl warnings" 'Use of uninitialized value'
 
 perl -I"$CR_ROOT/scripts/ledger" -e '
     use Ledger qw(state_set reseal);
@@ -60,6 +61,7 @@ cr_rc "wave 2 after thesis exits 0" 0
 cr_out "wave 2" '^WAVE: 2'
 cr_out "wave 2 ready peer add" 'W2_peer_add'
 cr_out "wave 2 ready valuation" 'W2_valuation'
+cr_no_out "wave 2 with no peers.tsv runs without perl warnings" 'Use of uninitialized value'
 
 perl -I"$CR_ROOT/scripts/ledger" -e '
     use Ledger qw(state_set reseal);
