@@ -197,6 +197,11 @@ walk_ok() { # <name> <max steps>: one assertion for the walk; exit 1 when it did
 
 ff() { awk -F'\t' -v k="$2" -v c="$3" '$1 == k { print $c; exit }' "$1/facts.tsv" 2>/dev/null; } # <run dir> <key> <column>
 tcol() { awk -F'\t' -v k="$2" '$1 == k { print $2; exit }' "$1" 2>/dev/null; }                      # <tsv> <key>
+closure_text() { # <entry file>: the entry file together with every reference file and wave packet beside it —
+                 # what a driver reads; a stage's commands and stop words may be written down in any of them
+    local d; d="$(cd "$(dirname "$1")" && pwd -P)"
+    cat "$1" "$d"/references/*.md "$d"/references/waves/*.md 2>/dev/null
+}
 
 RAW_KEYS="price_binance price_coingecko price_llama market_cap fdv circ_supply total_supply max_supply ath ath_date volume_24h change_24h closes btc_closes"
 DERIVED_KEYS="price btc_price ret_1d ret_7d ret_30d ret_90d btc_ret_1d btc_ret_7d btc_ret_30d btc_ret_90d excess_30d excess_90d dd_from_ath pos_90d high_20d low_20d high_55d low_55d high_200d low_200d vol_30d beta_90d corr_90d z_1d"
@@ -846,11 +851,11 @@ s9_rest() {
     if [[ ! -f "$skill" ]]; then notok "SKILL.md 写明何时激活、启动三步、阶段表与账本被改的处理" "missing: $skill"; else
         text="$(cat "$skill")"
         check_nore "SKILL.md 的 description 不再是脚手架占位" '占位|勿据此激活' "$(sed -n 's/^description: //p' "$skill" | head -n 1)"
-        check_re "SKILL.md 的 description 写了改走去哪" 'research' "$(sed -n 's/^description: //p' "$skill" | head -n 1)"
+        check_re "SKILL.md 的 description 写了改走去哪" '改走[^。]*入口' "$(sed -n 's/^description: //p' "$skill" | head -n 1)"
         check_re "SKILL.md 写了何时不激活" '不激活|不接管|不走|改走|不处理' "$text"
         check_re "SKILL.md 写了启动第一步 init" 'crypto_research_ctl\.sh init ' "$text"
-        check_re "SKILL.md 写了启动第二步 next" 'crypto_research_ctl\.sh next ' "$text"
-        check_re "SKILL.md 写了启动第三步 facts" 'crypto_research_ctl\.sh facts ' "$text"
+        check_re "SKILL.md 写了启动第二步 wave" 'crypto_research_ctl\.sh wave ' "$text"
+        check_re "SKILL.md 写了启动第三步 brief" 'crypto_research_ctl\.sh brief ' "$text"
         for a in 范围 行情 基本面 论点 估值 风险 报告; do
             check_re "SKILL.md 的阶段表有「$a」" "^\|.*$a" "$text"
         done
@@ -858,9 +863,9 @@ s9_rest() {
         check_re "SKILL.md 写了账本被改时退出 12" '(退出|exit) ?12' "$text"
         check_re "SKILL.md 写了联网冒烟命令" '冒烟' "$text"
     fi
-    ds="$CR_ROOT/docs/design/data-sources.md"
-    sec="$(awk '/^## 4\. /{f = 1} f' "$ds" 2>/dev/null)"
-    check_re "data-sources.md 第 4 节记着带日期的行情冒烟结果" "20[0-9][0-9]-[0-9][0-9]-[0-9][0-9].*(行情|market)" "$sec"
+    ds="$CR_ROOT/SMOKE.md"
+    sec="$(cat "$ds" 2>/dev/null)"
+    check_re "SMOKE.md 记着带日期的行情冒烟结果" "20[0-9][0-9]-[0-9][0-9]-[0-9][0-9].*(行情|market)" "$sec"
     check_nore "联网冒烟不在验证链里（Makefile 与 tests/run.sh 都不提它）" 'smoke|冒烟' "$(cat "$CR_ROOT/Makefile" "$CR_ROOT/tests/run.sh" 2>/dev/null)"
 }
 

@@ -106,7 +106,11 @@ check_report() { # <tag> <run dir>: ten headings, the placeholders the probe wro
     done
     check_eq "$tag 第 10 章列出的恰好是正文引用过的来源" "$(body_refs "$f")" "$(chap "$f" 10 | refs_of)"
     check_has "$tag 第 9 章有覆盖范围那一行" '覆盖范围：' "$(chap "$f" 9)"
-    check_has "$tag 第 9 章有七类三态覆盖表的表头" '| 类别 | 状态 | 说明 | 来源 | 严重度 | 所影响的论点 |' "$(chap "$f" 9)"
+    check_has "$tag 第 9 章有七类覆盖表的表头" '| 类别 | 状态 | 说明 |' "$(chap "$f" 9)"
+    check_eq "$tag 第 9 章覆盖表没有空占位" 0 "$(chap "$f" 9 | awk -F'|' '
+        /^\| 类别 \|/ { on = 1; next } on && /^[[:space:]]*$/ { on = 0 }
+        on { for (i = 2; i < NF; i++) if ($i ~ /^[[:space:]]*-[[:space:]]*$/) n++ }
+        END { print n + 0 }')"
     check_eq "$tag 末行是「研究记录，不构成投资建议」" '研究记录，不构成投资建议' "$(grep -v '^[[:space:]]*$' "$f" | tail -n 1)"
 }
 check_placeholders() { # <tag> <run dir> <chapter> <rendered strings...>: each appears in that chapter's text
@@ -533,11 +537,12 @@ p6_rest() {
     skill="$CR_ROOT/SKILL.md"
     if [[ ! -f "$skill" ]]; then notok "P6 SKILL.md 写明了报告阶段怎么走" "missing: $skill"; else
         text="$(cat "$skill")"
-        check_re "P6 SKILL.md 写了渲染报告的命令" 'crypto_research_ctl\.sh report ' "$text"
-        check_re "P6 SKILL.md 写了登记章文字的命令" 'crypto_research_ctl\.sh narrative ' "$text"
-        check_re "P6 SKILL.md 写了登记执行卡的命令" 'crypto_research_ctl\.sh execution ' "$text"
+        closure="$(closure_text "$skill")"
+        check_re "P6 闭包写了渲染报告的命令" 'crypto_research_ctl\.sh report |`report[` ]' "$closure"
+        check_re "P6 闭包写了登记章文字的命令" 'crypto_research_ctl\.sh narrative |`narrative[` ]' "$closure"
+        check_re "P6 闭包写了登记执行卡的命令" 'crypto_research_ctl\.sh execution |`execution[` ]' "$closure"
         check_nore "P6 SKILL.md 阶段表里报告这一行不再是未实现" '^\|[^|]*报告[^|]*\|.*未实现' "$text"
-        check_re "P6 SKILL.md 写了报告完成这个停点" '报告完成' "$text"
+        check_re "P6 闭包写了报告完成这个停点" '报告完成' "$closure"
         check_re "P6 SKILL.md 仍写了何时不激活" '不激活|不接管|不走|改走|不处理' "$text"
         check_re "P6 SKILL.md 仍写了联网冒烟命令" '冒烟' "$text"
         check_re "P6 SKILL.md 仍写了账本被改时打印 LEDGER TAMPER" 'LEDGER TAMPER' "$text"

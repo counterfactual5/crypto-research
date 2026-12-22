@@ -65,7 +65,7 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
         ["assumption", "-", "收入增速=20（依据：同行增速）", "revenue_growth", "20", "-", "-", "-", "-", "c01", "-", $TS],
         ["scenario", "-", "base：延续现状", "revenue,multiple", "1,1", "12 个月后", "-", "-", "-", "tvl", "-", $TS],
         ["ruling", "-", "目标价跟第 1 法；另一法折价的原因：费用口径更保守", "tp_method1,tp_method2", "1", "-", "-", "-", "-", "tp_method1;tp_method2", "-", $TS],
-        ["rating", "-", "买入（目标空间 20%）", "upside_base", "20", "12 个月后", "-", "docs/SPEC.md:77", "-", "tp_base;price", "-", $TS],
+        ["rating", "-", "买入（目标空间 20%）", "upside_base", "20", "12 个月后", "-", "references/valuation.md", "-", "tp_base;price", "-", $TS],
         ["execution", "t01", "入场 50-52；证伪位 45；再评估 e01", "50-52", "45", "-", "-", "-", "-", "low_55d;s01;e01", "-", $TS]);
     state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
     reseal($run);
@@ -114,6 +114,9 @@ chap_has "a thesis renders its text" 7 '论点 论点一：费用增长支撑估
 chap_has "a signpost renders 观测量 → 阈值（时点）" 6 '近 30 天协议费用 → 低于 1 亿美元（每月 5 日公布后）'
 chap_has "a scenario renders 名称：经营假设（收入 r、倍数 m）" 6 'base：延续现状（收入 1、倍数 1）'
 chap_has "a catalyst renders its 内容" 7 '下一次解锁'
+chap_has "the catalyst table carries the registered date" 6 '\| 2027-03-01 \|'
+chap_has "chapter 9 coverage table says why a category is uncovered" 9 '\| contracts \| 未覆盖 \| 未登记发现，也未登记覆盖 \|'
+chap_has "a script-computed category with no risk row says so" 9 '\| liquidity \| 有记录 \| 行情脚本已算（volume_24h），未登记为发现或覆盖 \|'
 chap_has "an assumption renders its 内容" 5 '收入增速=20（依据：同行增速）'
 chap_has "a ruling renders its 内容" 5 '目标价跟第 1 法；另一法折价的原因：费用口径更保守'
 chap_has "a rating renders its short 内容" 1 '买入（目标空间 20%）'
@@ -235,7 +238,7 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
         ["compare_365d_tp_method2", 72, "USD", "测算", "-", $TS, $TS, "inputs: compare_365d"]);
     judgments_append($run,
         ["rating", "-", "买入（目标空间 45.4545%）", "upside_base", "45.4545", "12 个月后", "-",
-         "docs/SPEC.md:77", "-", "tp_base;price", "-", $TS]);
+         "references/valuation.md", "-", "tp_base;price", "-", $TS]);
     state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
     reseal($run);
 ' "$RUN_DIR"
@@ -244,3 +247,23 @@ cr_rc "short-window structure fixture renders" 0
 chap_has "short-window structure row uses compare_365d method1" 1 '\| 结构 \| 365d 实绩 \| 66\.00 美元 \| 20\.00% \| 买入 \|'
 cr_eq "short-window structure does not say 账本无 compare_365d" "0" \
     "$(chap "$RUN_DIR/REPORT.md" 1 | grep -c '账本无 compare_365d' || true)"
+
+# ---- the chapter 9 coverage table: every category says what it has, what was checked, or why it is empty
+cr_run bash "$ctl" init "渲染单测：覆盖表说明列" --asset HYPE
+RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"; RUN_DIR="$home/$RUN_ID"
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(risks_write state_set reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    risks_write($run,
+        ["contracts", "有记录", "升级多签可能改写权限", "https://docs.example/audit", "high", "t01", $TS],
+        ["contracts", "有记录", "预言机喂价依赖单一节点", "https://docs.example/oracle", "medium", "t01", $TS],
+        ["regulatory", "检索范围内未发现", "查过：SEC 与 CFTC 的公开文件", "-", "-", "-", $TS]);
+    state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID"
+cr_rc "coverage-note fixture renders" 0
+chap_has "a category with findings says how many rows it has" 9 '\| contracts \| 有记录 \| 2 条记录，见第 7 章 \|'
+chap_has "a category with a coverage row says what was checked" 9 '\| regulatory \| 检索范围内未发现 \| 查过：SEC 与 CFTC 的公开文件 \|'
+chap_has "a scriptable category with nothing says the script can compute it" 9 '\| correlation \| 未覆盖 \| 行情脚本可算（beta_90d、corr_90d），本运行未入账 \|'

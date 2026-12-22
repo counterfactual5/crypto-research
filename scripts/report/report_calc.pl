@@ -476,6 +476,23 @@ sub coverage_states { # -> (category -> 有记录 | 检索范围内未发现 | �
     return %out;
 }
 
+sub coverage_note { # <category> <state>: the 说明 cell of the chapter 9 coverage table. Chapter 7 carries
+    # every finding with its source, severity and theses; here a category says how many rows it has, a
+    # coverage row says what was checked, and an uncovered category says why nothing is there.
+    my ($cat, $state) = @_;
+    my @rows = grep { ($_->[0] // '') eq $cat } risks_rows($run);
+    my $n = grep { ($_->[1] // '') eq '有记录' } @rows;
+    return "$n 条记录，见第 7 章" if $n;
+    my ($cover) = grep { ($_->[1] // '') ne '有记录' } @rows;
+    return $cover->[2] if $cover && ($cover->[2] // '') ne '';
+    my %script_key = (correlation => 'beta_90d、corr_90d', liquidity => 'volume_24h');
+    if (my $keys = $script_key{$cat}) {
+        return $state eq '有记录' ? "行情脚本已算（$keys），未登记为发现或覆盖"
+                                  : "行情脚本可算（$keys），本运行未入账";
+    }
+    return '未登记发现，也未登记覆盖';
+}
+
 sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report before its sources
     my @blocks;
     push @blocks, [ "# $QUESTION" ];
@@ -628,7 +645,7 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
             for my $e (current_of_type('catalyst')) {
                 next if ($e->[8] // '') eq '闸门';
                 my $ref = $e->[10] // '-';
-                push @events, [$e->[6], $e->[3], $progress{$e->[5] // ''} // '进度未核实', $e->[8],
+                push @events, [$e->[7], $e->[3], $progress{$e->[5] // ''} // '进度未核实', $e->[8],
                                $CLAIM{$ref} ? claim_cell($ref) : '未引用核验主张', $e->[4] // '-'];
             }
             if (@events) {
@@ -677,8 +694,8 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
     push @lines9, '', emotion_coverage_sentence();
     my @stages = map { [ ($_->[0] // ''), ($_->[1] // '') ] } read_tsv("$run/state.tsv");
     push @lines9, '', kv_table(['阶段', '状态'], @stages);
-    push @lines9, '', kv_table(['类别', '状态', '说明', '来源', '严重度', '所影响的论点'],
-        map { [ $_, $cov{$_}, '-', '-', '-', '-' ] } @CATS);
+    push @lines9, '', kv_table(['类别', '状态', '说明'],
+        map { [ $_, $cov{$_}, coverage_note($_, $cov{$_}) ] } @CATS);
     push @blocks, \@lines9;
 
     return @blocks;
@@ -802,6 +819,23 @@ sub check_causal { # while |z_1d| < 2 (or it is n.d.) chapter 4 may not explain 
     return @out;
 }
 
+sub check_entry_against_target { # gate item: the card's entry zone must not top out above the target price
+    my ($card) = reverse current_of_type('execution');
+    return () unless $card;
+    my $tp = $FACT{tp_target};
+    return () unless $tp && ($tp->[1] // '') ne 'n.d.';
+    my $target = num_of($tp->[1]);
+    return () unless defined $target;
+    my $e = $card->[4] // '';
+    my ($lo, $hi) = $e =~ /\A(-?[0-9]+(?:\.[0-9]+)?)(?:-(-?[0-9]+(?:\.[0-9]+)?))?\z/;
+    return () unless defined $lo;
+    $hi = $lo unless defined $hi;
+    my $top = num_of($lo) > num_of($hi) ? $lo : $hi;
+    return () unless num_of($top) > $target;
+    return ("执行卡入场区上沿 $top 高于目标价 $tp->[1]：不在自己给的目标价之上入场；"
+            . "改 execution $run_id set --entry 或先改估值");
+}
+
 sub check_band { # every scenario a signpost, the rating word on its own band (gate item 5)
     my @out;
     my %has_sign;
@@ -905,6 +939,11 @@ sub structure_peer_flow_n { # effective peer n for the 365d structure row
         return defined $r ? num_of($r->[1]) : undef;
     }
     my $r = $FACT{compare_365d_valuation_peer_flow_n};
+    return defined $r ? num_of($r->[1]) : undef;
+}
+
+sub active_peer_flow_n { # effective peer n for fee/revenue multiples in the active valuation window
+    my $r = $FACT{valuation_peer_flow_n};
     return defined $r ? num_of($r->[1]) : undef;
 }
 
@@ -1116,6 +1155,10 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
     push @must, verify_dispute_bullets();
     push @must, $forced if $forced ne '';
     push @must, unsuitable_compare_bullets();
+    {
+        my $pn = active_peer_flow_n();
+        push @must, "同业费用/收入有效样本不足（n=$pn）：两法均无结果，无法评级" if defined $pn && $pn < 2;
+    }
     # No「窗口敏感」bullet: the multi-horizon table already shows divergence; repeating it is noise.
     {
         my $sn = structure_peer_flow_n();
@@ -1199,6 +1242,12 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
     if (unsuitable_compare_windows() && index($content, '不宜解读') < 0) {
         push @out, 'BRIEF 未点名对照窗不宜解读（短窗同业倍数相对 365d 偏离过大）';
     }
+    {
+        my $pn = active_peer_flow_n();
+        if (defined $pn && $pn < 2 && index($content, '同业费用/收入有效样本不足') < 0) {
+            push @out, 'BRIEF 未披露同业费用/收入有效样本不足（n<2，两法均无结果）';
+        }
+    }
     return @out;
 }
 
@@ -1216,8 +1265,8 @@ sub gate_checks { # <content> <is_check> -> the failing gate items (without the 
     # 2 the coverage block
     my @ch9 = chapter_body($content, 9);
     my $cov_line = grep { /^覆盖范围：/ } @ch9;
-    my $cov_table = grep { $_ eq '| 类别 | 状态 | 说明 | 来源 | 严重度 | 所影响的论点 |' } @ch9;
-    push @out, '第 9 章缺覆盖范围块（「覆盖范围：」那一行或七类的三态覆盖表）' unless $cov_line && $cov_table;
+    my $cov_table = grep { $_ eq '| 类别 | 状态 | 说明 |' } @ch9;
+    push @out, '第 9 章缺覆盖范围块（「覆盖范围：」那一行或七类覆盖表）' unless $cov_line && $cov_table;
     # 3 the numbers of the judgment text
     push @out, check_judgment_numbers();
     # 4 [n] against the sources table, both ways
@@ -1240,8 +1289,9 @@ sub gate_checks { # <content> <is_check> -> the failing gate items (without the 
         $line .= '缺 ' . join(',', @missing) if @missing;
         push @out, $line;
     }
-    # 5 scenarios with signposts, the rating on its band
+    # 5 scenarios with signposts, the rating on its band, the card against the target price
     push @out, check_band();
+    push @out, check_entry_against_target();
     # 6 the causal sentences of chapter 4 while the move is ordinary
     push @out, check_causal();
     # 7 the closing line

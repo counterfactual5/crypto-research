@@ -54,7 +54,7 @@ seed() { # a fresh run carried to 风险完成 with a gate-passing ledger except
             ["signpost", "b02", "-", "流通市值", "回到 80 亿美元", "12 个月后", "-", "-", "-", "b02", "-", $TS],
             ["signpost", "b03", "-", "流通市值", "涨到 95 亿美元", "12 个月后", "-", "-", "-", "b03", "-", $TS],
             ["ruling", "-", "目标价跟第 1 法；另一法折价的原因：费用口径更保守", "tp_method1,tp_method2", "1", "-", "-", "-", "-", "tp_method1;tp_method2", "-", $TS],
-            ["rating", "-", "买入（目标空间 20%）", "upside_base", "20", "12 个月后", "-", "docs/SPEC.md:77", "-", "tp_base;price", "-", $TS]);
+            ["rating", "-", "买入（目标空间 20%）", "upside_base", "20", "12 个月后", "-", "references/valuation.md", "-", "tp_base;price", "-", $TS]);
         judgments_append($run, ["signpost", "b01", "-", "近 30 天费用", "跌破 900 万美元", "季度披露后", "-", "-", "-", "b01", "-", $TS]) if $with_sign eq "with";
         state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
         state_set($run, "thesis_verify", "ok");
@@ -411,3 +411,31 @@ cr_has "BRIEF names 不宜解读 for suppressed short compare" "$RUN_DIR/BRIEF.m
 cr_has "BRIEF short row shows n.d. reason" "$RUN_DIR/BRIEF.md" 'n\.d\.\（不宜解读'
 cr_run bash "$ctl" brief "$RUN_ID"
 cr_out "brief reprint still names 不宜解读" '不宜解读'
+
+# ---- run G: the active window has fewer than two usable peers: BRIEF 必须知道 says so (render + brief 只读）
+seed with
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my $ts="2026-12-09T00:00:00Z";
+    facts_upsert($ARGV[0],
+        ["valuation_peer_flow_n", 1, "-", "测算", "-", $ts, $ts, "inputs: peer fees/revenue multiples"]);
+    reseal($ARGV[0]);
+' "$RUN_DIR"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "a thin peer sample still lets --done pass when BRIEF discloses it" 0
+cr_has "BRIEF 必须知道 names the sample shortfall" "$RUN_DIR/BRIEF.md" '同业费用/收入有效样本不足（n=1）'
+cr_run bash "$ctl" brief "$RUN_ID"
+cr_out "brief reprint still names the sample shortfall" '同业费用/收入有效样本不足（n=1）'
+
+# ---- run H: an execution card whose entry zone tops out above the target price is refused until it is consistent
+seed with
+cr_run bash "$ctl" execution "$RUN_ID" set --thesis t01 --entry "70-80" --entry-facts price --stop 45 --stop-facts price --recheck e01
+cr_rc "an entry zone above the target price is registered" 0
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "the gate refuses an entry zone above the target price" 3
+cr_out "the refusal names the entry top and the target price" '^GATE: 执行卡入场区上沿 80 高于目标价 66'
+cr_run bash "$ctl" execution "$RUN_ID" set --thesis t01 --entry "50-52" --entry-facts price --stop 45 --stop-facts price --recheck e01
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "the gate passes once the entry zone sits at or below the target price" 0
