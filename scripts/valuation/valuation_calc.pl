@@ -167,11 +167,14 @@ sub subject_flow_as_of { # <fact map> <fees_30d|…> -> best as_of for the subje
         push @keys, $alt;
     }
     for my $k (@keys) {
+        my $r = $fm->{$k} or next;
+        next if ($r->[1] // '') eq 'n.d.'; # a row without a value has no window end
         my $a = fact_as_of($fm, $k);
         return $a if defined $a;
     }
-    my $scope = table_get($run, 'scope.tsv', 'as_of');
-    return ($scope && $scope ne '-') ? $scope : undef;
+    # the scope's as_of is when the run started, not the end of any flow window: without a subject
+    # flow value there is nothing a peer's series can be stale against
+    return undef;
 }
 
 sub peer_metric_stale_p { # <fact map> <peer id> <denom key e.g. fees_30d> -> 1 when peer as_of is too old
@@ -731,7 +734,9 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     my $ar = annualized(fnum($fm, $revenue), $days);
     my $tvl = fnum($fm, 'tvl');
 
-    # peers with a usable fees or revenue multiple in this window (the gate refuses n < 2);
+    # peers with a usable fees or revenue multiple in this window (outlier detection needs ≥3, so
+    # fewer than two usable peers is not a comps set: no relative method is computed, the rows stay
+    # in the ledger as n.d. with that reason, and the stage ends without a rating);
     # a peer whose only usable flow legs are stale does not count
     my $peer_flow_n = 0;
     my @stale_flow;
@@ -750,6 +755,8 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     push @rows, ['valuation_peer_flow_n', $peer_flow_n, '-', '测算', '-', $NOW, $NOW,
                  'inputs: peer fees/revenue multiples'
                  . (@stale_flow ? '；剔除陈旧: ' . join(',', @stale_flow) : '')];
+    my $thin = $peer_flow_n < 2;
+    my $thin_why = "源不可用（同业费用/收入有效样本不足，n=$peer_flow_n）";
 
     my $leg_build = sub { # <fdv?> -> (\@caps, \@names, \@missing_labels)
         my ($fdv) = @_;
@@ -770,7 +777,10 @@ sub compute { # -> everything one calc pass books and the gate re-derives
 
     my ($caps1, $names1, $miss_legs1) = $leg_build->(0);
     my ($tp1, $tp1_why, $method1_n) = (undef, undef, scalar @$caps1);
-    if (!defined $S) {
+    if ($thin) {
+        $tp1_why = $thin_why;
+    }
+    elsif (!defined $S) {
         $tp1_why = '源不可用（缺：supply_12m）';
     }
     elsif ($method1_n < 1) {
@@ -788,7 +798,10 @@ sub compute { # -> everything one calc pass books and the gate re-derives
 
     my ($caps1f, $names1f, $miss_legs1f) = $leg_build->(1);
     my ($tp1f, $tp1f_why, $method1f_n) = (undef, undef, scalar @$caps1f);
-    if (!defined $S) {
+    if ($thin) {
+        $tp1f_why = $thin_why;
+    }
+    elsif (!defined $S) {
         $tp1f_why = '源不可用（缺：supply_12m）';
     }
     elsif ($method1f_n < 1) {
@@ -812,7 +825,10 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     push @missing2, $revenue unless defined $ar;
     my ($tp2, $tp2_why);
     my $no_path = !@missing2 ? holder_path_missing_reason($HS) : undef;
-    if (@missing2) {
+    if ($thin) {
+        $tp2_why = $thin_why;
+    }
+    elsif (@missing2) {
         $tp2_why = '源不可用（缺：' . join(',', @missing2) . '）';
     }
     elsif (defined $no_path) {
@@ -845,7 +861,7 @@ sub compute { # -> everything one calc pass books and the gate re-derives
         $marker = '只有第 ' . (defined $tp1 ? 1 : 2) . ' 法有结果';
     }
     else {
-        $target_why = '源不可用（缺：tp_method1,tp_method2）';
+        $target_why = $thin ? "$thin_why：两法均无结果" : '源不可用（缺：tp_method1,tp_method2）';
     }
     if (defined $target) {
         push @rows, ['tp_target', fmt($target), 'USD', '测算', '-', $NOW, $NOW,
@@ -870,7 +886,7 @@ sub compute { # -> everything one calc pass books and the gate re-derives
         my @m;
         push @m, 'tp_method1' unless defined $tp1;
         push @m, 'tp_method2' unless defined $tp2;
-        $div_why = '源不可用（缺：' . join(',', @m) . '）';
+        $div_why = $thin ? $thin_why : '源不可用（缺：' . join(',', @m) . '）';
     }
     push @rows, defined $div
         ? ['tp_divergence', fmt($div), '%', '测算', '-', $NOW, $NOW, 'inputs: tp_method1,tp_method2']
@@ -909,9 +925,10 @@ sub compute { # -> everything one calc pass books and the gate re-derives
         : ['upside_base', 'n.d.', '%', '测算', '-', $NOW, $NOW, $up_why];
 
     # short rating only — band legend is a fixed script line / report table row, not embedded here
-    my $band = !defined $up ? '无法评级（两法都没有结果）'
+    my $band = !defined $up
+        ? ($thin ? "无法评级（同业费用/收入有效样本不足，n=$peer_flow_n）" : '无法评级（两法都没有结果）')
         : $up > 15 ? '买入' : $up >= 5 ? '增持' : $up >= -5 ? '中性' : '减持';
-    my $content = $band eq '无法评级（两法都没有结果）'
+    my $content = !defined $up
         ? $band
         : "$band（目标空间 " . fmt($up) . "%）";
 
@@ -1109,7 +1126,7 @@ if ($action eq 'calc') {
     # other current judgment row; only a superseded one names its successor.
     my ($vid) = judgments_append($run, ['rating', '-', $c->{content}, 'upside_base',
                                         defined $c->{up} ? fmt($c->{up}) : '-', '12 个月后', '-',
-                                        'docs/SPEC.md:77', '-', 'tp_base;price', '-', $NOW]);
+                                        'references/valuation.md', '-', 'tp_base;price', '-', $NOW]);
     for my $r (@cur_ratings) { # a recalculation supersedes the rating row before it
         judgments_set_state($run, $r->[0], "已被 $vid 取代");
     }
@@ -1217,14 +1234,6 @@ if ($action eq 'gate') {
         for my $b (@{ $c->{miss_sp} }) { # one line a scenario, the command names that scenario's id
             push @problems, "这些情景还没有路标：$b：signpost $run_id add --scenario $b"
                 . ' --observe "<观测量>" --threshold "<阈值>" --at "<时点>"';
-        }
-        # effective peer sample for fee/revenue multiples of the active window: n < 2 refuses
-        # (outlier detection already needs ≥3; a single usable peer is not a comps set)
-        if (($c->{peer_flow_n} // 0) < 2) {
-            push @problems, "当前窗口同业费用/收入倍数有效样本不足（n=$c->{peer_flow_n}）："
-                . "先 peer $run_id add --coingecko <id> --llama <协议标识> --basis \"<依据>\" 再登记同业，"
-                . "或（仅当 365d 同业不足时）改用更短窗口 valuation $run_id --window 30d|90d"
-                . "（BRIEF 将标被迫短窗）";
         }
         if (my $rm = ruling_prose_mismatch($c->{ruling}, $c)) {
             push @problems, $rm;

@@ -170,8 +170,14 @@ cr_run bash "$ctl" signpost "$RUN_ID" add --scenario b03 --observe "费用" --th
 cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
 cr_rc "thin-peer calc still exits 0" 0
 cr_run bash "$ctl" valuation "$RUN_ID" --done
-cr_rc "thin-peer gate exits 3" 3
-cr_out "thin-peer gate names the sample shortfall" '^GATE: 当前窗口同业费用/收入倍数有效样本不足（n=1）'
+cr_rc "thin-peer gate passes: no rating is a result, not a refusal" 0
+cr_eq "thin-peer method 1 is n.d." "n.d." "$(fcol tp_method1 2)"
+cr_eq "thin-peer method 1 notes the sample shortfall" "源不可用（同业费用/收入有效样本不足，n=1）" "$(fcol tp_method1 8)"
+cr_eq "thin-peer method 2 is n.d." "n.d." "$(fcol tp_method2 2)"
+cr_eq "thin-peer method 2 notes the sample shortfall" "源不可用（同业费用/收入有效样本不足，n=1）" "$(fcol tp_method2 8)"
+cr_eq "thin-peer target price is n.d." "n.d." "$(fcol tp_target 2)"
+cr_eq "thin-peer rating says 无法评级 with the sample reason" "无法评级（同业费用/收入有效样本不足，n=1）" \
+    "$(awk -F'\t' '$2 == "rating" && $12 == "-" { print $4; exit }' "$RUN_DIR/judgments.tsv")"
 
 # ---- supply_12m=260M with circ≈50M: valuation --done hard GATE (belt-and-suspenders)
 # Seed the extreme assumption via Ledger so assumption add's [1/3,3] refuse is bypassed.
@@ -453,6 +459,44 @@ cr_rc "stale-peer calc exits 0" 0
 cr_eq "stale p03 excluded: fees median is 10.5 not 10" "10.5" "$(fcol peer_median_mult_fees)"
 cr_has "fees median notes 剔除陈旧 p03" "$RUN_DIR/facts.tsv" 'peer_median_mult_fees.*剔除陈旧: p03'
 cr_has "p03 mult row notes 序列陈旧" "$RUN_DIR/facts.tsv" 'p03_mult_fees.*序列陈旧，未进中位'
+
+# ---- a subject without fees or revenue: its n.d. rows carry the fetch time, which is no window end, so
+# peers are not judged stale against it. p01: 730/(6*365/30) = 10; p02: 1606/146 = 11; median = 10.5
+cr_run bash "$ctl" init "估值闸门主体无流量" --asset HYPE
+cr_rc "no-flow subject init exits 0" 0
+RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"; RUN_DIR="$home/$RUN_ID"
+now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; old="$(date -u -v-30d +%Y-%m-%dT%H:%M:%SZ)"
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert peers_append state_set table_upsert reseal);
+    my ($run, $now, $old) = @ARGV;
+    my @rows = (
+        ["p01_market_cap", 730, "USD", "CoinGecko", "-", $old, $now, ""],
+        ["p01_fdv", 1095, "USD", "CoinGecko", "-", $old, $now, ""],
+        ["p01_tvl", 73, "USD", "DefiLlama", "-", $old, $now, ""],
+        ["p01_fees_30d", 6, "USD", "DefiLlama", "-", $old, $now, ""],
+        ["p01_revenue_30d", 12, "USD", "DefiLlama", "-", $old, $now, ""],
+        ["p02_market_cap", 1606, "USD", "CoinGecko", "-", $old, $now, ""],
+        ["p02_fdv", 2409, "USD", "CoinGecko", "-", $old, $now, ""],
+        ["p02_tvl", 146, "USD", "DefiLlama", "-", $old, $now, ""],
+        ["p02_fees_30d", 12, "USD", "DefiLlama", "-", $old, $now, ""],
+        ["p02_revenue_30d", 24, "USD", "DefiLlama", "-", $old, $now, ""],
+        ["price", 10, "USD", "测算", "-", $now, $now, "inputs: price_binance"],
+        ["market_cap", 1000, "USD", "CoinGecko", "-", $now, $now, ""],
+        ["fdv", 1500, "USD", "CoinGecko", "-", $now, $now, ""],
+        ["tvl", 250, "USD", "DefiLlama", "-", $now, $now, ""],
+        ["fees_30d", "n.d.", "USD", "DefiLlama", "-", $now, $now, "源不可用（端点无费用序列）"],
+        ["revenue_30d", "n.d.", "USD", "DefiLlama", "-", $now, $now, "源不可用（端点无收入序列）"],
+    );
+    facts_upsert($run, @rows);
+    peers_append($run, ["peera","peer-a","同赛道"], ["peerb","peer-b","同赛道"]);
+    table_upsert($run, "scope.tsv", ["as_of", $now, "范围确认时刻（UTC）"]);
+    state_set($run, $_, "done") for qw(scope market fundamentals thesis);
+    reseal($run);
+' "$RUN_DIR" "$now" "$old"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
+cr_rc "no-flow subject calc exits 0" 0
+cr_eq "peers are not stale against the subject's fetch time: fees median is 10.5" "10.5" "$(fcol peer_median_mult_fees)"
+cr_eq "no peer is excluded as stale" 0 "$(grep -c '剔除陈旧' "$RUN_DIR/facts.tsv" || true)"
 
 # ---- unlocks claim + supply_12m ≈ circ_supply → GATE
 cr_run bash "$ctl" init "估值闸门解锁与供给脱节" --asset HYPE

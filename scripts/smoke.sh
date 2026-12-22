@@ -150,6 +150,13 @@ valuation_registered() {
         step signpost "$run_id" add --scenario "$b" --observe "日费用" --threshold "低于冒烟阈值" --at "下个季度"
     done
     step valuation "$run_id" # the gate refuses registrations that were not recalculated
+    # fewer than two usable peers in the default window: book the short window the discipline allows
+    # (references/valuation.md 短窗纪律) so the run is exercised with a rating, not with 无法评级
+    local n
+    n="$(awk -F'\t' '$1 == "valuation_peer_flow_n" && $2 ~ /^[0-9]+$/ { print $2; exit }' "$home/$run_id/facts.tsv" 2>/dev/null || true)"
+    if [[ -n "$n" && "$n" -lt 2 ]]; then
+        step valuation "$run_id" --window 90d
+    fi
 }
 risks_registered() {
     local c
