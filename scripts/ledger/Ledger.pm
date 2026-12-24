@@ -17,6 +17,7 @@ our @EXPORT_OK = qw(
     peers_rows peers_append
     risks_rows risks_write sources_rows sources_append
     utc_now utc_from_epoch
+    numbers_in_prose orphan_text_numbers
 );
 
 sub read_tsv { # <path> -> ([fields], ...); a missing file is an empty table (an empty list, so that a
@@ -414,6 +415,43 @@ sub sources_append { # <run dir> [row of 6 fields (tier, publisher, document, pu
     }
     write_atomic("$run/sources.tsv", join('', map { join("\t", @$_) . "\n" } @rows)) if @ids;
     return @ids;
+}
+
+my %NUM_UNIT_SCALE = ('亿美元' => 1e8, '万美元' => 1e4, '亿枚' => 1e8, '万枚' => 1e4,
+                      '亿' => 1e8, '万' => 1e4, '美元' => 1, '枚' => 1, '%' => 1, '倍' => 1);
+
+sub numbers_in_prose { # <text> -> list of base-unit numeric candidates (both raw and scale-expanded)
+    my ($text) = @_;
+    my @out;
+    return @out unless defined $text;
+    while ($text =~ /([0-9]+(?:\.[0-9]+)?)\s*(亿美元|万美元|亿枚|万枚|美元|枚|%|倍|亿|万)?/g) {
+        my ($v, $u) = ($1 + 0, $2 // '');
+        push @out, $v;
+        my $sc = $NUM_UNIT_SCALE{$u} // 1;
+        push @out, $v * $sc if $sc != 1;
+    }
+    return @out;
+}
+
+sub orphan_text_numbers { # <text> <pool arrayref of base numbers> -> list of unmatched "num unit" strings
+    # Only quantities carrying an explicit unit are checked (bare counters like 第 1 法 are not figures).
+    # A whole passage tagged [推断] states an analyst inference rather than a quoted figure.
+    my ($text, $pool) = @_;
+    return () unless defined $text && $text !~ /\[推断\]/;
+    my @bad;
+    while ($text =~ /([0-9]+(?:\.[0-9]+)?)\s*(亿美元|万美元|亿枚|万枚|美元|枚|亿|万|%|倍)/g) {
+        my ($w, $u) = ($1, $2);
+        my $sc = $NUM_UNIT_SCALE{$u} // 1;
+        my $dec = ($w =~ /\.([0-9]+)\z/) ? length($1) : 0;
+        my $ok = 0;
+        for my $p (@$pool) {
+            next unless defined $p;
+            my $r = sprintf('%.*f', $dec, $p / $sc) + 0;
+            if (abs($r - ($w + 0)) <= 1e-9) { $ok = 1; last }
+        }
+        push @bad, "$w$u" unless $ok;
+    }
+    return @bad;
 }
 
 1;

@@ -230,3 +230,81 @@ cr_out "help lists verify" 'crypto_research_ctl\.sh verify '
 cr_out "help lists thesis" 'crypto_research_ctl\.sh thesis '
 cr_out "help lists signpost" 'crypto_research_ctl\.sh signpost '
 cr_out "help lists catalyst" 'crypto_research_ctl\.sh catalyst '
+
+# ---- thesis text numbers, signpost format, and precise self+unchecked citation gate (r034/r035 lessons)
+# Run 1: registration-time refusals and positives
+cr_run bash "$ctl" init "论点数字与路标闸" --asset HYPE
+cr_rc "numgate init exits 0" 0
+RID1="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+RD1="$home/$RID1"
+perl -I"$CR_ROOT/scripts/ledger" -MLedger=facts_upsert,claims_append,state_set,reseal -e '
+    my ($r) = @ARGV;
+    facts_upsert($r, ["circ_supply", 1580635, "枚", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""]);
+    claims_append($r, ["inflation", "供应存在持续增发", "https://example.test/supply", "-", "未核验"]);
+    claims_append($r, ["value_capture", "协议年费用约 50 万美元", "https://example.test/fees", "-", "未核验"]);
+    open my $h, "+<", "$r/claims.tsv" or die $!; local $/; my $txt = <$h>; seek $h, 0, 0;
+    my @l = split /\n/, $txt;
+    my @c1 = split /\t/, $l[0]; $c1[5] = "已确认"; $c1[7] = "ok"; $c1[8] = "attested"; $l[0] = join("\t", @c1);
+    my @c2 = split /\t/, $l[1]; $c2[5] = "已确认"; $c2[7] = "ok"; $c2[8] = "attested"; $l[1] = join("\t", @c2);
+    print {$h} join("\n", @l) . "\n"; close $h;
+    state_set($r, $_, "done") for qw(scope market fundamentals);
+    reseal($r);
+' "$RD1"
+s1="$(cat "$RD1/seal")"
+cr_run bash "$ctl" thesis "$RID1" add --text "VVV 代币通胀率经核验：年化约 6.22%，确认有大额解锁预期" --claims c01
+cr_rc "thesis add refuses an orphan percentage not in cited claim or facts (6.22%)" 1
+cr_out "orphan-number refusal names 6.22 and how to fix" '6\.22'
+cr_eq "refused orphan-number thesis wrote nothing" "$s1" "$(cat "$RD1/seal")"
+cr_run bash "$ctl" thesis "$RID1" add --text "[推断] 年化通胀率或达 6.22%" --claims c01
+cr_rc "thesis marked [推断] may carry derived numbers" 0
+cr_run bash "$ctl" thesis "$RID1" add --text "流通约 158 万枚" --facts circ_supply
+cr_rc "cited fact value matches written number under 万 scale (158万≈158.0635万)" 0
+cr_run bash "$ctl" thesis "$RID1" add --text "年费用 50 万美元口径已核" --claims c02
+cr_rc "number present in cited claim text is accepted" 0
+
+cr_run bash "$ctl" thesis "$RID1" add --text "供应稀释论" --claims c01
+cr_rc "fourth thesis registers for signpost tests" 0
+t_last="$(perl -I"$CR_ROOT/scripts/ledger" -MLedger=judgments_rows -e 'my @t = grep { $_->[1] eq "thesis" } judgments_rows($ARGV[0]); print $t[-1][0]' "$RD1")"
+cr_run bash "$ctl" signpost "$RID1" add --thesis "$t_last" --observe "日费用" --threshold "低于预算阈值" --at "2027-03-31"
+cr_rc "signpost refuses a threshold with no number" 1
+cr_run bash "$ctl" signpost "$RID1" add --thesis "$t_last" --observe "日费用" --threshold "低于 100 万美元" --at "下个季度"
+cr_rc "signpost refuses unanchored 下个季度 timing" 1
+cr_run bash "$ctl" signpost "$RID1" add --thesis "$t_last" --observe "日费用" --threshold "低于 100 万美元" --at "2027-03-31"
+cr_rc "signpost with numeric threshold and concrete date passes" 0
+
+# Run 2: self+unchecked confirmed claim cannot be a thesis's effective support; attested+unchecked can
+cr_run bash "$ctl" init "self 与 attested 未核对引句边界" --asset HYPE
+cr_rc "selfgate init exits 0" 0
+RID2="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+RD2="$home/$RID2"
+perl -I"$CR_ROOT/scripts/ledger" -MLedger=claims_append,state_set,reseal -e '
+    my ($r) = @ARGV;
+    claims_append($r,
+        ["inflation", "供应存在持续增发", "https://a.example/1", "-", "未核验"],
+        ["value_capture", "协议年费用约 50 万美元", "https://b.example/2", "-", "未核验"]);
+    open my $h, "+<", "$r/claims.tsv" or die $!; local $/; my $txt = <$h>; seek $h, 0, 0;
+    my @l = split /\n/, $txt;
+    my @c1 = split /\t/, $l[0]; @c1[5,6,7,8,9] = ("已确认", "research:x/c01", "unchecked", "self", "引句未核对"); $l[0] = join("\t", @c1);
+    my @c2 = split /\t/, $l[1]; @c2[5,6,7,8,9] = ("已确认", "research:x/c02", "unchecked", "attested", "引句未核对"); $l[1] = join("\t", @c2);
+    print {$h} join("\n", @l) . "\n"; close $h;
+    state_set($r, $_, "done") for qw(scope market fundamentals);
+    state_set($r, "thesis_verify", "ok");
+    reseal($r);
+' "$RD2"
+cr_run bash "$ctl" thesis "$RID2" add --text "仅靠自查且引句未核对支撑的论点" --claims c01
+cr_rc "self-only thesis registers (gate judges support)" 0
+cr_run bash "$ctl" signpost "$RID2" add --thesis t01 --observe "供应" --threshold "高于 10%" --at "2027-03-31"
+cr_rc "signpost for self-only thesis registers" 0
+cr_run bash "$ctl" thesis "$RID2" --done
+cr_rc "thesis --done rejects a thesis supported only by self+unchecked confirmed claims" 3
+cr_out "thesis gate names t01 and the self/quote-unchecked cause" 't01.*(self|引句未核对)'
+cr_run bash "$ctl" thesis "$RID2" add --text "协议年费用 50 万美元" --claims c02
+cr_rc "attested thesis registers" 0
+cr_run bash "$ctl" signpost "$RID2" add --thesis t02 --observe "费用" --threshold "低于 40 万美元" --at "2027-03-31"
+cr_rc "attested thesis signpost registers" 0
+cr_run bash "$ctl" thesis "$RID2" --done
+cr_rc "self-only t01 still blocks the gate while t02 also exists" 3
+cr_run bash "$ctl" thesis "$RID2" drop --thesis t01 --reason "换成独立核验支撑"
+cr_rc "dropping the self-only thesis exits 0" 0
+cr_run bash "$ctl" thesis "$RID2" --done
+cr_rc "attested+unchecked c02 remains valid support so gate now passes" 0

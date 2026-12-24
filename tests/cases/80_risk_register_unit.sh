@@ -256,3 +256,18 @@ cr_eq "sources prints the table as the ledger holds it" "$(cat "$RUN_DIR/sources
 # ---- the perl layer on its own still refuses a finding after 风险完成
 cr_run bash "$CR_ROOT/scripts/risk/risk.sh" "$A_DIR" add --category regulatory --text "事后改的" --source "https://docs.example/x" --severity low --thesis t02
 cr_rc "the perl layer alone refuses a finding after 风险完成" 3
+
+# ---- risk finding text numbers must come from ledger facts or claim texts (r035 2080万 phantom volume)
+seed "1.234"
+perl -I"$CR_ROOT/scripts/ledger" -MLedger=facts_upsert,reseal -e '
+    my ($r) = @ARGV;
+    facts_upsert($r, ["volume_24h", "n.d.", "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "源不可用（HTTP 429）"]);
+    reseal($r);
+' "$RUN_DIR"
+rsk_before="$(cat "$RUN_DIR/risks.tsv" 2>/dev/null || true; cat "$RUN_DIR/seal")"
+cr_run bash "$ctl" risk "$RUN_ID" add --category liquidity --text "日交易额仅 2080 万美元，流动性脆弱" --source "https://example.test/r" --severity medium --thesis t01
+cr_rc "risk add refuses an orphan 2080 万美元 when volume_24h is n.d. and no claim says 2080" 1
+cr_out "risk number refusal names the orphan figure 2080" '2080'
+cr_eq "refused risk finding wrote nothing to ledger" "$rsk_before" "$(cat "$RUN_DIR/risks.tsv" 2>/dev/null || true; cat "$RUN_DIR/seal")"
+cr_run bash "$ctl" risk "$RUN_ID" add --category liquidity --text "[推断] 成交额可能不足 2000 万美元" --source "https://example.test/r" --severity medium --thesis t01
+cr_rc "risk finding explicitly marked [推断] is exempt as an analyst estimate" 0

@@ -124,7 +124,8 @@ claims_registered() {
 }
 thesis_registered() {
     step thesis "$run_id" add --text "冒烟固定论点：只用来验证流水线连通，不是投资观点" --claims "$c_inf,$c_vc"
-    step signpost "$run_id" add --thesis t01 --observe "日费用" --threshold "低于冒烟阈值" --at "下个季度"
+    # signpost hard gates require a numeric threshold and a concrete date or recurring schedule (not 下个季度)
+    step signpost "$run_id" add --thesis t01 --observe "日费用" --threshold "低于 100 万美元" --at "每月 5 日公布后"
     step catalyst "$run_id" add --date 2030-01-01 --source "$NOTE" --text "冒烟固定催化" --impact low
 }
 valuation_registered() {
@@ -147,7 +148,7 @@ valuation_registered() {
     step scenario "$run_id" add --name base --text "冒烟固定情景：延续现状" --revenue 1 --multiple 1 --facts price
     step scenario "$run_id" add --name bull --text "冒烟固定情景：收入与倍数都升两成" --revenue 1.2 --multiple 1.2 --facts price
     for b in b01 b02 b03; do
-        step signpost "$run_id" add --scenario "$b" --observe "日费用" --threshold "低于冒烟阈值" --at "下个季度"
+        step signpost "$run_id" add --scenario "$b" --observe "日费用" --threshold "低于 100 万美元" --at "每月 5 日公布后"
     done
     step valuation "$run_id" # the gate refuses registrations that were not recalculated
     # fewer than two usable peers in the default window: book the short window the discipline allows
@@ -174,7 +175,13 @@ report_registered() {
     step narrative "$run_id" set --chapter 5 --text "估值与目标价（冒烟固定文字）：目标价 {{facts:tp_target}}。"
     step narrative "$run_id" set --chapter 6 --text "情景与路标（冒烟固定文字）：{{judgments:b01}}"
     step narrative "$run_id" set --chapter 7 --text "风险扫描（冒烟固定文字）：beta {{facts:beta_90d}}。"
-    step execution "$run_id" set --thesis t01 --entry "1-2" --entry-facts price --stop 0.5 --stop-facts price --recheck s01
+    # exe set refuses a card when tp_target is n.d. (无法评级); chapter 8 then renders （尚未登记执行卡）.
+    local tp
+    tp="$(awk -F'\t' '$1 == "tp_target" { print $2; exit }' "$home/$run_id/facts.tsv" 2>/dev/null || true)"
+    case "$tp" in
+        ''|n.d.) ;;
+        *) step execution "$run_id" set --thesis t01 --entry "1-2" --entry-facts price --stop 0.5 --stop-facts price --recheck s01 ;;
+    esac
 }
 supply() { # <subcommand> [its first option]: the canned content a stage needs, registered once, before its command runs
     case "$1" in

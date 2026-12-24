@@ -13,7 +13,8 @@
 # Exit: 0 ok | 1 refused | 2 usage | 3 gate not met.
 use strict;
 use warnings;
-use Ledger qw(claims_rows facts_rows state_get state_set judgments_rows judgments_append judgments_set_state reseal utc_now);
+use Ledger qw(claims_rows facts_rows state_get state_set judgments_rows judgments_append judgments_set_state reseal utc_now
+              numbers_in_prose orphan_text_numbers);
 
 my $GATE_BEFORE_THESIS = '论点阶段还没完成：估值接在论点之后（next 会给出命令）';
 my $GATE_VALUATION_DONE = '估值阶段已完成，账本不再改写；要改估值，另起一个新运行';
@@ -82,6 +83,20 @@ if ($action eq 'add') {
             push @refs, $item;
         }
     }
+    # Quantitative claims in a thesis must trace to the claims it cites or the facts it cites via --facts;
+    # numbers borrowed from refuted votes or thin air (r035 6.22%) are refused at the door.
+    my @pool;
+    for my $fr (facts_rows($run)) {
+        next unless $facts eq '' ? 0 : grep { $_ eq $fr->[0] } split /,/, $facts;
+        push @pool, $fr->[1] + 0 if defined $fr->[1] && $fr->[1] =~ /\A-?[0-9]+(?:\.[0-9]+)?\z/;
+    }
+    for my $cr (claims_rows($run)) {
+        next unless $claims eq '' ? 0 : grep { $_ eq $cr->[0] } split /,/, $claims;
+        push @pool, numbers_in_prose($cr->[2] // '');
+    }
+    my @orph = orphan_text_numbers($text, \@pool);
+    refuse('论点里的数字在引用的主张原文与 --facts 事实值里找不到：' . join('、', @orph)
+        . '（改法：把承载该数字的事实加进 --facts 或改引含该数字的主张；确属推算值时在论点开头标 [推断]）') if @orph;
     my ($id) = judgments_append($run, ['thesis', '-', $text, '-', '-', '-', '-', '-', '-',
                                        join(';', @refs), '-', utc_now()]);
     reseal($run);
@@ -115,6 +130,9 @@ if ($action eq 'signpost') {
         refuse("路标的 $pair->[0]（观测量、阈值、时点）缺一不可，且不能带制表符/换行")
             if $pair->[1] eq '' || has_break($pair->[1]);
     }
+    refuse('路标阈值必须含具体数字（不能写「低于预算阈值」这类无数字表述）') unless $threshold =~ /[0-9]/;
+    refuse('路标时点不能写「下个季度/下个月/下周」这类无锚点相对时间；写具体日期（YYYY-MM-DD）或固定节奏（如 每月 5 日）')
+        if $at =~ /\A\s*下个(?:季度|月|周|半年)\s*\z/ || $at =~ /\A\s*(?:待定|TBD|以后)\s*\z/i;
     if ($scenario ne '') {
         # a scenario signpost belongs to the valuation stage: it obeys the valuation stage's gates,
         # and the scenario it names must exist and must not have been superseded
@@ -193,14 +211,30 @@ if ($action eq 'gate') {
         push @problems, '这些论点还没有路标（观测量、阈值、时点三件套缺一不可）：' . join(', ', map { $_->[0] } @no_sp)
             if @no_sp;
         if ($tv eq 'ok' || $tv eq 'ok（非独立）') {
-            my %confirmed = map { $_->[0] => 1 } grep { ( $_->[5] // '' ) eq '已确认' } claims_rows($run);
-            my @unsupported;
+            # A claim confirmed only by self-check with an unchecked quote (self + unchecked) is not
+            # effective support; independently attested claims (even with static-HTML unchecked quotes)
+            # remain valid (r034 DefiLlama methodology case).
+            my (@conf_rows) = grep { ( $_->[5] // '' ) eq '已确认' } claims_rows($run);
+            my %su_claim = map { $_->[0] => 1 } grep {
+                ($_->[8] // '') eq 'self' && ($_->[7] // '') eq 'unchecked'
+            } @conf_rows;
+            my %confirmed = map { $_->[0] => 1 } grep { !$su_claim{$_->[0]} } @conf_rows;
+            my (@unsupported, @su_thesis);
             for my $t (@active) {
                 my @cited = grep { /\Ac[0-9]{2}\z/ } split /;/, ( $t->[10] // '' );
-                push @unsupported, $t->[0] unless grep { $confirmed{$_} } @cited;
+                if (!grep { $confirmed{$_} } @cited) {
+                    push @unsupported, $t->[0];
+                    push @su_thesis, $t->[0] if grep { $su_claim{$_} } @cited;
+                }
             }
-            push @problems, '这些论点只引用未核验的主张，没有一条已确认的支撑：' . join(', ', @unsupported)
-                if @unsupported;
+            if (@unsupported && @su_thesis) {
+                push @problems, '论点 ' . join(', ', @unsupported)
+                    . ' 没有一条已确认的支撑（其中 ' . join(', ', @su_thesis)
+                    . ' 只引用未核验或 self 自查且引句未核对（self + unchecked）的主张，须换用 attested 或引句核对 ok 的主张）';
+            }
+            elsif (@unsupported) {
+                push @problems, '这些论点只引用未核验的主张，没有一条已确认的支撑：' . join(', ', @unsupported);
+            }
         }
     }
 
