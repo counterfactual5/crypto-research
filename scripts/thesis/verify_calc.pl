@@ -143,7 +143,7 @@ if (!@export_rows) {
     state_set($run, 'thesis_verify_disputes', '-');
     reseal($run);
     print "核验未完成：research 轻档已初始化（或导出为空），还没有已确认主张\n";
-    print "下一步：在轻档里完成检索 / 抓取 / 派发两名核验者（RESEARCH_VOTER=dN），再执行\n";
+    print "下一步：在轻档 research/ 里完成检索 / 抓取，先 verify plan 预留派发 id，再派两名核验者（RESEARCH_VOTER=dN），再执行\n";
     print "NEXT: bash scripts/crypto_research_ctl.sh verify $rid\n";
     exit 0;
 }

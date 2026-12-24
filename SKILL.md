@@ -16,6 +16,7 @@ description: 加密资产投研模式：对用户点名的代币或协议，由�
 5. **交付隔离**：过程输出（`WAVE:`、阶段日志、核验细节）留在驱动侧；完成后聊天**只贴** `BRIEF.md`（或 `brief` 标准输出），不复述十章。
 6. **编排**：`init` 之后按 `wave` 推进：读 `READY`/`PACKET`，打开 `references/waves/<id>.md`；本波齐了再 `wave`，直到 `WAVE: done`。
 7. **派工**：本波每个 READY 包各对应一个 worker，同一轮全部派齐后汇合。宿主能发起并行 worker（如 Task / Agent）时，同一轮并行派出；不能时，先在驱动侧计划里写一行降级原因（本线程按 READY 顺序逐包做完），再执行。Worker 只经本 ctl 写账本；同业只做短名单与薄取数，不对竞品跑完整投研。
+8. **锁**：同一运行同一时刻只跑一条 ctl。见到 `BUSY` 就原样重跑同一条命令，细节见 [orchestration.md](references/orchestration.md)。
 
 ## 启动与主循环
 

@@ -700,6 +700,7 @@ t7_rest() {
     text="$(cat "$CR_ROOT/references/thesis.md" 2>/dev/null)"
     check_re "T7 references/thesis.md 写了路标三件套" '观测量.*阈值.*时点' "$text"
     check_re "T7 references/thesis.md 写了核验走 research" 'research' "$text"
+    check_re "T7 references/thesis.md 写了核验前先 verify plan 预留派发 id" 'verify plan' "$text"
     check_re "T7 入口脚本的文件头写了替换 research 入口命令的环境变量" 'CRYPTO_RESEARCH_RESEARCH' "$(cat "$CR_ROOT/scripts/crypto_research_ctl.sh" 2>/dev/null)"
     out="$( cd "$CR_ROOT" && bash tests/run.sh 2>&1 )"; rc=$?
     if [[ "$rc" -eq 0 ]] && printf '%s\n' "$out" | grep -q '^pass 00_scaffold'; then

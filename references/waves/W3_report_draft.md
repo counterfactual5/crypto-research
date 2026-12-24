@@ -4,4 +4,5 @@
 **命令：** `narrative set --chapter <1-7> --text "…"`  
 **禁区：** 不手写数字；`--done` 须等风险 done（本包不跑 report --done）。  
 **验收：** 1–7 章有草稿即可；闸门在 W4。  
-**回报：** 已写章节号。
+**回报：** 已写章节号。  
+**锁：** ctl 若打印 `BUSY`，原样重跑同一条命令（见 `references/orchestration.md`）。
