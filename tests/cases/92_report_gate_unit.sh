@@ -530,3 +530,192 @@ cr_has "BRIEF horizon footnote says windows are not holding periods" "$RUN_DIR/B
     '表内其它窗口只作对照（窗口为业绩统计口径，非持有期）'
 cr_run bash "$ctl" report "$RUN_ID" --check
 cr_rc "run I --check passes after horizon header wording" 0
+
+# ---- brief is a gated script-rendered delivery: never a raw read of a possibly hand-written BRIEF.md
+seed with
+cr_run bash "$ctl" brief "$RUN_ID"
+cr_rc "brief before report --done refuses (report stage not done)" 3
+cr_out "brief before report --done names the report gate command" 'report .*--done'
+
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(claims_append judgments_append reseal);
+    my ($run) = @ARGV;
+    claims_append($run, ["burn", "回购销毁改为固定比例承诺", "https://docs.example/burn", "-", "未核验"]);
+    my ($tid) = judgments_append($run,
+        ["thesis", "-", "论点二：销毁机制扩张", "-", "-", "-", "-", "-", "-", "c01;c02", "-", "2026-12-09T00:00:00Z"]);
+    judgments_append($run,
+        ["signpost", $tid, "-", "年化销毁额", "超过 2000 万美元", "季度披露后", "-", "-", "-", $tid, "-", "2026-12-09T00:00:00Z"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "BRIEF anti-tamper fixture passes --done" 0
+cr_has "BRIEF fixture indeed cites unverified c02" "$RUN_DIR/BRIEF.md" '未独立核验：c02'
+cr_eq "BRIEF never prints a bare 核验：ok line while citing unverified claims" "0" \
+    "$(grep -cE '^- 核验：ok$' "$RUN_DIR/BRIEF.md" || true)"
+cr_has "BRIEF first verify bullet qualifies 核验：ok" "$RUN_DIR/BRIEF.md" '^- 核验：ok（'
+
+cp "$RUN_DIR/BRIEF.md" "$tmp/brief_clean.md"
+cr_run bash "$ctl" brief "$RUN_ID"
+cr_rc "clean script-rendered BRIEF is printable via ctl brief" 0
+
+# subtle single-number edit in BRIEF.md: hand-edited text must never be printed by ctl brief
+printf '%s\n' '手写补充：目标价 9999 美元。' >> "$RUN_DIR/BRIEF.md"
+cr_run bash "$ctl" brief "$RUN_ID"
+cr_rc "ctl brief refuses a BRIEF.md appended by hand" 3
+cr_out "ctl brief refusal names re-render mismatch" 'BRIEF.*不一致|不一致.*BRIEF'
+cr_no_out "ctl brief never prints the hand-written number 9999" '9999'
+
+# wholesale hand-written English BRIEF like r031
+printf '# VVV\nRating: BB, price target 9999\n' > "$RUN_DIR/BRIEF.md"
+cr_run bash "$ctl" brief "$RUN_ID"
+cr_rc "ctl brief refuses a wholesale hand-written BRIEF.md" 3
+cr_no_out "ctl brief never prints wholesale fake rating text" 'Rating: BB'
+
+# ---- scenario 隐含年化收入 annualizes by the active window length (30d x 365/30, 90d x 365/90)
+# Hand arithmetic:
+# 90d: revenue_90d = 900,000 USD -> annual = 900,000 * 365/90 = 3,650,000 (365.00 万美元/年);
+# bear x0.8 -> 2,920,000 (292.00 万); base x1 -> 365.00 万; bull x1.25 -> 4,562,500 (456.25 万).
+# 30d: revenue_30d = 300,000 USD -> annual = 300,000 * 365/30 = 3,650,000 (same 365.00 万 base).
+for w in 90d 30d; do
+    seed with
+    perl -I"$CR_ROOT/scripts/ledger" -e '
+        use Ledger qw(facts_upsert state_set reseal);
+        my ($run, $w) = @ARGV;
+        my $TS = "2026-12-09T00:00:00Z";
+        if ($w eq "90d") {
+            facts_upsert($run,
+                ["revenue_90d", 900000, "USD", "DefiLlama", "-", $TS, $TS, "fixture: 90d revenue"],
+                ["valuation_window_days", 90, "天", "测算", "-", $TS, $TS, "fixture"]);
+            state_set($run, "valuation_window", "90d");
+        } else {
+            facts_upsert($run,
+                ["revenue_30d", 300000, "USD", "DefiLlama", "-", $TS, $TS, "fixture: 30d revenue"],
+                ["valuation_window_days", 30, "天", "测算", "-", $TS, $TS, "fixture"]);
+            state_set($run, "valuation_window", "30d");
+        }
+        facts_upsert($run,
+            ["tp_method1", 66, "USD", "测算", "-", $TS, $TS, "inputs: mult_fees"],
+            ["tp_selected_method", 1, "-", "测算", "-", $TS, $TS, "inputs: tp_target"]);
+        reseal($run);
+    ' "$RUN_DIR" "$w"
+    cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
+    cr_run bash "$ctl" report "$RUN_ID" --done
+    cr_rc "report --done passes on $w annualization fixture" 0
+    cr_has "BRIEF $w bear implied annual revenue = 365万 * 0.8 = 292.00万" "$RUN_DIR/BRIEF.md" \
+        '\| 悲观 \| [^|]+ \| 292\.00 万美元/年 \|'
+    cr_has "BRIEF $w base implied annual revenue = 365.00万 (annualized, not window sum)" "$RUN_DIR/BRIEF.md" \
+        '\| 中性 \| 延续现状 \| 365\.00 万美元/年 \|'
+    cr_has "BRIEF $w bull implied annual revenue = 365万 * 1.25 = 456.25万" "$RUN_DIR/BRIEF.md" \
+        '\| 乐观 \| [^|]+ \| 456\.25 万美元/年 \|'
+    cr_has "BRIEF $w scaling base bullet shows annualized 365.00万" "$RUN_DIR/BRIEF.md" \
+        '默认窗 '"$w"' 年化收入 365\.00 万美元/年'
+    cr_run bash "$ctl" report "$RUN_ID" --check
+    cr_rc "$w fixture --check passes" 0
+done
+
+# ---- BRIEF and REPORT label peer-excluded and stale rows and both aggregate rows carry n
+seed with
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(peers_append facts_upsert reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    peers_append($run,
+        ["akash-network", "akash", "按量出售 GPU 算力租赁市场"],
+        ["render-network-bme", "render-network-bme", "RENDER 燃烧结算"],
+        ["morpheusai", "morpheusai", "费用腿记 stETH 存款收益而非推理扣费"]);
+    facts_upsert($run,
+        ["tp_method2", 82, "USD", "测算", "-", $TS, $TS, "inputs: revenue_1y"],
+        ["tp_selected_method", 1, "-", "测算", "-", $TS, $TS, "inputs: tp_target"],
+        ["p01_market_cap", 100, "USD", "CoinGecko", "-", $TS, $TS, ""],
+        ["p02_market_cap", 200, "USD", "CoinGecko", "-", $TS, $TS, ""],
+        ["p03_market_cap", 400, "USD", "CoinGecko", "-", $TS, $TS, ""],
+        ["p01_mult_fees", 10, "倍", "测算", "-", $TS, $TS, ""],
+        ["p02_mult_fees", 20, "倍", "测算", "-", $TS, $TS, ""],
+        ["p03_mult_fees", 40, "倍", "测算", "-", $TS, $TS, ""],
+        ["p01_mult_revenue", 20, "倍", "测算", "-", $TS, $TS, "inputs: x；序列陈旧，未进中位"],
+        ["p02_mult_revenue", 40, "倍", "测算", "-", $TS, $TS, ""],
+        ["p03_mult_revenue", 25, "倍", "测算", "-", $TS, $TS, ""],
+        ["peer_median_mult_fees", 45.3938, "倍", "测算", "-", $TS, $TS,
+         "inputs: p01_mult_fees,p02_mult_fees；同业 2 个（p01,p02）；离群: 无"],
+        ["peer_median_mult_revenue", 40, "倍", "测算", "-", $TS, $TS,
+         "inputs: p02_mult_revenue；同业 1 个（p02）；离群: 无"],
+        ["peer_excluded_p03", 1, "-", "测算", "-", $TS, $TS,
+         "exclude_reason=费用为质押收益而非推理扣费，与主体口径不可比"]);
+    reseal($run);
+' "$RUN_DIR"
+# fees aggregate (p03 excluded, p01+p02 in): mcsum=300, dsum=100/10+200/20=20 -> 300/20=15.0 (n=2).
+# revenue aggregate (p03 excluded and p01 stale on revenue): only p02 (mc 200, m 40 -> d 5) -> 40.0 (n=1).
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "report --done passes with excluded peer and stale leg disclosed" 0
+cr_has "BRIEF excluded p03 row tags fees cell 未入样" "$RUN_DIR/BRIEF.md" \
+    '\| MORPHEUSAI \| [^|]+ \| 40\.0 倍（未入样） \|'
+cr_has "BRIEF stale leg tags p01 revenue cell 陈旧未入样 only on that leg" "$RUN_DIR/BRIEF.md" \
+    '\| AKASH-NETWORK \| [^|]+ \| 10\.0 倍 \| 20\.0 倍（陈旧未入样） \|'
+cr_has "BRIEF 市值加权 fees cell excludes p03 (15.0 倍, n=2)" "$RUN_DIR/BRIEF.md" \
+    '^\| 市值加权 \| — \| 15\.0 倍（n=2） \| 40\.0 倍（n=1） \|'
+cr_has "BRIEF discloses p03 exclusion with verbatim reason" "$RUN_DIR/BRIEF.md" \
+    'p03.*费用为质押收益而非推理扣费，与主体口径不可比'
+cr_has "REPORT ch5 also discloses p03 exclusion reason" "$RUN_DIR/REPORT.md" \
+    'p03.*费用为质押收益而非推理扣费，与主体口径不可比'
+cr_run bash "$ctl" brief "$RUN_ID"
+cr_out "ctl brief prints the disclosed peer table" '未入样'
+
+# ---- primary window deviation warn fact surfaces a mandatory warning in 结论 and 必须知道
+seed with
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    facts_upsert($run,
+        ["valuation_primary_deviation", "warn", "-", "测算", "-", $TS, $TS,
+         "短窗 90d 同业倍数相对 365d 偏离过大：费用中位 80× / 10× ≈ 8.0（阈值 >5×）；365d 结构锚有效同业 n=1<2，不作硬 n.d.，目标价与评级不宜作强结论"],
+        ["revenue_1y", 10000000, "USD", "DefiLlama", "-", $TS, $TS, "fixture: annual revenue base"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "warn primary deviation still passes report --done when disclosed" 0
+cr_has "BRIEF 结论 or 必须知道 names primary deviation warning" "$RUN_DIR/BRIEF.md" \
+    '^- .*同业倍数.*偏离过大.*不宜作强结论'
+cr_eq "必须知道 section contains 不宜作强结论" "1" \
+    "$(awk '/^## 必须知道/{on=1;next} /^## /{on=0} on' "$RUN_DIR/BRIEF.md" | grep -c '不宜作强结论')"
+
+# hard n.d. primary deviation also renders cleanly and passes report --done
+seed with
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert judgments_append judgments_rows judgments_set_state reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    for my $r (judgments_rows($run)) {
+        next unless ($r->[1] // "") eq "rating" && ($r->[11] // "") eq "-";
+        judgments_set_state($run, $r->[0], "已被 v02 取代");
+    }
+    judgments_append($run,
+        ["rating", "-", "无法评级（两法都没有结果）", "upside_base", "-", "12 个月后", "-",
+         "references/valuation.md", "-", "tp_base;price", "-", $TS]);
+    my $why = "源不可用（主窗 90d 同业倍数偏离结构窗过大：费用中位 80× / 10× ≈ 8.0；阈值 >5×）";
+    facts_upsert($run,
+        ["valuation_primary_deviation", "n.d.", "-", "测算", "-", $TS, $TS, $why],
+        ["tp_target", "n.d.", "USD", "测算", "-", $TS, $TS, $why],
+        ["tp_base", "n.d.", "USD", "测算", "-", $TS, $TS, $why],
+        ["upside_base", "n.d.", "%", "测算", "-", $TS, $TS, $why],
+        ["tp_method1", "n.d.", "USD", "测算", "-", $TS, $TS, $why],
+        ["tp_method2", "n.d.", "USD", "测算", "-", $TS, $TS, $why],
+        ["tp_divergence", "n.d.", "%", "测算", "-", $TS, $TS, $why],
+        ["tp_bear", "n.d.", "USD", "测算", "-", $TS, $TS, $why],
+        ["tp_bull", "n.d.", "USD", "测算", "-", $TS, $TS, $why],
+        ["tp_selected_method", "n.d.", "-", "测算", "-", $TS, $TS, "源不可用（没有可采用的目标价）"],
+        ["revenue_1y", 10000000, "USD", "DefiLlama", "-", $TS, $TS, "fixture: annual revenue base"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：主结论按同业倍数偏离保护记为无法评级，估值口径与情景敏感性见下文说明。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "hard n.d. primary deviation fixture passes report --done" 0
+cr_has "hard n.d. BRIEF main conclusion says 无法评级 and 目标价 n.d." "$RUN_DIR/BRIEF.md" \
+    '^- 主结论（默认窗 .*）：无法评级 · 现价 .*· 目标价 n\.d\.'
+cr_has "hard n.d. BRIEF names 同业倍数偏离结构窗过大" "$RUN_DIR/BRIEF.md" '同业倍数偏离结构窗过大'
+cr_run bash "$ctl" brief "$RUN_ID"
+cr_rc "ctl brief prints clean hard n.d. BRIEF" 0
+cr_out "brief stdout carries 无法评级 main conclusion" '主结论（默认窗.*无法评级'

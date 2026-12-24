@@ -276,23 +276,61 @@ sub peer_display_name { # peers.tsv CoinGecko id -> short uppercase label for ta
     return uc($s);
 }
 
-sub peer_aggregate_mult { # <fees|revenue|tvl> -> aggregate sum(mcap)/sum(denominator) over valid peers
+sub peer_excluded_reason { # <$pid> -> verbatim exclude reason from facts row peer_excluded_<pid>, or ''
+    my ($pid) = @_;
+    my $r = $FACT{"peer_excluded_$pid"};
+    return '' unless $r && ($r->[1] // '') eq '1';
+    my $note = $r->[7] // '';
+    return $1 if $note =~ /exclude_reason=(.+)\z/s;
+    return $note;
+}
+
+sub peer_leg_stale { # <$pid> <$leg> -> 1 when this leg's booked multiple was flagged stale by valuation
+    my ($pid, $leg) = @_;
+    return 0 unless $leg eq 'fees' || $leg eq 'revenue';
+    my $r = $FACT{"${pid}_mult_$leg"};
+    return ($r && ($r->[7] // '') =~ /序列陈旧，未进中位/) ? 1 : 0;
+}
+
+sub peer_aggregate_mult { # <fees|revenue|tvl> -> ($value, $n) of sum(mcap)/sum(denominator) over valid peers
     # Each peer with valid mcap and multiple m has leg denominator mcap/m (annual flow or TVL). Dividing
     # summed mcap by summed denominators over the SAME peer set gives the group aggregate multiple for
     # that leg without touching window-specific flow keys. A mcap-weighted mean of multiples (old formula)
     # instead weights by mcap twice and pushed 市值加权 above peers just because one giant had a huge P/S.
+    # Peers excluded via peer exclude and stale legs of this leg stay out, matching peer_medians.
     my ($leg) = @_;
-    my ($mcsum, $dsum) = (0, 0);
+    my ($mcsum, $dsum, $n) = (0, 0, 0);
     for my $p (peers_rows($run)) {
         my $pid = $p->[0];
+        next if peer_excluded_reason($pid) ne '';
+        next if peer_leg_stale($pid, $leg);
         my $mc = num_of(($FACT{"${pid}_market_cap"} // [])->[1]);
         my $m  = num_of(($FACT{"${pid}_mult_$leg"} // [])->[1]);
         next unless defined $mc && $mc > 0 && defined $m && $m > 0;
         $mcsum += $mc;
         $dsum += $mc / $m;
+        $n++;
     }
-    return undef unless $mcsum > 0 && $dsum > 0;
-    return $mcsum / $dsum;
+    return (undef, $n) unless $mcsum > 0 && $dsum > 0;
+    return ($mcsum / $dsum, $n);
+}
+
+sub peer_exclusion_bullets { # script bullets naming excluded peers (with reasons) and stale legs
+    my (@ex, @st);
+    for my $p (peers_rows($run)) {
+        my $pid = $p->[0];
+        my $why = peer_excluded_reason($pid);
+        push @ex, "$pid（$why）" if $why ne '';
+        next if $why ne '';
+        for my $leg (qw(fees revenue)) {
+            next unless peer_leg_stale($pid, $leg);
+            push @st, "$pid " . ($leg eq 'fees' ? '费用' : '收入') . '腿';
+        }
+    }
+    my @out;
+    push @out, '- 同业未入样（口径排除）：' . join('、', @ex) . '（不进入同业中位、市值加权与第一法倍数样本，单家倍数仅作展示）。' if @ex;
+    push @out, '- 未入样（序列陈旧）：' . join('、', @st) . '腿（as_of 距主体同窗过旧，该腿不计入中位与市值加权，已在对应单元格标注「陈旧未入样」）。' if @st;
+    return @out;
 }
 
 sub leg_peer_n { # <fees|revenue|tvl> -> peers behind peer_median_mult_<leg> (its note's peer list; else non-n.d. non-stale rows)
@@ -342,7 +380,7 @@ sub peer_basis_bullets { # one line per peer quoting peers.tsv basis: caliber co
     return @out;
 }
 
-sub peer_comps_table { # subject + peers + median (with leg sample counts) + cap-weighted multiples
+sub peer_comps_table { # subject + peers + median (with leg sample counts) + aggregate multiples
     my $subj = scope_value('ticker') // scope_value('coingecko_id') // '主体';
     $subj = peer_display_name($subj);
     my @peers = peers_rows($run);
@@ -355,12 +393,21 @@ sub peer_comps_table { # subject + peers + median (with leg sample counts) + cap
     ]);
     for my $p (@peers) {
         my ($pid, $cg) = ($p->[0], $p->[1]);
+        my $excl = peer_excluded_reason($pid);
+        my $cell_for = sub {
+            my ($leg) = @_;
+            my $s = brief_num("${pid}_mult_$leg");
+            return $s if $s eq '—' || $s eq 'n.d.';
+            return "$s（未入样）" if $excl ne '';
+            return "$s（陈旧未入样）" if peer_leg_stale($pid, $leg);
+            return $s;
+        };
         push @rows, [
             peer_display_name($cg),
             brief_num("${pid}_market_cap"),
-            brief_num("${pid}_mult_fees"),
-            brief_num("${pid}_mult_revenue"),
-            brief_num("${pid}_mult_tvl"),
+            $cell_for->('fees'),
+            $cell_for->('revenue'),
+            $cell_for->('tvl'),
         ];
     }
     if (@peers) {
@@ -371,15 +418,16 @@ sub peer_comps_table { # subject + peers + median (with leg sample counts) + cap
             brief_leg_median('revenue'),
             brief_leg_median('tvl'),
         ];
-        my $wf = peer_aggregate_mult('fees');
-        my $wr = peer_aggregate_mult('revenue');
-        my $wt = peer_aggregate_mult('tvl');
+        my ($wf, $nf) = peer_aggregate_mult('fees');
+        my ($wr, $nr) = peer_aggregate_mult('revenue');
+        my ($wt, $nt) = peer_aggregate_mult('tvl');
+        my $agg = sub { my ($v, $n) = @_; defined $v ? brief_mult($v) . "（n=$n）" : 'n.d.' };
         push @rows, [
             '市值加权',
             '—',
-            defined $wf ? brief_mult($wf) : 'n.d.',
-            defined $wr ? brief_mult($wr) : 'n.d.',
-            defined $wt ? brief_mult($wt) : 'n.d.',
+            $agg->($wf, $nf),
+            $agg->($wr, $nr),
+            $agg->($wt, $nt),
         ];
     }
     return kv_table(['资产', '市值', '费用倍数', '收入倍数', 'TVL倍数'], @rows);
@@ -395,15 +443,17 @@ sub peer_comps_brief_section { # BRIEF ## 同业对照
         push @out,
             "- 对照集：$names（$n 家，按短名单登记，非市值榜）。",
             "- 口径：市值 ÷ 近一年费用 / 收入 / TVL（主窗）。",
-            "- 主结论第一法用同业中位；市值加权是同组有效同业「市值合计 ÷ 分母合计」的整体倍数对照（分子分母同一组有效同业，非各倍数的加权平均）。";
-        push @out, "- 样本偏少（n=$n）：以个股倍数为主，聚合行只作摘要。" if $n < 5;
+            "- 主结论第一法用同业中位；市值加权是该腿有效同业「市值合计 ÷ 分母合计」的整体倍数（非各倍数的加权平均）；括号 n 为该格实际入样同业数，未入样与陈旧腿不计入。";
+        push @out, "- 样本偏少（登记 $n 家）：以个股倍数与实际入样 n 为准，聚合行只作摘要。" if $n < 5;
     }
     else {
         push @out, '- （尚未登记同业；下表仅主体自身倍数）';
     }
     my @basis = peer_basis_bullets();
+    my @exb = peer_exclusion_bullets();
     push @out, '', peer_comps_table();
     push @out, '', @basis if @basis;
+    push @out, @exb if @exb;
     return @out;
 }
 
@@ -425,8 +475,12 @@ sub scenario_sensitivity_section { # BRIEF: TP sensitivity table, not static pro
     }
     my $def = default_window();
     my %suf = ('30d' => '30d', '90d' => '90d', '365d' => '1y');
+    my %days_of = ('30d' => 30, '90d' => 90, '365d' => 365);
     my $rev_key = 'revenue_' . ($suf{$def} // '1y');
-    my $base_rev = num_of(($FACT{$rev_key} // [])->[1]);
+    my $base_win = num_of(($FACT{$rev_key} // [])->[1]);
+    # valuation annualizes short-window revenue as flow × 365 / days; the scenario scaling base must
+    # use that annualized number, never the raw 30d/90d window sum (which understated it by days/365).
+    my $base_rev = defined $base_win ? $base_win * 365 / ($days_of{$def} // 365) : undef;
     my $base_disp = ann_rev_disp($base_rev);
     # Make the multiplication base explicit next to the prose assumption: scaling tp_target by a ratio
     # scales default-window annual revenue (revenue_1y on 365d), not the latest 30d run-rate.
@@ -689,10 +743,23 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
             my @rulings = map { [ $_->[0], $_->[3] ] }
                 grep { defined $adopted && $_->[0] eq $adopted } current_of_type('ruling');
             push @lines, '', kv_table(['裁定', '分析判断（不是计算口径）'], @rulings) if @rulings;
+            {
+                # objective side-by-side numbers beside analyst ruling prose so prose cannot invert which is higher
+                my $m1c = plain_fact_disp('tp_method1', 'money');
+                my $m2c = plain_fact_disp('tp_method2', 'money');
+                my $m1n = num_of(($FACT{tp_method1} // [])->[1]);
+                my $m2n = num_of(($FACT{tp_method2} // [])->[1]);
+                my $rel = (!defined $m1n || !defined $m2n) ? '有一法无结果，不作两法高低比较'
+                    : (abs($m1n - $m2n) < 1e-12 ? '两法结果相同'
+                    : ($m2n > $m1n ? '第 2 法高于第 1 法' : '第 1 法高于第 2 法'));
+                push @lines, '- 两法数值核对（脚本按账本，供核对裁定文字方向）：第 1 法 ' . $m1c . '，第 2 法 ' . $m2c . "；$rel。";
+            }
             # named comps first (readable), then the full multiple register with human labels
             if (peers_rows($run)) {
+                my @exb = peer_exclusion_bullets();
                 push @lines, '', '同业对照（主窗市值口径）：', peer_comps_table(),
                     '', '各家口径与可比依据（peers.tsv basis 原文）：', peer_basis_bullets();
+                push @lines, @exb if @exb;
             }
             my @mults;
             for my $r (facts_rows($run)) {
@@ -1234,6 +1301,17 @@ sub thesis_unverified_claims { # claim ids cited by brief_why_rows still marked 
     return @out;
 }
 
+sub primary_deviation_warning { # -> mandatory BRIEF line for valuation_primary_deviation warn/nd, or ''
+    my $r = $FACT{valuation_primary_deviation};
+    return '' unless $r;
+    my $v = $r->[1] // '';
+    my $note = $r->[7] // '';
+    return "同业倍数偏离过大（短窗主窗与 365d 结构窗偏离过大，365d 锚有效同业 n<2）：$note"
+        . ' —— 以上为同业倍数偏离过大警示，结论不宜作强结论' if $v eq 'warn';
+    return "同业倍数偏离结构窗过大：$note" if $v eq 'n.d.';
+    return '';
+}
+
 sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not process log
     my $as_of = scope_value('as_of') // '-';
     my $def = default_window();
@@ -1264,12 +1342,19 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
     my $main_line = "- 主结论（默认窗 $def，$basis）：$band · 现价 $price_disp · 目标价 $tp · 空间 $up · 截至 $as_of";
     $main_line .= " · $forced" if $forced ne '';
     my $method2_line = "- 第 2 法目标价 $tp2_disp · 两法分歧 $div_disp · 目标价采用第 $sel_num 法";
-    my @must = ("核验：$tv");
+    my $pdw = primary_deviation_warning();
+    my @must = ('核验：' . $tv);
     push @must, $NON_INDEP_LINE if $tv =~ /\A源不可用/ || $tv eq 'ok（非独立）';
     push @must, verify_dispute_bullets();
     my @unv_claims = thesis_unverified_claims();
+    # Never print a bare "核验：ok" header when the thesis cites unconfirmed claims: it misleads at a glance.
+    if ($tv eq 'ok' && @unv_claims) {
+        $must[0] = "核验：ok（仅已确认主张通过反驳核验；下方「为何如此」另有 "
+            . scalar(@unv_claims) . ' 条未独立核验引用，见披露）';
+    }
     push @must, '「为何如此」引用主张中 ' . scalar(@unv_claims) . ' 条未独立核验：'
         . join('、', @unv_claims) . '（未过反驳核验，明细见 REPORT 第 3 章）' if @unv_claims;
+    push @must, $pdw if $pdw ne '';
     push @must, $forced if $forced ne '';
     push @must, unsuitable_compare_bullets();
     {
@@ -1297,6 +1382,7 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
         multi_horizon_table(),
         '',
         "- 主结论跟默认窗 $def；表内其它窗口只作对照（窗口为业绩统计口径，非持有期），不作主结论。",
+        ($pdw ne '' ? "- $pdw" : ()),
         '',
         peer_comps_brief_section(),
         '',
@@ -1336,6 +1422,9 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
     my @peers_bg = peers_rows($run);
     push @out, 'BRIEF 同业对照缺市值加权对照行'
         if @peers_bg && index($content, '市值加权') < 0;
+    push @out, 'BRIEF 同业对照的市值加权每格须带样本数 n=...（无有效同业样本时为 n.d.）'
+        if @peers_bg
+        && $content !~ /^\| 市值加权 \| — \| (?:[^|\n]*（n=\d+）|n\.d\.) \| (?:[^|\n]*（n=\d+）|n\.d\.) \| (?:[^|\n]*（n=\d+）|n\.d\.) \|$/m;
     push @out, 'BRIEF 主结论行缺现价'
         if $content !~ /^- 主结论（默认窗[^\n]*· 现价 [^\n]+· 目标价 /m;
     push @out, 'BRIEF 结论缺第 2 法目标价 / 两法分歧 / 采用第几法行'
@@ -1374,6 +1463,33 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
     push @out, 'BRIEF 缺「详读：」指向 REPORT.md' unless $content =~ /详读：.*REPORT\.md/;
     push @out, 'BRIEF 不得嵌入评级口径全文' if index($content, '评级口径') >= 0;
     push @out, 'BRIEF 不得写入执行卡叙事' if $content =~ /入场区|证伪位|执行卡/;
+    for my $p (peers_rows($run)) {
+        my $pid = $p->[0];
+        my $why = peer_excluded_reason($pid);
+        next if $why eq '';
+        push @out, "BRIEF 漏了同业口径排除（未入样）的原因披露：$pid"
+            if index($content, '未入样') < 0 || index($content, $why) < 0;
+        my $disp = peer_display_name($p->[1]);
+        my $n_need = 0;
+        for my $leg (qw(fees revenue tvl)) {
+            my $v = brief_num("${pid}_mult_$leg");
+            $n_need++ if $v ne '—' && $v ne 'n.d.';
+        }
+        if ($content =~ /^(\| \Q$disp\E \|[^\n]*)$/m) {
+            my $cnt = () = $1 =~ /（未入样）/g;
+            push @out, "BRIEF 同业对照 $pid 未给每格标「（未入样）」" if $cnt < $n_need;
+        }
+        else {
+            push @out, "BRIEF 同业对照缺同业 $pid 的行";
+        }
+    }
+    if (defined $FACT{valuation_primary_deviation} && ($FACT{valuation_primary_deviation}->[1] // '') eq 'warn') {
+        push @out, 'BRIEF 漏了短窗主窗偏离过大的「不宜作强结论」强制披露'
+            if index($content, '不宜作强结论') < 0;
+        my ($must_sec) = $content =~ /## 必须知道\n(.*?)(?:\n## |\z)/s;
+        push @out, 'BRIEF 必须知道缺短窗主窗偏离过大的「不宜作强结论」披露'
+            if !defined $must_sec || index($must_sec, '不宜作强结论') < 0;
+    }
     push @out, 'BRIEF 不得再用旧节名「翻盘条件」' if index($content, '## 翻盘条件') >= 0;
     my $tv = state_get($run, 'thesis_verify') // '';
     if (($tv =~ /\A源不可用/ || $tv eq 'ok（非独立）')
@@ -1611,13 +1727,22 @@ if ($action eq 'gate') {
 if ($action eq 'brief') {
     usage_die() if @ARGV;
     stage_gates_read();
+    # Deliver only ledger-derived bytes produced and sealed by report --done; never raw disk text (r031 forgery).
+    report_done_p() or gate_fail("报告阶段还没完成（report done 不是 ok）：BRIEF 不交付；先执行 report $run_id --done");
     unless (-f "$run/BRIEF.md") {
         gate_fail("BRIEF.md 还没有：先执行 report $run_id --done");
     }
-    open my $h, '<', "$run/BRIEF.md" or gate_fail("BRIEF.md 读不出来：$!");
-    local $/;
-    my $t = <$h> // '';
+    open my $h, '<:raw', "$run/BRIEF.md" or gate_fail("BRIEF.md 读不出来：$!");
+    my $t;
+    { local $/; $t = <$h> // ''; } # scope slurp mode ONLY to reading BRIEF (dynamic scope would break Ledger read_tsv)
     close $h;
+    my $want = render_brief();
+    if ($t ne $want) {
+        gate_fail('BRIEF 与账本重新渲染的结果不一致 —— 禁止手改或直接写 BRIEF.md；如需修改论点/裁定请走命令入账后重跑 report '
+                . $run_id . ' --done，若文件被误改可重跑 report ' . $run_id . ' --done 恢复');
+    }
+    my @probs = brief_gate_checks($t);
+    gate_fail("BRIEF 自检未通过：\n" . join("\n", map { "  - $_" } @probs)) if @probs;
     print $t;
     exit 0;
 }

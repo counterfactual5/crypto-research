@@ -309,11 +309,41 @@ cr_rc "peer-basis fixture renders" 0
 # expected cells from brief_mult (%.1f): 45.3938 -> 45.4, 95.0923 -> 95.1, 1.02 -> 1.0; n from each median's peer list (3, 2, 1)
 chap_has "chapter 5 median row carries each leg's sample count" 5 \
     '\| 同业中位 \| — \| 45\.4 倍（n=3） \| 95\.1 倍（n=2） \| 1\.0 倍（n=1） \|'
-chap_has "chapter 5 市值加权 row is aggregate sum(mcap)/sum(denominator), not weighted mean of multiples" 5 \
-    '\| 市值加权 \| — \| 23\.3 倍 \| 26\.9 倍 \| 2\.0 倍 \|'
+# 市值加权 cells now carry their own contributing peer count n: fees has 3 peers (100/10+200/20+400/40=30,
+# 700/30 -> 23.3), revenue also sums all 3 here (100/20+200/40+400/25=26, 700/26=26.92 -> 26.9, so n=3 even
+# though this hand-seeded median note lists 2), tvl sums only p01 (m=2, others absent: n=1, 100/50=2.0).
+chap_has "chapter 5 市值加权 row is aggregate sum(mcap)/sum(denominator) with per-leg sample n" 5 \
+    '\| 市值加权 \| — \| 23\.3 倍（n=3） \| 26\.9 倍（n=3） \| 2\.0 倍（n=1） \|'
 chap_has "chapter 5 prints p01 basis verbatim" 5 \
     '^- p01 AKASH-NETWORK basis：按量出售 GPU 算力租赁市场；Llama 费用记用户 lease 支出（低置信度）$'
 chap_has "chapter 5 prints p02 basis verbatim" 5 \
     '^- p02 RENDER-NETWORK-BME basis：RENDER 燃烧结算；Fees 由燃烧额反推毛支出（中置信度）$'
 chap_has "chapter 5 prints p03 basis verbatim" 5 \
+    '^- p03 MORPHEUSAI basis：费用腿记 stETH 存款收益而非推理扣费（低置信度）$'
+
+# ---- excluded peers and stale legs are labelled 未入样 on the peer's own rows without touching basis bullets
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    facts_upsert($run,
+        ["peer_excluded_p03", 1, "-", "测算", "-", $TS, $TS,
+         "exclude_reason=费用是质押收益而非推理扣费，与主体口径不可比"],
+        ["p01_mult_revenue", 20, "倍", "测算", "-", $TS, $TS,
+         "inputs: p01_market_cap,p01_revenue_1y；序列陈旧，未进中位"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID"
+cr_rc "render with excluded peer and stale leg exits 0" 0
+chap_has "excluded p03 row marks fees cell 未入样 while keeping the multiple for reference" 5 \
+    '\| MORPHEUSAI \| [^|]+ \| 40\.0 倍（未入样） \|'
+chap_has "stale revenue leg marks p01 revenue cell 陈旧未入样 only on that leg" 5 \
+    '\| AKASH-NETWORK \| [^|]+ \| [^|]+ \| 20\.0 倍（陈旧未入样） \|'
+chap_has "p01 fees cell has no stale tag when only its revenue leg is stale" 5 \
+    '\| AKASH-NETWORK \| [^|]+ \| 10\.0 倍 \|'
+chap_has "chapter 5 names excluded p03 and its verbatim reason outside basis line" 5 \
+    '^- .*未入样.*p03.*费用是质押收益而非推理扣费，与主体口径不可比'
+chap_has "chapter 5 市值加权 fees aggregate drops excluded p03 and now sums p01+p02 (n=2): (100+200)/(10+10)=15" 5 \
+    '\| 市值加权 \| — \| 15\.0 倍（n=2） \|'
+chap_has "p03 basis line itself stays verbatim" 5 \
     '^- p03 MORPHEUSAI basis：费用腿记 stETH 存款收益而非推理扣费（低置信度）$'
