@@ -106,7 +106,7 @@ check_report() { # <tag> <run dir>: ten headings, the placeholders the probe wro
     done
     check_eq "$tag 第 10 章列出的恰好是正文引用过的来源" "$(body_refs "$f")" "$(chap "$f" 10 | refs_of)"
     check_has "$tag 第 9 章有覆盖范围那一行" '覆盖范围：' "$(chap "$f" 9)"
-    check_has "$tag 第 9 章有七类覆盖表的表头" '| 类别 | 状态 | 说明 |' "$(chap "$f" 9)"
+    check_eq "$tag 第 9 章有七类覆盖表的表头" 1 "$(chap "$f" 9 | grep -c '^| 类别 | 状态 | 说明 |$')"
     check_eq "$tag 第 9 章覆盖表没有空占位" 0 "$(chap "$f" 9 | awk -F'|' '
         /^\| 类别 \|/ { on = 1; next } on && /^[[:space:]]*$/ { on = 0 }
         on { for (i = 2; i < NF; i++) if ($i ~ /^[[:space:]]*-[[:space:]]*$/) n++ }
@@ -246,7 +246,7 @@ selftest6() { # this probe's own machinery must be right before its red can mean
     printf 'b01\tscenario\t-\tbear：费用与收入都下滑两成\trevenue,multiple\t0.8,0.8\t12 个月后\t-\t-\t-\t-\ttvl\t-\t%s\n' "$ts" >> "$d/judgments.tsv"
     check_eq "自检：情景渲染成「内容（收入 r、倍数 m）」" "bear：费用与收入都下滑两成（收入 0.8、倍数 0.8）" "$(scen_render "$d" b01)"
     # a report that satisfies check_report, then one wrong a line
-    printf '# t\n\n## 1. 投资摘要\n\n第一段 [n02]。\n\n## 2. 资产与商业模式\n\n第二段 [n02][n01]。\n\n## 3. 代币经济学\n\n## 4. 行情与市场结构\n\n## 5. 估值与目标价\n\n## 6. 情景与路标\n\n## 7. 风险扫描\n\n## 8. 执行卡\n\n## 9. 覆盖范围与局限\n\n覆盖范围：核验 ok\n\n| 类别 | 状态 | 说明 | 来源 | 严重度 | 所影响的论点 |\n|---|---|---|---|---|---|\n| contracts | 有记录 | - | - | - | - |\n\n## 10. 来源\n\n[n02] 二手\n[n01] 一手\n\n研究记录，不构成投资建议\n' > "$WORK/self6_report.md"
+    printf '# t\n\n## 1. 投资摘要\n\n第一段 [n02]。\n\n## 2. 资产与商业模式\n\n第二段 [n02][n01]。\n\n## 3. 代币经济学\n\n## 4. 行情与市场结构\n\n## 5. 估值与目标价\n\n## 6. 情景与路标\n\n## 7. 风险扫描\n\n## 8. 执行卡\n\n## 9. 覆盖范围与局限\n\n覆盖范围：核验 ok\n\n| 类别 | 状态 | 说明 |\n|---|---|---|\n| contracts | 有记录 | 已登记发现 |\n\n## 10. 来源\n\n[n02] 二手\n[n01] 一手\n\n研究记录，不构成投资建议\n' > "$WORK/self6_report.md"
     cp "$WORK/self6_report.md" "$d/REPORT.md"
     out="$( ( check_report 自检 "$d" ) 2>&1 )"; check_nore "自检：check_report 放过一份对的报告" '^not ok' "$out"
     grep -v '^## 5\. 估值与目标价$' "$WORK/self6_report.md" > "$WORK/self6_r2.md"
