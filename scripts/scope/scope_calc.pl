@@ -8,7 +8,7 @@ use strict;
 use warnings;
 use JSON::PP ();
 use Ledger qw(table_upsert state_set reseal utc_now);
-use Fetch qw(fetch_json);
+use Fetch qw(fetch_json retry_down);
 
 my $usage = "usage: scope_calc.pl <run dir> [--id <coingecko id>]\n";
 my $run = shift @ARGV or die $usage;
@@ -23,7 +23,7 @@ sub gate_fail { print STDERR "GATE: $_[0]\n"; exit 3 }
 my $ticker = Ledger::table_get($run, 'scope.tsv', 'ticker');
 gate_fail("scope.tsv 还没有 ticker 行，先由 init 写入") unless defined $ticker && $ticker ne '';
 
-my $search = fetch_json($run, 'coingecko_search', "https://api.coingecko.com/api/v3/search?query=$ticker");
+my $search = retry_down(sub { fetch_json($run, 'coingecko_search', "https://api.coingecko.com/api/v3/search?query=$ticker") });
 if ($search->{class} ne 'ok') {
     gate_fail("无法确认资产身份：CoinGecko /search " . $search->{reason});
 }

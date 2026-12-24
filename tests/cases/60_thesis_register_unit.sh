@@ -93,6 +93,23 @@ cr_run bash "$ctl" thesis "$RUN_ID" add --text "事实清单里有空项" --fact
 cr_rc "an empty item in the fact list is refused" 1
 cr_eq "the refused theses wrote nothing" "$n_before" "$(jrows)"
 
+# ---- comma-separated --claims / --facts trim surrounding spaces; empty item after trim and . [推断] still refused
+n_before="$(jrows)"
+cr_run bash "$ctl" thesis "$RUN_ID" add --text "引用清单空格后留空项" --claims "c01, "
+cr_rc "a trailing comma followed by a space is still an empty item" 1
+cr_run bash "$ctl" thesis "$RUN_ID" add --text "事实清单空格后留空项" --facts "fees_30d,  "
+cr_rc "a trailing space-comma on --facts is still an empty item" 1
+cr_run bash "$ctl" thesis "$RUN_ID" add --text "主观判断偏多 [推断]. 年化通胀实测为 999%" --claims c01
+cr_rc "an [推断] before an ASCII period does not exempt the next unmarked sentence in thesis add" 1
+cr_out "the ASCII-period orphan refusal names 999%" '999%'
+cr_eq "the refused trim/sentence theses wrote nothing" "$n_before" "$(jrows)"
+cr_run bash "$ctl" thesis "$RUN_ID" add --text "排放占 2.7% 的论点引用带空格" --claims " c01 , c02 " --facts " fees_30d , tvl "
+cr_rc "spaces around commas in --claims and --facts are accepted" 0
+TRIM_TID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+cr_eq "trimmed citations are stored without stray spaces" "c01;c02;fees_30d;tvl" "$(jcol "$TRIM_TID" 11)"
+cr_run bash "$ctl" thesis "$RUN_ID" drop --thesis "$TRIM_TID" --reason "逗号空格测试完毕撤回，不影响后续闸门断言"
+cr_rc "dropping the temporary trim test thesis restores the original active set" 0
+
 # ---- signpost: the three cells are mandatory, the thesis must exist
 cr_run bash "$ctl" signpost "$RUN_ID" add --thesis t01 --observe "DefiLlama 近 30 天协议费用" --threshold "低于 1 亿美元" --at "每月 5 日公布后"
 cr_rc "signpost add exits 0" 0

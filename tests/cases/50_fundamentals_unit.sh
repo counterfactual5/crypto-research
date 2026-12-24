@@ -355,7 +355,8 @@ for slug in sparsecoin thincoin weeklycoin dupcoin; do
         cr_has "thin coverage reason names the floor" "$d/facts.tsv" '^fees_30d\t.*n\.d\..*28 天有记录.*95%'
     elif [[ "$slug" == weeklycoin ]]; then
         cr_eq "weekly buckets are not a 30d daily sum" "n.d." "$(col "$d" fees_30d 2)"
-        cr_has "weekly bucket refusal names the too-large gap" "$d/facts.tsv" '^fees_30d\t.*n\.d\..*间隔'
+        # 5 weekly points in 30 days (end_day, -7, -14, -21, -28 >= end_day-29) = 16.7% coverage
+        cr_has "weekly bucket refusal names 5/30 recorded days under the 95% floor" "$d/facts.tsv" '^fees_30d\t.*n\.d\..*5 天有记录.*95%'
     else
         cr_eq "duplicated UTC day in window is refused" "n.d." "$(col "$d" fees_30d 2)"
         cr_has "duplicate day reason names repetition" "$d/facts.tsv" '^fees_30d\t.*n\.d\..*重复'

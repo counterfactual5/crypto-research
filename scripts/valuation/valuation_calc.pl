@@ -394,7 +394,7 @@ if ($action eq 'peer') {
     else {
         my $paprika = $groups[0]{paprika};
         my $purl = "https://api.coinpaprika.com/v1/tickers/$paprika";
-        my $p = fetch_json($run, 'p_paprika_' . raw_name($paprika), $purl);
+        my $p = retry_down(sub { fetch_json($run, 'p_paprika_' . raw_name($paprika), $purl) });
         gate_fail("CoinGecko 的 /coins/markets 没有响应（$f->{reason}），CoinPaprika 的 /v1/tickers 也没有响应"
                 . "（$p->{reason}），不登记、不入账；稍后重试 peer $run_id add --coingecko $groups[0]{cg} "
                 . "--llama $groups[0]{slug} --basis \"<依据>\" --paprika $paprika") if $p->{class} ne 'ok';

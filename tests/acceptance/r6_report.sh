@@ -52,7 +52,13 @@ display_num() { # <value> <unit> -> display-rounded value (same rules as report_
         if ($u eq "倍" || $u eq "%" || $u eq "点") { printf "%.2f", $n }
         elsif ($u eq "USD") { printf +(abs($n) >= 1000 ? "%.0f" : "%.2f"), $n }
         elsif ($u eq "枚") { printf +(($n == int($n)) ? "%.0f" : "%.2f"), $n }
-        else { print $v }
+        else {
+            my $s = sprintf("%.4f", $n);
+            $s =~ s/0+\z// if $s =~ /\./;
+            $s =~ s/\.\z//;
+            $s = 0 if $s eq "-0";
+            print $s;
+        }
     ' -- "$1" "$2"
 }
 render_num() { # <value as the ledger holds it> <unit>

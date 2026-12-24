@@ -73,7 +73,9 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
 cr_run bash "$ctl" wave "$RUN_ID"
 cr_rc "wave 3 after valuation exits 0" 0
 cr_out "wave 3" '^WAVE: 3'
-cr_out "wave 3 ready risk" 'W3_risk'
+cr_out "wave 3 ready risk only" '^READY: W3_risk$'
+cr_no_out "wave 3 never offers report draft in parallel with risk" '^READY:.*W3_report_draft'
+cr_no_out "wave 3 never emits W3_report_draft packet alongside risk" '^PACKET: W3_report_draft'
 
 perl -I"$CR_ROOT/scripts/ledger" -e '
     use Ledger qw(state_set reseal);
@@ -83,9 +85,23 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
 ' "$RUN_DIR"
 
 cr_run bash "$ctl" wave "$RUN_ID"
-cr_rc "wave 4 after risk exits 0" 0
-cr_out "wave 4" '^WAVE: 4'
-cr_out "wave 4 ready report" 'W4_report'
+cr_rc "wave 4 draft after risk exits 0" 0
+cr_out "wave 4 draft stage after risk" '^WAVE: 4'
+cr_out "wave 4 offers report draft once risk is done" '^READY: W3_report_draft$'
+cr_no_out "W4_report is not READY while chapters 1-7 are unwritten" '^READY:.*W4_report'
+
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(narrative_set reseal);
+    my ($run) = @ARGV;
+    for my $c (1 .. 7) { narrative_set($run, $c, "第 $c 章草稿 {{facts:price}}", "2026-12-09T00:00:00Z") }
+    reseal($run);
+' "$RUN_DIR"
+
+cr_run bash "$ctl" wave "$RUN_ID"
+cr_rc "wave 4 report after risk and chapters exits 0" 0
+cr_out "wave 4 report stage after chapters" '^WAVE: 4'
+cr_out "wave 4 ready report after chapters" '^READY: W4_report$'
+cr_no_out "W3_report_draft is no longer READY once chapters are written" '^READY:.*W3_report_draft'
 
 perl -I"$CR_ROOT/scripts/ledger" -e '
     use Ledger qw(state_set reseal);

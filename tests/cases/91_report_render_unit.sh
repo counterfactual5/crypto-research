@@ -46,6 +46,7 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
         ["compare_90d_tp_method1", 60, "USD", "测算", "-", $TS, $TS, "inputs: compare_90d"],
         ["compare_90d_tp_method2", 72, "USD", "测算", "-", $TS, $TS, "inputs: compare_90d"],
         ["z_1d", 0.5, "-", "测算", "-", $TS, $TS, "inputs: closes"],
+        ["beta_90d", 0.279656322752046, "-", "测算", "-", $TS, $TS, "inputs: closes,btc_closes"],
         ["max_supply", "n.d.", "枚", "CoinGecko", "/api/v3/coins/{id}", $TS, $TS, "检索范围内未发现（响应无 max_supply）"],
         ["non_circulating", 123, "枚", "测算", "-", $TS, $TS, "inputs: total_supply,circ_supply"]);
     claims_append($run,
@@ -79,7 +80,7 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
 cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "摘要：{{judgments:v01}}；执行 {{judgments:x01}}。"
 cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 2 --text "商业模式：{{claims:c01}}；{{facts:market_cap}}。"
 cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 3 --text "代币经济学：{{claims:c02}}；{{claims:c03}}；{{claims:c04}}；{{facts:max_supply}}；{{facts:non_circulating}}。"
-cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 4 --text "行情：现价 {{facts:price}}；标准分 {{facts:z_1d}}；成交额 {{facts:volume_24h}}。"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 4 --text "行情：现价 {{facts:price}}；标准分 {{facts:z_1d}}；Beta {{facts:beta_90d}}；成交额 {{facts:volume_24h}}。"
 cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 5 --text "估值：{{judgments:r01}}；{{judgments:a01}}；目标 {{facts:tp_target}}。"
 cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 6 --text "情景：{{judgments:b01}}；路标 {{judgments:s01}}。"
 cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 7 --text "风险见下表；催化 {{judgments:e01}}；论点 {{judgments:t01}}。"
@@ -105,6 +106,7 @@ chap_has "a valued raw fact row renders 值 单位 [披露][nNN]" 2 '1000 美元
 chap_has "a raw row without a source row renders the bare [披露]" 4 '9876543 美元 \[披露\]'
 chap_has "a 测算 row renders display-rounded 值 单位 [测算]" 4 '55\.00 美元 \[测算\]'
 chap_has "a unitless value carries no unit word" 4 '0\.5 \[测算\]'
+chap_has "a long-decimal unitless fact renders 4 display decimals without trailing zeros" 4 'Beta 0\.2797 \[测算\]'
 chap_has "an n.d. row renders n.d.（理由）" 3 'n\.d\.（检索范围内未发现（响应无 max_supply））'
 chap_has "a confirmed claim short label renders （已确认）[披露][nNN]" 2 'c01（已确认）\[披露\]\[n02\]'
 chap_has "an unverified claim short label renders （未核验）[媒体][nNN]" 3 'c02（未核验）\[媒体\]\[n03\]'
@@ -406,7 +408,7 @@ cr_rc "n.d. single-peer brief fixture narrative chapter 1 exits 0" 0
 cr_run bash "$ctl" report "$RUN_ID" --done
 cr_rc "n.d. single-peer brief fixture passes report --done" 0
 cr_has "n.d. BRIEF prints 正式目标价 n.d. instead of picking a method" "$RUN_DIR/BRIEF.md" \
-    '^- 第 2 法目标价 .* · 两法分歧 .* · 正式目标价 n\.d\.'
+    '^- 第 1 法目标价 .* · 第 2 法目标价 .* · 两法分歧 .* · 正式目标价 n\.d\.'
 b_no_line "n.d. BRIEF never prints 目标价采用第 1 法 or 第 2 法" "$RUN_DIR/BRIEF.md" '目标价采用第 [12] 法'
 cr_has "BRIEF compares multiples against the single peer, not a price" "$RUN_DIR/BRIEF.md" \
     '单一同业对照（不是估值.*费用倍数 本资产 n\.d\. / 同业 3'

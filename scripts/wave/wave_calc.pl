@@ -4,7 +4,7 @@
 # (references/orchestration.md). Does not write the ledger. Exit: 0 ok | 2 usage.
 use strict;
 use warnings;
-use Ledger qw(state_get claims_rows peers_rows);
+use Ledger qw(state_get claims_rows peers_rows narrative_rows);
 
 my $usage = "usage: wave_calc.pl <run dir>\n";
 my $run = shift @ARGV or die $usage;
@@ -120,20 +120,29 @@ if ($val ne 'done') {
     exit 0;
 }
 
-# ---- wave 3: risk then report (risk packet; report after risk done)
+# ---- wave 3 then 4: risk, then report chapters (narrative is gated on risk done), then execution + report --done
 if ($risk ne 'done') {
     print "WAVE: 3\n";
-    print "阶段：风险与报告起草\n";
-    print "READY: W3_risk W3_report_draft\n";
+    print "阶段：风险（串行；风险 done 后才起草报告章）\n";
+    print "READY: W3_risk\n";
     emit_packet('W3_risk');
-    emit_packet('W3_report_draft');
-    print "NOTE: 本波每个 READY 包各开一个 worker，同一轮派齐；报告 --done 在风险 done 之后（W4）；起草用占位引用，勿手写数字\n";
+    print "NOTE: 本波只有风险；narrative set/list 都受风险 done 闸约束，报告起草不与风险并行，以免盲写占位草稿\n";
     print "HINT: bash scripts/crypto_research_ctl.sh risk <运行编号> --done\n";
     exit 0;
 }
 if ($report ne 'done') {
+    my %drafted = map { ($_->[0] // '') => 1 } grep { ($_->[1] // '') ne '' } narrative_rows($run);
+    my @missing = grep { !$drafted{$_} } qw(1 2 3 4 5 6 7);
     print "WAVE: 4\n";
-    print "阶段：报告渲染与闸门（串行）\n";
+    if (@missing) {
+        print "阶段：报告起草（风险已完成，串行）\n";
+        print "READY: W3_report_draft\n";
+        emit_packet('W3_report_draft');
+        print "NOTE: 本波只有起草一个包，不与其他包并行；每章单行、用占位引用、占位前后写清指标名，补齐未写章（" . join('、', @missing) . "）后再 wave\n";
+        print "HINT: bash scripts/crypto_research_ctl.sh narrative <运行编号> set --chapter <1-7> --text \"<带占位引用的单行文字>\"\n";
+        exit 0;
+    }
+    print "阶段：报告执行卡与渲染（串行）\n";
     print "READY: W4_report\n";
     emit_packet('W4_report');
     print "HINT: bash scripts/crypto_research_ctl.sh report <运行编号> --done\n";

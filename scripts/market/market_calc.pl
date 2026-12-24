@@ -108,8 +108,8 @@ my $f_bn_t   = fetch_json($run, 'binance_ticker',     "https://api.binance.com/a
 my $f_bn_tb  = fetch_json($run, 'binance_ticker_btc', "https://api.binance.com/api/v3/ticker/24hr?symbol=$BTC_SYMBOL");
 my $f_coin   = retry_down(sub { fetch_json($run, 'coingecko_coin',     "https://api.coingecko.com/api/v3/coins/$cg_id?localization=false&tickers=false&market_data=true&community_data=false&developer_data=false&sparkline=false") });
 my $f_simple = retry_down(sub { fetch_json($run, 'coingecko_simple',   "https://api.coingecko.com/api/v3/simple/price?ids=$cg_id,$BTC_CG_ID&vs_currencies=usd&include_market_cap=true") });
-my $f_chart  = fetch_json($run, 'coingecko_chart',    "https://api.coingecko.com/api/v3/coins/$cg_id/market_chart?vs_currency=usd&days=200&interval=daily");
-my $f_chartb = fetch_json($run, 'coingecko_chart_btc', "https://api.coingecko.com/api/v3/coins/$BTC_CG_ID/market_chart?vs_currency=usd&days=200&interval=daily");
+my $f_chart  = retry_down(sub { fetch_json($run, 'coingecko_chart',    "https://api.coingecko.com/api/v3/coins/$cg_id/market_chart?vs_currency=usd&days=200&interval=daily") });
+my $f_chartb = retry_down(sub { fetch_json($run, 'coingecko_chart_btc', "https://api.coingecko.com/api/v3/coins/$BTC_CG_ID/market_chart?vs_currency=usd&days=200&interval=daily") });
 my $f_kl     = fetch_json($run, 'binance_klines',     "https://api.binance.com/api/v3/klines?symbol=$sym&interval=1d&limit=1000");
 my $f_klb    = fetch_json($run, 'binance_klines_btc', "https://api.binance.com/api/v3/klines?symbol=$BTC_SYMBOL&interval=1d&limit=1000");
 my $f_llama  = fetch_json($run, 'llama_prices',       "https://coins.llama.fi/prices/current/coingecko:$cg_id,coingecko:$BTC_CG_ID");

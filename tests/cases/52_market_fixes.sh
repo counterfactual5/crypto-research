@@ -169,3 +169,84 @@ cr_run bash "$CTL" market "$RUN_ID"
 cr_rc "normal market exits 0" 0
 cr_eq "zero CoinPaprika requests when CoinGecko is healthy" "0" "$(grep -c 'coinpaprika' "$CP_URL_LOG" || true)"
 export COIN_FLAKY=0
+
+# ---- retry_down also covers scope /search and both CoinGecko market_chart series (transient no-response
+# must not leave /search or closes/btc_closes as n.d., and persistent outage stops after 3 attempts).
+rf_wrap="$cp_home/rf_wrap.sh"
+cat > "$rf_wrap" <<'EOF'
+#!/usr/bin/env bash
+set -u
+url="$1"; out="$2"
+printf '%s\n' "$url" >> "$RF_URL_LOG"
+if [[ -n "${RF_FLAKY_SUBSTR:-}" && "$url" == *"${RF_FLAKY_SUBSTR}"* ]]; then
+    n=0; [[ -f "$RF_FLAKY_COUNT" ]] && n="$(cat "$RF_FLAKY_COUNT")"
+    n=$((n + 1)); printf '%s\n' "$n" > "$RF_FLAKY_COUNT"
+    if [ "$n" -le "${RF_FLAKY_FAILS:-1}" ]; then echo "transient no response" >&2; exit 1; fi
+fi
+exec bash "$REAL_STUB" "$url" "$out"
+EOF
+
+# 1) /search recovers on its 3rd attempt inside scope (init ran with no flaky env first)
+rf_home1="$(cr_tmp)/home-rf-scope"
+use_home "$rf_home1" ok
+export CRYPTO_RESEARCH_FETCH="bash $rf_wrap" RF_URL_LOG="$rf_home1/urls.log" RF_FLAKY_SUBSTR="" RF_FLAKY_COUNT="$rf_home1/scope.cnt" RF_FLAKY_FAILS=0
+cr_run bash "$CTL" init "范围 search 瞬时重试" --asset HYPE
+cr_rc "rf scope init exits 0" 0
+RF_RID1="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+rm -f "$rf_home1/scope.cnt"; : > "$RF_URL_LOG"
+RF_FLAKY_SUBSTR="api.coingecko.com/api/v3/search" RF_FLAKY_FAILS=2 \
+    cr_run bash "$CTL" scope "$RF_RID1"
+cr_rc "scope succeeds when /search answers on the third try" 0
+cr_eq "scope /search was requested 3 times (2 transient failures + 1 success)" "3" "$(cat "$rf_home1/scope.cnt")"
+cr_eq "scope booked coingecko_id from the recovered search" "hyperliquid" \
+    "$(awk -F'\t' '$1 == "coingecko_id" { print $2 }' "$rf_home1/$RF_RID1/scope.tsv")"
+
+# 2) persistent /search outage is bounded at 3 attempts and scope exits 3 without booking
+rf_home2="$(cr_tmp)/home-rf-scope-down"
+use_home "$rf_home2" ok
+export RF_URL_LOG="$rf_home2/urls.log" RF_FLAKY_COUNT="$rf_home2/scope.cnt"
+RF_FLAKY_SUBSTR="" RF_FLAKY_FAILS=0
+cr_run bash "$CTL" init "范围 search 持续断连" --asset HYPE
+cr_rc "rf persistent search init exits 0" 0
+RF_RID2="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+rm -f "$rf_home2/scope.cnt"
+RF_FLAKY_SUBSTR="api.coingecko.com/api/v3/search" RF_FLAKY_FAILS=10 \
+    cr_run bash "$CTL" scope "$RF_RID2"
+cr_rc "scope refuses with exit 3 when /search stays down" 3
+cr_eq "persistently down /search is attempted 3 times total" "3" "$(cat "$rf_home2/scope.cnt")"
+cr_eq "failed scope booked no coingecko_id" "" \
+    "$(awk -F'\t' '$1 == "coingecko_id" { print $2 }' "$rf_home2/$RF_RID2/scope.tsv")"
+
+# 3) asset market_chart recovers on 3rd try (Binance klines down so CoinGecko chart is closes source)
+rf_home3="$(cr_tmp)/home-rf-chart"
+use_home "$rf_home3" ok "klines"
+export RF_URL_LOG="$rf_home3/urls.log" RF_FLAKY_COUNT="$rf_home3/chart.cnt"
+cr_run bash "$CTL" init "行情主体 market_chart 重试" --asset HYPE
+cr_rc "rf asset chart init exits 0" 0
+RF_RID3="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+cr_run bash "$CTL" scope "$RF_RID3"
+cr_rc "rf asset chart scope exits 0" 0
+rm -f "$rf_home3/chart.cnt"
+RF_FLAKY_SUBSTR="coins/hyperliquid/market_chart" RF_FLAKY_FAILS=2 \
+    cr_run bash "$CTL" market "$RF_RID3"
+cr_rc "market succeeds when asset market_chart recovers on try 3" 0
+cr_eq "asset market_chart requested 3 times" "3" "$(cat "$rf_home3/chart.cnt")"
+cr_eq "closes is the recovered CoinGecko market_chart series (not n.d.)" "CoinGecko" \
+    "$(col "$rf_home3/$RF_RID3" closes 4)"
+
+# 4) btc market_chart (coingecko_chart_btc) also goes through retry_down
+rf_home4="$(cr_tmp)/home-rf-btcchart"
+use_home "$rf_home4" ok "klines"
+export RF_URL_LOG="$rf_home4/urls.log" RF_FLAKY_COUNT="$rf_home4/btc.cnt"
+cr_run bash "$CTL" init "行情基准 market_chart 重试" --asset HYPE
+cr_rc "rf btc chart init exits 0" 0
+RF_RID4="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+cr_run bash "$CTL" scope "$RF_RID4"
+cr_rc "rf btc chart scope exits 0" 0
+rm -f "$rf_home4/btc.cnt"
+RF_FLAKY_SUBSTR="coins/bitcoin/market_chart" RF_FLAKY_FAILS=2 \
+    cr_run bash "$CTL" market "$RF_RID4"
+cr_rc "market succeeds when bitcoin market_chart recovers on try 3" 0
+cr_eq "bitcoin market_chart requested 3 times" "3" "$(cat "$rf_home4/btc.cnt")"
+cr_eq "btc_closes is the recovered CoinGecko bitcoin chart series" "CoinGecko" \
+    "$(col "$rf_home4/$RF_RID4" btc_closes 4)"

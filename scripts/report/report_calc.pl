@@ -133,7 +133,12 @@ sub display_num { # <value string> <ledger unit> -> display-rounded value; ledge
     if ($u eq '倍' || $u eq '%' || $u eq '点') { return sprintf('%.2f', $n) }
     if ($u eq 'USD') { return abs($n) >= 1000 ? sprintf('%.0f', $n) : sprintf('%.2f', $n) }
     if ($u eq '枚') { return ($n == int($n)) ? sprintf('%.0f', $n) : sprintf('%.2f', $n) }
-    return $v;
+    # unitless ratios / z-scores: 4 display decimals, trailing zeros trimmed, ledger keeps full precision
+    my $s = sprintf('%.4f', $n);
+    $s =~ s/0+\z// if $s =~ /\./;
+    $s =~ s/\.\z//;
+    $s = 0 if $s eq '-0';
+    return $s;
 }
 
 sub num_unit { # <value string> <unit> -> display value and its Chinese unit word, '-' carries no word
@@ -1430,14 +1435,15 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
     }
     my $forced = forced_short_reason();
     my $price_disp = plain_fact_disp('price', 'money');
+    my $tp1_disp = plain_fact_disp('tp_method1', 'money');
     my $tp2_disp = plain_fact_disp('tp_method2', 'money');
     my $div_disp = plain_fact_disp('tp_divergence', 'pct');
     my $sel_num = selected_method_num();
     my $main_line = "- 主结论（默认窗 $def，$basis）：$band · 现价 $price_disp · 目标价 $tp · 空间 $up · 截至 $as_of";
     $main_line .= " · $forced" if $forced ne '';
     my $method2_line = defined $sel_num
-        ? "- 第 2 法目标价 $tp2_disp · 两法分歧 $div_disp · 目标价采用第 $sel_num 法"
-        : "- 第 2 法目标价 $tp2_disp · 两法分歧 $div_disp · 正式目标价 n.d.（未采用第 1 法或第 2 法）";
+        ? "- 第 1 法目标价 $tp1_disp · 第 2 法目标价 $tp2_disp · 两法分歧 $div_disp · 目标价采用第 $sel_num 法"
+        : "- 第 1 法目标价 $tp1_disp · 第 2 法目标价 $tp2_disp · 两法分歧 $div_disp · 正式目标价 n.d.（未采用第 1 法或第 2 法）";
     my $sp_line = single_peer_line();
     my $pdw = primary_deviation_warning();
     my @must = ('核验：' . $tv);
@@ -1549,12 +1555,12 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
         if $content !~ /^- 主结论（默认窗[^\n]*· 现价 [^\n]+· 目标价 /m;
     my $sel_for_gate = selected_method_num();
     if (defined $sel_for_gate) {
-        push @out, 'BRIEF 结论缺第 2 法目标价 / 两法分歧 / 采用第几法行'
-            if $content !~ /^- 第 2 法目标价 .* · 两法分歧 .* · 目标价采用第 [12] 法$/m;
+        push @out, 'BRIEF 结论缺第 1/2 法目标价 / 两法分歧 / 采用第几法行'
+            if $content !~ /^- 第 1 法目标价 .* · 第 2 法目标价 .* · 两法分歧 .* · 目标价采用第 [12] 法$/m;
     }
     else {
-        push @out, 'BRIEF 目标价 n.d. 时缺第 2 法目标价与正式目标价 n.d. 对照行'
-            if $content !~ /^- 第 2 法目标价 .* · 两法分歧 .* · 正式目标价 n\.d\./m;
+        push @out, 'BRIEF 目标价 n.d. 时缺第 1/2 法目标价与正式目标价 n.d. 对照行'
+            if $content !~ /^- 第 1 法目标价 .* · 第 2 法目标价 .* · 两法分歧 .* · 正式目标价 n\.d\./m;
         push @out, 'BRIEF 目标价 n.d. 时不得声称目标价采用第 1 或第 2 法'
             if $content =~ /目标价采用第 [12] 法/;
     }

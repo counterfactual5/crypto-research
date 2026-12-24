@@ -71,27 +71,29 @@ if ($action eq 'add') {
     usage_die("论点必须引用主张或事实：给 --claims、--facts 至少一个\n") if $claims eq '' && $facts eq '';
     refuse('论点文本为空或带制表符/换行，拒绝登记') if $text eq '' || has_break($text);
     refuse('引用的主张清单带制表符/换行，拒绝登记') if has_break($claims) || has_break($facts);
-    # a list is split on commas and every piece must name something: an empty piece (a list of separators
-    # only, a doubled or a trailing comma) is refused, never dropped — a thesis cites at least one thing
-    my @refs;
-    for my $pair (['主张', $claims, \%exists_claim], ['事实', $facts, \%exists_fact]) {
-        my ($word, $list, $known) = @$pair;
+    # commas split ids after trimming surrounding spaces, and the trimmed ids also build the number pool;
+    # an empty piece after trim (separators only, doubled or trailing comma) is refused, never dropped
+    my (@refs, %want_claim, %want_fact);
+    for my $pair (['主张', $claims, \%exists_claim, \%want_claim], ['事实', $facts, \%exists_fact, \%want_fact]) {
+        my ($word, $list, $known, $want) = @$pair;
         next if $list eq '';
         for my $item (split /,/, $list, -1) {
+            $item =~ s/^\s+|\s+$//g;
             refuse("引用的${word}清单里有空项（只有逗号、连续的逗号或收尾的逗号），拒绝登记") if $item eq '';
             refuse("引用的${word}不存在：$item") unless $known->{$item};
             push @refs, $item;
+            $want->{$item} = 1;
         }
     }
     # Quantitative claims in a thesis must trace to the claims it cites or the facts it cites via --facts;
     # numbers borrowed from refuted votes or thin air (r035 6.22%) are refused at the door.
     my @pool;
     for my $fr (facts_rows($run)) {
-        next unless $facts eq '' ? 0 : grep { $_ eq $fr->[0] } split /,/, $facts;
+        next unless $want_fact{ $fr->[0] };
         push @pool, fact_number($fr->[1], $fr->[2]);
     }
     for my $cr (claims_rows($run)) {
-        next unless $claims eq '' ? 0 : grep { $_ eq $cr->[0] } split /,/, $claims;
+        next unless $want_claim{ $cr->[0] };
         push @pool, numbers_in_prose($cr->[2] // '');
     }
     my @orph = orphan_text_numbers($text, \@pool);

@@ -77,14 +77,11 @@ sub window_sum { # -> (sum|undef, why, note_tail); daily series may omit isolate
     my $idx = 0;
     $idx++ while $idx < $len && $days->[$idx] < $win_start;
     return (undef, "历史不足（最近 $n 个自然日内无日点）", '') if $idx >= $len;
-    return (undef, "历史不足（最近 $n 天窗口起点侧缺口超过 2 天，非连续日度序列）", '')
-        if $days->[$idx] - $win_start > 2;
     for my $i ($idx + 1 .. $len - 1) {
         my $gap = $days->[$i] - $days->[$i - 1];
         return (undef, "历史不足（最近 $n 天窗口内 UTC 日点重复或倒序）", '') if $gap <= 0;
-        return (undef, "历史不足（最近 $n 天窗口内相邻 UTC 日点间隔 ${gap} 天，超过 2 天，非连续日度序列）", '')
-            if $gap > 2;
     }
+    # missing days (start or interior) share one budget: the 95% floor below also stops weekly buckets (~14% coverage)
     my $sum = 0;
     $sum += $p->{vals}[$_] for $idx .. $len - 1;
     my $cnt = $len - $idx;

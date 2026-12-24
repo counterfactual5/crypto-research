@@ -282,3 +282,25 @@ cr_run bash "$ctl" risk "$RUN_ID" add --category concentration --text "前十大
 cr_rc "the same number cited through --facts registers" 0
 cr_run bash "$ctl" risk "$RUN_ID" add --category concentration --text "发现" --source "https://example.test/h" --severity high --thesis t01 --claims c99
 cr_rc "citing a claim that does not exist is refused" 1
+
+# ---- comma-separated --thesis / --facts / --claims trim surrounding spaces; empty item and . [推断] refused
+cr_run bash "$ctl" risk "$RUN_ID" add --category concentration --text "前十大地址占 73%，现价 10 美元" \
+    --source "https://example.test/h" --severity high --thesis " t01 " --facts " holders_top10 , price "
+cr_rc "spaces around commas in --thesis and --facts are trimmed and accepted" 0
+cr_eq "stored risk thesis list has no stray spaces" "t01" "$(awk -F'\t' 'END { print $6 }' "$RUN_DIR/risks.tsv")"
+rsk_trim_before="$(cat "$RUN_DIR/risks.tsv"; cat "$RUN_DIR/seal")"
+cr_run bash "$ctl" risk "$RUN_ID" add --category concentration --text "前十大地址占 73%" \
+    --source "https://example.test/h" --severity high --thesis t01 --facts "holders_top10, "
+cr_rc "a trailing comma plus space in --facts is still refused" 1
+cr_run bash "$ctl" risk "$RUN_ID" add --category concentration --text "前十大地址占 73%" \
+    --source "https://example.test/h" --severity high --thesis "t01, " --facts holders_top10
+cr_rc "a trailing comma plus space in --thesis is still refused" 1
+cr_run bash "$ctl" risk "$RUN_ID" add --category concentration \
+    --text "持仓集中度判断 [推断] 偏高. 前十大地址实测占 999%" --source "https://example.test/h" --severity high --thesis t01 --facts holders_top10
+cr_rc "an [推断] before an ASCII period does not exempt 999% in the next sentence in risk add" 1
+cr_out "the risk ASCII-period refusal names 999%" '999%'
+cr_eq "refused trim/sentence risk rows left ledger and seal untouched" "$rsk_trim_before" \
+    "$(cat "$RUN_DIR/risks.tsv"; cat "$RUN_DIR/seal")"
+cr_run bash "$ctl" risk "$RUN_ID" add --category concentration \
+    --text "[推断] 换手率或达 1.25%" --source "https://example.test/h" --severity low --thesis t01
+cr_rc "a decimal point inside its own [推断] sentence stays exempt" 0

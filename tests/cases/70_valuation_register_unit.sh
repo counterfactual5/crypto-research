@@ -530,6 +530,33 @@ cr_has "after 3 failed attempts the revenue row is n.d. with the no-response rea
 cr_eq "a persistently down chart is tried 3 times total, not forever" "3" \
     "$(grep -c 'summary/fees/peer-b?dataType=dailyRevenue' "$f_log3" || true)"
 
+# ---- CoinPaprika fallback tickers also go through retry_down when /coins/markets is down
+printf '%s\n' '{"id":"peerb-paprika","name":"Peer B","symbol":"PEERB","total_supply":600,"max_supply":1000,"quotes":{"USD":{"price":2,"market_cap":900,"volume_24h":1}}}' > "$tmp/paprika_retry.json"
+seed "估值登记单测：CoinPaprika 备用源瞬时重试" "the paprika retry run's "
+p_log="$tmp/paprika_retry_urls.log"
+p_cnt="$tmp/paprika_retry_cnt"
+: > "$p_log"; rm -f "$p_cnt"
+STUB_PEER_LOG="$p_log" STUB_PEER_CG=down STUB_PEER_TVL_B=250 STUB_PEER_PAPRIKA="$tmp/paprika_retry.json" \
+STUB_PEER_FLAKY_SUBSTR="api.coinpaprika.com/v1/tickers/peerb-paprika" STUB_PEER_FLAKY_FAILS=2 STUB_PEER_FLAKY_COUNT="$p_cnt" \
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerb --llama peer-b --basis "备用源前两次无响应第三次恢复" --paprika peerb-paprika
+cr_rc "peer add recovers when CoinPaprika answers on the 3rd try" 0
+cr_eq "recovered CoinPaprika market cap is booked (900, not exit 3)" "900" \
+    "$(awk -F'\t' '$1 == "p01_market_cap" { print $2; exit }' "$RUN_DIR/facts.tsv")"
+cr_eq "CoinPaprika tickers URL requested 3 times (2 failures + 1 success)" "3" \
+    "$(grep -c 'api.coinpaprika.com/v1/tickers/peerb-paprika' "$p_log" || true)"
+
+p_log2="$tmp/paprika_down_urls.log"
+p_cnt2="$tmp/paprika_down_cnt"
+: > "$p_log2"; rm -f "$p_cnt2"
+p_peers_before="$(cat "$RUN_DIR/peers.tsv")"
+STUB_PEER_LOG="$p_log2" STUB_PEER_CG=down STUB_PEER_TVL_B=250 STUB_PEER_PAPRIKA="$tmp/paprika_retry.json" \
+STUB_PEER_FLAKY_SUBSTR="api.coinpaprika.com/v1/tickers/peerb-paprika" STUB_PEER_FLAKY_FAILS=10 STUB_PEER_FLAKY_COUNT="$p_cnt2" \
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama peer-a --basis "备用源持续无响应" --paprika peerb-paprika
+cr_rc "persistently down CoinPaprika still refuses with exit 3 when CG is down" 3
+cr_eq "persistently down CoinPaprika tickers tried 3 times total, not forever" "3" \
+    "$(grep -c 'api.coinpaprika.com/v1/tickers/peerb-paprika' "$p_log2" || true)"
+cr_eq "refused persistent CoinPaprika outage registered no peer" "$p_peers_before" "$(cat "$RUN_DIR/peers.tsv")"
+
 f_log4="$tmp/retry_404_urls.log"
 : > "$f_log4"
 STUB_PEER_LOG="$f_log4" STUB_PEER_NO_CHARTS=1 \

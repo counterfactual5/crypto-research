@@ -496,6 +496,7 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
         ["render-network-bme", "render-network-bme", "RENDER 燃烧结算；Fees 由燃烧额反推毛支出（中置信度）"],
         ["morpheusai", "morpheusai", "费用腿记 stETH 存款收益而非推理扣费（低置信度）"]);
     facts_upsert($run,
+        ["tp_method1", 66, "USD", "测算", "-", $TS, $TS, "inputs: mult_fees"],
         ["tp_method2", 82, "USD", "测算", "-", $TS, $TS, "inputs: revenue_1y"],
         ["tp_selected_method", 1, "-", "测算", "-", $TS, $TS, "inputs: tp_target"],
         ["peer_median_mult_fees", 45.3938, "倍", "测算", "-", $TS, $TS,
@@ -513,8 +514,8 @@ main_prefix="$(sed -n 's/ · 截至 .*$//p' "$RUN_DIR/BRIEF.md" | head -n 1)"
 cr_eq "BRIEF main line gives current price next to target price" \
     "- 主结论（默认窗 365d，近一年实绩相对法）：买入 · 现价 55.00 美元 · 目标价 66.00 美元 · 空间 20.00%" \
     "$main_prefix"
-cr_has "BRIEF names method 2 target, two-method divergence and adopted method" "$RUN_DIR/BRIEF.md" \
-    '^- 第 2 法目标价 82\.00 美元 · 两法分歧 12\.40% · 目标价采用第 1 法$'
+cr_has "BRIEF names both method targets, two-method divergence and adopted method" "$RUN_DIR/BRIEF.md" \
+    '^- 第 1 法目标价 66\.00 美元 · 第 2 法目标价 82\.00 美元 · 两法分歧 12\.40% · 目标价采用第 1 法$'
 cr_has "BRIEF median row carries each leg's sample count" "$RUN_DIR/BRIEF.md" \
     '^| 同业中位 | — | 45\.4 倍（n=3） | 95\.1 倍（n=2） | 1\.0 倍（n=1） |$'
 cr_has "BRIEF prints p01 basis verbatim" "$RUN_DIR/BRIEF.md" \
@@ -727,7 +728,7 @@ if grep -Eq '目标价采用第 [12] 法' "$RUN_DIR/BRIEF.md"; then
     cr_fail "hard n.d. BRIEF never claims 目标价采用第 1 or 2 法" "unexpected 目标价采用第 in n.d. BRIEF"
 fi
 printf 'ok   hard n.d. BRIEF never claims 目标价采用第 1 or 2 法\n'
-cr_has "hard n.d. BRIEF prints 正式目标价 n.d. line" "$RUN_DIR/BRIEF.md" '^- 第 2 法目标价 .* · 正式目标价 n\.d\.'
+cr_has "hard n.d. BRIEF prints 正式目标价 n.d. line" "$RUN_DIR/BRIEF.md" '^- 第 1 法目标价 .* · 第 2 法目标价 .* · 正式目标价 n\.d\.'
 
 # ---- max_supply n.d. is missing data, never evidence of an uncapped supply
 seed with

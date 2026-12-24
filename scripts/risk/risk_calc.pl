@@ -152,7 +152,11 @@ if ($action eq 'add') {
     refuse('发现缺文本，或文本带制表符/换行，拒绝登记') if $text eq '' || has_break($text);
     refuse('发现缺来源，或来源带制表符/换行，拒绝登记') if $source eq '' || has_break($source);
     refuse("发现要点名所影响的论点：--thesis <t 编号,…>\n") if $theses eq '';
-    my @ids = split /,/, $theses, -1;
+    my @ids;
+    for my $id (split /,/, $theses, -1) {
+        $id =~ s/^\s+|\s+$//g;
+        push @ids, $id;
+    }
     refuse("论点清单里有空项：$theses\n") if grep { $_ eq '' } @ids;
     my %thesis = map { ($_->[0] => $_) } grep { ($_->[1] // '') eq 'thesis' } judgments_rows($run);
     for my $id (@ids) {
@@ -165,10 +169,14 @@ if ($action eq 'add') {
     my %claim = map { ($_->[0] => $_) } claims_rows($run);
     my @pool;
     for my $key (split /,/, $o{'--facts'}, -1) {
+        $key =~ s/^\s+|\s+$//g;
+        refuse('引用的事实清单里有空项（连续的逗号或收尾的逗号）') if $key eq '';
         my $f = $fact{$key} or refuse("引用的事实不存在：$key");
         push @pool, fact_number($f->[1], $f->[2]);
     }
     for my $id (split /,/, $o{'--claims'}, -1) {
+        $id =~ s/^\s+|\s+$//g;
+        refuse('引用的主张清单里有空项（连续的逗号或收尾的逗号）') if $id eq '';
         my $c = $claim{$id} or refuse("引用的主张不存在：$id");
         push @pool, numbers_in_prose($c->[2]);
     }
@@ -176,7 +184,7 @@ if ($action eq 'add') {
     refuse('风险文本中的数字在 --facts 事实值与 --claims 主张原文里找不到：' . join('、', @orph)
         . '（改法：用 --facts <事实 key> 或 --claims <c 编号> 点名承载它的行，单位要一致；确属分析师估计时在该句内标 [推断]）') if @orph;
     my @rows = with_script_rows(risks_rows($run));
-    push @rows, [$cat, $STATE_OF{recorded}, $text, $source, $sev, $theses, $NOW];
+    push @rows, [$cat, $STATE_OF{recorded}, $text, $source, $sev, join(',', @ids), $NOW];
     risks_write($run, @rows);
     reseal($run);
     print "已登记 $cat\n";

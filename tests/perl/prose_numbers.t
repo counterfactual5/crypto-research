@@ -23,4 +23,13 @@ ok_('a USD fact does not back a percentage', bad('占比 55%', fact_number(55, '
 ok_('a 枚 fact backs a count', bad('流通约 158 万枚', fact_number(1580635, '枚')) eq '');
 ok_('[推断] exempts its own sentence', bad('[推断] 年化或达 9%。', ()) eq '');
 ok_('[推断] leaves the other sentences checked', bad('[推断] 年化或达 9%。回购占比 41%。', ()) eq '41%');
+# [推断] exemption is sentence-local: an ASCII full stop followed by space/end is also a sentence end,
+# while a decimal point (3.14) or a domain dot (venice.ai) must not cut a sentence in two.
+ok_('an ASCII period after space closes the previous [推断] scope', bad('[推断] 年化或达 9%. 回购占比 41%。', ()) eq '41%');
+ok_('[推断] in the first clause after an ASCII period does not exempt the next sentence', bad('[推断] 主观看好年化或达 9%. 回购占比 999%。', ()) eq '999%');
+ok_('[推断] in the second sentence after an ASCII period exempts only that sentence', bad('回购趋势延续. [推断] 未来年化通胀将达到 999%。回购占比 41%。', ()) eq '41%');
+ok_('a decimal point does not cut an [推断] sentence apart', bad('费率 [推断] 为 3.14%', ()) eq '');
+ok_('a decimal point inside a non-exempt sentence is checked whole', bad('费率 3.14%', numbers_in_prose('费率 3.14%')) eq '');
+ok_('a domain dot does not cut a sentence', bad('官网 venice.ai 公告里的回购占 41%。', ()) eq '41%');
+ok_('a domain dot does not leak bare digits into numbers', bad('见 venice.ai 说明。', ()) eq '');
 exit($fail ? 1 : 0);

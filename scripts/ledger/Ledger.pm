@@ -456,7 +456,8 @@ sub fact_number { # <fact value> <fact unit> -> ([magnitude, kind]) or () when i
 
 sub checkable_sentences { # <text> -> the sentences (delimiters kept) that no [推断] tag exempts
     my ($text) = @_;
-    my @parts = split /(。|！|？|\n)/, $text // '';
+    # ASCII '.' only ends a sentence before whitespace or end of text so 3.14 and venice.ai stay intact
+    my @parts = split /(。|！|？|\n|\.(?=\s|\z))/, $text // '';
     my @out;
     while (@parts) {
         my $body = shift @parts;
