@@ -84,4 +84,13 @@ my $died = 0;
 }
 ok_('an unset CR_FETCH_CMD dies', $died);
 
+# retry pacing: a rate limit waits Retry-After (capped at 30s) or 3s then 10s; other outages stay short
+$r = with_cmd(write_stub('limited', "429\n7\n", 0, '{}'), sub { Fetch::fetch($run, 't_429', 'https://example.invalid/x') });
+ok_('the second stdout line of a 429 is Retry-After', defined $r->{retry_after} && $r->{retry_after} == 7);
+ok_('Retry-After sets the wait', Fetch::retry_wait($r, 1) == 7);
+ok_('a long Retry-After is capped', Fetch::retry_wait({ status => 429, retry_after => 600 }, 1) == 30);
+ok_('a bare 429 backs off 3s then 10s',
+    Fetch::retry_wait({ status => 429 }, 1) == 3 && Fetch::retry_wait({ status => 429 }, 2) == 10);
+ok_('a 503 keeps the short pause', Fetch::retry_wait({ status => 503 }, 2) == 0.2);
+
 exit($fail ? 1 : 0);

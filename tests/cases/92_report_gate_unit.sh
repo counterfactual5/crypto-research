@@ -85,7 +85,7 @@ cr_run bash "$ctl" report "$RUN_ID" --done
 cr_rc "a chapter number off the ledger exits 3" 3
 cr_out "the gate names 98 美元 with its chapter" '第 1 章：.*98 美元 对不上账本'
 cr_out "the fix line is the contract's verbatim" \
-    '里的 98 美元 对不上账本——改法：换成 \{\{facts:<键>\}\} 这样的占位引用，或删掉；或把这一段标为 \[推断\]'
+    '里的 98 美元 对不上账本——改法：换成 \{\{facts:<键>\}\} 这样的占位引用，或删掉；或在该句内标 \[推断\]'
 cr_eq "the refused gate still did not set the stage done" "" "$(state_of report)"
 cr_out "the quoted snippet is the sentence holding the number" '第 1 章：「目标价 98 美元。」里的 98 美元 对不上账本'
 cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "目标价 98 美元。评级见下表。"
@@ -135,7 +135,11 @@ cr_run bash "$ctl" report "$RUN_ID" --done
 cr_no_out "99 美元 matches the ledger's own 99" '99 美元 对不上账本'
 cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "示意价格 98 美元，仅作说明。[推断]"
 cr_run bash "$ctl" report "$RUN_ID" --done
-cr_no_out "a paragraph marked [推断] is exempt from the number check" '98 美元 对不上账本'
+cr_no_out "a sentence marked [推断] is exempt from the number check" '98 美元 对不上账本'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "[推断] 示意价格 98 美元。另一处价格 97 美元。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_no_out "the tagged sentence stays exempt beside an untagged one" '98 美元 对不上账本'
+cr_out "[推断] does not cover the next sentence" '97 美元 对不上账本'
 
 # item 6's own boundaries, chapter 1 kept off the ledger so the stage cannot complete
 cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：评级 {{judgments:v01}}；{{claims:c01}}。目标价 98 美元。"

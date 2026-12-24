@@ -88,6 +88,8 @@ sub window_sum { # -> (sum|undef, why, note_tail); daily series may omit isolate
     my $sum = 0;
     $sum += $p->{vals}[$_] for $idx .. $len - 1;
     my $cnt = $len - $idx;
+    # the sum is annualised as if all n days were there, so absent days count as zero: cap them at 5%
+    return (undef, "历史不足（最近 $n 天只有 $cnt 天有记录，覆盖不足 95%）", '') if $cnt * 100 < $n * 95;
     my $tail = $cnt == $n
         ? "末尾 $n 天之和"
         : "最近 $n 个自然日区间求和（$cnt/$n 天有记录，未补缺失日 0 值）";

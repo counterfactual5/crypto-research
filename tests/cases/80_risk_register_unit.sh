@@ -271,3 +271,14 @@ cr_out "risk number refusal names the orphan figure 2080" '2080'
 cr_eq "refused risk finding wrote nothing to ledger" "$rsk_before" "$(cat "$RUN_DIR/risks.tsv" 2>/dev/null || true; cat "$RUN_DIR/seal")"
 cr_run bash "$ctl" risk "$RUN_ID" add --category liquidity --text "[推断] 成交额可能不足 2000 万美元" --source "https://example.test/r" --severity medium --thesis t01
 cr_rc "risk finding explicitly marked [推断] is exempt as an analyst estimate" 0
+perl -I"$CR_ROOT/scripts/ledger" -MLedger=facts_upsert,reseal -e '
+    my ($r) = @ARGV;
+    facts_upsert($r, ["holders_top10", 73, "%", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""]);
+    reseal($r);
+' "$RUN_DIR"
+cr_run bash "$ctl" risk "$RUN_ID" add --category concentration --text "前十大地址占 73%" --source "https://example.test/h" --severity high --thesis t01
+cr_rc "a ledger number the finding does not cite is refused" 1
+cr_run bash "$ctl" risk "$RUN_ID" add --category concentration --text "前十大地址占 73%" --source "https://example.test/h" --severity high --thesis t01 --facts holders_top10
+cr_rc "the same number cited through --facts registers" 0
+cr_run bash "$ctl" risk "$RUN_ID" add --category concentration --text "发现" --source "https://example.test/h" --severity high --thesis t01 --claims c99
+cr_rc "citing a claim that does not exist is refused" 1

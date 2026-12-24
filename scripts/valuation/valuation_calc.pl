@@ -728,10 +728,9 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     my $fm = fact_map();
     my @peers = peers_rows($run);
     my %ass; # assumption key -> [id, value string]
-    my (%ass_noev, %ass_basis);
+    my %ass_basis;
     for my $r (active_of('assumption')) {
         $ass{ $r->[4] } = [ $r->[0], $r->[5] ];
-        $ass_noev{ $r->[4] } = 1 if ($r->[11] // '') eq '待证据';
         $ass_basis{ $r->[4] } = $r->[3] // '';
     }
     my %scen; # grade -> row
@@ -873,20 +872,16 @@ sub compute { # -> everything one calc pass books and the gate re-derives
                  . (@stale_flow ? '；剔除陈旧: ' . join(',', @stale_flow) : '')];
     my $thin = $peer_flow_n < 2;
     my $thin_why = "源不可用（同业费用/收入有效样本不足，n=$peer_flow_n）";
-    # An unproven 12m supply denominator must never price tokens when current float is explicitly
-    # missing (n.d.), bypassing check_supply_vs_circ (r035 0.06 USD lesson). Legacy unit fixtures that
-    # never seeded circ_supply at all are not treated as an explicit n.d. outage here.
+    # With circ_supply n.d. the [0.5, 2.0] ratio gate is blind, so no --evidence or basis wording can vouch
+    # for the denominator (r035, twice). A ledger with no circ_supply row at all is a unit fixture: the
+    # market stage always books one.
     my $circ_row = $fm->{circ_supply};
     my $unanchored_s = 0;
     if ($ass{supply_12m}) {
-        if (($ass_basis{supply_12m} // '') =~ /数据不可用|占位/) {
-            $unanchored_s = 1;
-        }
-        elsif ($ass_noev{supply_12m} && $circ_row && ($circ_row->[1] // '') eq 'n.d.') {
-            $unanchored_s = 1;
-        }
+        $unanchored_s = 1 if ($circ_row && ($circ_row->[1] // '') eq 'n.d.')
+            || ($ass_basis{supply_12m} // '') =~ /数据不可用|占位/;
     }
-    my $unanchored_why = '源不可用（核心假设 supply_12m 无证据且流通量 circ_supply 缺失或为 n.d.，禁止用无证据分母出目标价）';
+    my $unanchored_why = '源不可用（流通量 circ_supply 缺失或 supply_12m 依据为占位，分母无法核对，不出目标价）';
 
     my $leg_build = sub { # <fdv?> -> (\@caps, \@names, \@missing_labels)
         my ($fdv) = @_;
@@ -1098,7 +1093,7 @@ sub compute { # -> everything one calc pass books and the gate re-derives
         ? $band
         : "$band（目标空间 " . fmt($up) . "%）";
     if ($unanchored_s) {
-        $band = '无法评级（核心假设 supply_12m 无证据且流通量缺失）';
+        $band = '无法评级（流通量 circ_supply 缺失，supply_12m 无法核对）';
         $content = $band;
     }
 
@@ -1182,7 +1177,7 @@ sub apply_primary_deviation_nd { # <compute hash> <why> -> clears TP/scenario/up
     $c->{single_peer_ref_price} = undef;
     $c->{tpscen} = { bear => undef, base => undef, bull => undef };
     if ($c->{unanchored_s}) {
-        $c->{band} = "无法评级（核心假设 supply_12m 无证据且流通量缺失）；另有主窗偏离：$why";
+        $c->{band} = "无法评级（流通量 circ_supply 缺失，supply_12m 无法核对）；另有主窗偏离：$why";
         $c->{content} = $c->{band};
     }
     else {

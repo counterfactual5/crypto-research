@@ -78,9 +78,11 @@ perl -MJSON::PP -e '
     open my $h, "<", $sfile or die; local $/; my $s = JSON::PP->new->decode(<$h>); close $h;
     my $p = $s->{hyperliquid}{usd} or die "no hyperliquid usd in simple fixture";
     my $list = [
-        { id => "decoy-hype", symbol => "HYPE", circulating_supply => 111, total_supply => 222,
+        { id => "hype-hyperliquid-wrapped", name => "Wrapped HYPE", symbol => "HYPE", circulating_supply => 7, total_supply => 8,
+          quotes => { USD => { price => $p, market_cap => 99999999999 } } },
+        { id => "decoy-hype", name => "Hyperliquid", symbol => "HYPE", circulating_supply => 111, total_supply => 222,
           quotes => { USD => { price => $p * 5, market_cap => 999999 } } },
-        { id => "hype-real", symbol => "HYPE", circulating_supply => 333333333, total_supply => 555555555,
+        { id => "hype-hyperliquid", name => "Hyperliquid", symbol => "HYPE", circulating_supply => 333333333, total_supply => 555555555,
           max_supply => 1000000000,
           quotes => { USD => { price => $p * 1.02, market_cap => 12345678900 } } },
     ];

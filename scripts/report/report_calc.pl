@@ -17,7 +17,7 @@ use strict;
 use warnings;
 use Ledger qw(peers_rows facts_rows claims_rows judgments_rows narrative_rows narrative_set judgments_append
               judgments_set_state sources_rows risks_rows state_get state_set read_tsv write_atomic
-              reseal utc_now);
+              reseal utc_now checkable_sentences);
 
 my $usage = <<'EOF';
 usage: report_calc.pl <run dir> narr set --chapter <1-7> --text "<text>"
@@ -87,6 +87,8 @@ my %CHECK_UNIT = ('USD' => [['美元', 1], ['万美元', 1e4], ['亿美元', 1e8
                   '%'  => [['%', 1]],
                   '倍'  => [['倍', 1]]);
 my $NON_INDEP_LINE = '核验未独立（驱动者自查）：主张未经两个不同派发 id 的核验者反驳；不得仅写核验 ok。';
+
+my $VERIFY_SCOPE_LINE = '核验口径：引句核对只证明引句出现在来源页上，不证明它支持主张的结论；attested 指两个不同派发编号投过票，编号由投票方自报，脚本不能证明核验者彼此独立。';
 
 sub risk_done_p { return (state_get($run, 'risk') // '') eq 'done' }
 sub report_done_p { return (state_get($run, 'report') // '') eq 'done' }
@@ -893,6 +895,7 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
         . '；n.d. 或源不可用的事实 ' . ($nd + 0) . ' 项；既无发现也无覆盖的类别 ' . (@uncov ? join(',', @uncov) : '无');
     # non-independent verification (源不可用 or ok（非独立）) must sit next to the coverage line
     push @lines9, $NON_INDEP_LINE if $tv =~ /\A源不可用/ || $tv eq 'ok（非独立）';
+    push @lines9, $VERIFY_SCOPE_LINE if $tv =~ /\Aok/;
     push @lines9, '', emotion_coverage_sentence();
     my @stages = map { [ ($_->[0] // ''), ($_->[1] // '') ] } read_tsv("$run/state.tsv");
     push @lines9, '', kv_table(['阶段', '状态'], @stages);
@@ -991,13 +994,14 @@ sub check_judgment_numbers { # the numbers of the chapters' own text must be the
     for my $n (1 .. 7) {
         my $text = $NARR{$n};
         next unless defined $text && $text ne '';
-        next if $text =~ /\[推断\]/; # a paragraph marked as an inference is exempt as a whole
-        my $masked = placeholder_mask($text);
-        while ($masked =~ /(-?[0-9]+(?:\.[0-9]+)?)\s*(亿美元|万美元|亿枚|万枚|美元|枚|%|倍)/g) {
-            my ($num, $word) = ($1, $2);
-            next if ledger_has_number($num, $word);
-            push @out, "第 $n 章：「" . sentence_around($masked, $-[0]) . "」里的 $num $word 对不上账本"
-                . '——改法：换成 {{facts:<键>}} 这样的占位引用，或删掉；或把这一段标为 [推断]';
+        for my $sentence (checkable_sentences($text)) {
+            my $masked = placeholder_mask($sentence);
+            while ($masked =~ /(-?[0-9]+(?:\.[0-9]+)?)\s*(亿美元|万美元|亿枚|万枚|美元|枚|%|倍)/g) {
+                my ($num, $word) = ($1, $2);
+                next if ledger_has_number($num, $word);
+                push @out, "第 $n 章：「" . sentence_around($masked, $-[0]) . "」里的 $num $word 对不上账本"
+                    . '——改法：换成 {{facts:<键>}} 这样的占位引用，或删掉；或在该句内标 [推断]';
+            }
         }
     }
     return @out;
@@ -1388,6 +1392,16 @@ sub primary_deviation_warning { # -> mandatory BRIEF line for valuation_primary_
     return '';
 }
 
+sub single_peer_line { # BRIEF's yardstick when one peer is all there is: multiples, never a converted price
+    return '' unless $FACT{single_peer_ref_price} && defined num_of($FACT{single_peer_ref_price}[1]);
+    my $mult = sub { my $r = $FACT{ $_[0] }; my $v = $r ? num_of($r->[1]) : undef;
+                     return defined $v ? brief_mult($v) : 'n.d.' };
+    return '- 单一同业对照（不是估值，仅 1 家有效同业，正式目标价仍 n.d.）：'
+        . join('；', map { ($_->[0] . '倍数 本资产 ' . $mult->("mult_$_->[1]") . ' / 同业 '
+                           . $mult->("peer_median_mult_$_->[1]")) } ['费用', 'fees'], ['收入', 'revenue'])
+        . '；折算金额见 REPORT 第 5 章';
+}
+
 sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not process log
     my $as_of = scope_value('as_of') // '-';
     my $def = default_window();
@@ -1424,8 +1438,7 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
     my $method2_line = defined $sel_num
         ? "- 第 2 法目标价 $tp2_disp · 两法分歧 $div_disp · 目标价采用第 $sel_num 法"
         : "- 第 2 法目标价 $tp2_disp · 两法分歧 $div_disp · 正式目标价 n.d.（未采用第 1 法或第 2 法）";
-    my $sp_disp = ($FACT{single_peer_ref_price} && defined num_of($FACT{single_peer_ref_price}[1]))
-        ? plain_money($FACT{single_peer_ref_price}) : undef;
+    my $sp_line = single_peer_line();
     my $pdw = primary_deviation_warning();
     my @must = ('核验：' . $tv);
     push @must, $NON_INDEP_LINE if $tv =~ /\A源不可用/ || $tv eq 'ok（非独立）';
@@ -1466,8 +1479,8 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
         my @unblock;
         my $pn = active_peer_flow_n();
         push @unblock, "补充口径可比且序列新鲜的同业使主窗有效同业 n≥2（当前 n=$pn）" if defined $pn && $pn < 2;
-        if ($FACT{supply_12m} && index(($FACT{supply_12m}->[7] // ''), '无证据') >= 0) {
-            push @unblock, '为 supply_12m 补充非 n.d. 的 --evidence 并补齐 circ_supply';
+        if ($FACT{circ_supply} && ($FACT{circ_supply}[1] // '') eq 'n.d.') {
+            push @unblock, '重跑 market 补齐流通量 circ_supply';
         }
         @unblock = ('核对主窗样本与核心假设数据来源，排除陈旧或缺失项') unless @unblock;
         push @falsify_rows, '- 解除「无法评级」的估值条件：' . join('；', @unblock) . '（重跑 valuation）。';
@@ -1484,7 +1497,7 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
         '## 结论',
         $main_line,
         $method2_line,
-        ($sp_disp ? "- 单家参照折算价（非估值目标价）：$sp_disp（仅 1 家有效同业折算，正式目标价仍 n.d.）" : ()),
+        ($sp_line ? $sp_line : ()),
         '', # a pipe table glued to a list item is swallowed by markdown renderers
         multi_horizon_table(),
         '',
@@ -1643,10 +1656,8 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
             push @out, 'BRIEF 未披露同业费用/收入有效样本不足（n<2，两法均无结果）';
         }
     }
-    if ($FACT{single_peer_ref_price} && defined num_of($FACT{single_peer_ref_price}[1])) {
-        push @out, 'BRIEF 漏了单家参照折算价（非估值目标价）披露'
-            if index($content, '单家参照折算价（非估值目标价）') < 0
-            || index($content, plain_money($FACT{single_peer_ref_price})) < 0;
+    if (single_peer_line() ne '' && index($content, single_peer_line()) < 0) {
+        push @out, 'BRIEF 漏了单一同业对照行';
     }
     {
         my @su = thesis_self_unchecked_claims();
@@ -1837,6 +1848,10 @@ if ($action eq 'exe') {
                    . " —— 改 --stop 为引用水平事实的真实数值，或只引用路标编号（sNN）/现价表达止损情境，拒绝登记");
         }
     }
+    # the card describes a long entry, so the invalidation price sits under the whole entry range
+    my ($floor) = sort { $a <=> $b } @pts;
+    refuse("执行卡证伪位 $stop 必须低于入场区下限 $floor（执行卡只描述做多进场），拒绝登记")
+        unless num_of($stop) < $floor;
     my ($new) = judgments_append($run, ['execution', $th, "入场 $entry；证伪位 $stop；再评估 $re",
                                        $entry, $stop, '-', '-', '-', '-', "$ef;$sf;$re", '-', $NOW]);
     for my $r (judgments_rows($run)) {

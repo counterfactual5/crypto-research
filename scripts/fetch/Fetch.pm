@@ -38,7 +38,9 @@ sub fetch { # <run dir> <name> <url> -> {class, status, body, body_path, reason}
                  reason => '源不可用（无响应）' };
     }
     my $first = <$fh>;
+    my $second = <$fh>; # optional: the Retry-After seconds of the response
     close $fh;
+    my ($retry_after) = defined $second ? $second =~ /\A\s*([0-9]+)\s*\z/ : ();
     my $rc = $? >> 8;
     my ($code) = defined $first ? ($first =~ /\A\s*([0-9]+)/ ? ($1) : ()) : ();
     if ($rc != 0 || !defined $code) {
@@ -51,7 +53,8 @@ sub fetch { # <run dir> <name> <url> -> {class, status, body, body_path, reason}
     if (open my $b, '<', $body_f) { local $/; $body = <$b> // ''; close $b }
     my $class = _classify($code);
     my $reason = $class eq 'ok' ? '' : ($class eq 'down' ? "源不可用（HTTP $code）" : "检索范围内未发现（HTTP $code）");
-    return { class => $class, status => $code, body => $body, body_path => $body_f, reason => $reason };
+    return { class => $class, status => $code, body => $body, body_path => $body_f, reason => $reason,
+             retry_after => $retry_after };
 }
 
 sub retry_down { # <coderef: () -> fetch/fetch_json result> -> result after up to 3 tries on transient "down"
@@ -63,9 +66,17 @@ sub retry_down { # <coderef: () -> fetch/fetch_json result> -> result after up t
     for my $try (1 .. 3) {
         $r = $fn->();
         last if (($r->{class} // '') ne 'down' || $try == 3);
-        select(undef, undef, undef, 0.2);
+        select(undef, undef, undef, retry_wait($r, $try));
     }
     return $r;
+}
+
+sub retry_wait { # <result> <try just made> -> seconds to pause before the next one
+    my ($r, $try) = @_;
+    return 0.2 unless ($r->{status} // 0) == 429; # a rate limit is counted per minute: 0.2s cannot clear it
+    my $after = $r->{retry_after};
+    return $after < 30 ? $after : 30 if defined $after;
+    return $try == 1 ? 3 : 10;
 }
 
 sub _classify { # <http code> -> ok | down | not_found

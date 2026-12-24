@@ -224,7 +224,7 @@ for my $p (['fdv',          'fully_diluted_valuation.usd', ['fully_diluted_valua
 
 # CoinPaprika fallback: only when CoinGecko coins/{id} is an outage (class "down") — never when CoinGecko
 # answered and lacks a field such as max_supply. Only still-n.d. market_cap/circ_supply/total_supply rows
-# are filled, and a candidate must match symbol AND sit within 15% of the multi-source median price.
+# are filled, and a candidate must match symbol AND name AND sit within 15% of the multi-source median price.
 # A failed lookup leaves the original n.d. rows (provenance and reason text included) byte-identical.
 if ($f_coin->{class} eq 'down') {
     my %need_nd;
@@ -237,11 +237,17 @@ if ($f_coin->{class} eq 'down') {
         my $list = ($cp->{class} eq 'ok' && ref($cp->{doc}) eq 'ARRAY') ? $cp->{doc} : undef;
         my ($pnow) = map { $_->[1] + 0 } grep { $_->[0] eq 'price' && ($_->[1] // '') ne 'n.d.' } @rows;
         my $want_sym = uc($ticker);
+        # a symbol is not an identity: the name (or the id behind its symbol prefix) must also be the asset's
+        my $plain = sub { my $t = lc($_[0] // ''); $t =~ s/[^a-z0-9]//g; return $t };
+        my %want_name = map { $plain->($_) => 1 }
+            grep { defined $_ && $_ ne '' && $_ ne '-' } $cg_id, table_get($run, 'scope.tsv', 'llama_slug');
         my @cand;
         if ($list && defined $pnow && $pnow > 0) {
             for my $it (@$list) {
                 next unless ref($it) eq 'HASH';
                 next unless defined $it->{symbol} && uc($it->{symbol}) eq $want_sym;
+                (my $id_tail = $it->{id} // '') =~ s/\A[^-]*-//;
+                next unless $want_name{ $plain->($it->{name}) } || $want_name{ $plain->($id_tail) };
                 my $q = hval($it, 'quotes', 'USD');
                 next unless ref($q) eq 'HASH';
                 my $cp_price = num($q->{price});
@@ -266,7 +272,7 @@ if ($f_coin->{class} eq 'down') {
                 next unless defined $v;
                 my $unit = $k eq 'market_cap' ? 'USD' : '枚';
                 $r = row($k, $v, $unit, 'CoinPaprika', '/v1/tickers', $NOW,
-                    "inputs: CoinPaprika /v1/tickers（CoinGecko coins/{id} 源不可用兜底；symbol=$want_sym 与现价交叉偏差 ≤15% 匹配）");
+                    "inputs: CoinPaprika /v1/tickers（CoinGecko coins/{id} 源不可用兜底；symbol=$want_sym、名称一致且与现价偏差 ≤15% 匹配）");
             }
         }
     }

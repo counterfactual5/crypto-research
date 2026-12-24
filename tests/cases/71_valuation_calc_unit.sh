@@ -701,8 +701,13 @@ cr_eq "unproven supply_12m makes tp_method2 n.d." "n.d." "$(fcol tp_method2)"
 cr_eq "unproven supply_12m makes adopted tp_target n.d." "n.d." "$(fcol tp_target)"
 cr_eq "unproven supply_12m makes upside_base n.d." "n.d." "$(fcol upside_base)"
 cr_eq "unproven supply_12m gives no single-peer reference price" "n.d." "$(fcol single_peer_ref_price)"
-cr_has "unproven supply_12m tp_method1 reason names core assumption lack of evidence" "$RUN_DIR/facts.tsv" '^tp_method1\tn\.d\..*supply_12m.*无证据'
-cr_has "rating row is 无法评级 naming unproven supply_12m" "$RUN_DIR/judgments.tsv" $'\t''rating''\t''-\t''无法评级（核心假设 supply_12m 无证据'
+cr_has "unproven supply_12m tp_method1 reason names core assumption lack of evidence" "$RUN_DIR/facts.tsv" '^tp_method1\tn\.d\..*circ_supply.*supply_12m'
+cr_has "rating row is 无法评级 naming unproven supply_12m" "$RUN_DIR/judgments.tsv" $'\t''rating''\t''-\t''无法评级（流通量 circ_supply 缺失'
+# r035 retried: any non-n.d. fact passed as --evidence must not price tokens while circ_supply is n.d.
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 1000000000 --basis "按解锁时间表推算" --evidence price
+cr_rc "supply_12m citing the spot price registers" 0
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_eq "unrelated evidence cannot unlock a target while circ_supply is n.d." "n.d." "$(fcol tp_target)"
 cr_run bash "$ctl" valuation "$RUN_ID" --done
 cr_rc "valuation --done completes honestly in 无法评级 instead of deadlocking" 0
 

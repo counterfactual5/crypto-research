@@ -33,7 +33,7 @@ usage: crypto_research_ctl.sh init "<问题>" --asset <ticker>
        crypto_research_ctl.sh scenario <运行编号> add --name <bear|base|bull> --text "<经营假设>" --revenue <比例> --multiple <比例> (--facts <事实 key,…> | --claims <c 编号,…>)
        crypto_research_ctl.sh ruling <运行编号> add --follow <1|2> --reason "<另一法为什么折价>"
        crypto_research_ctl.sh valuation <运行编号> [--window <30d|90d|365d>] | --done
-       crypto_research_ctl.sh risk <运行编号> add --category <contracts|regulatory|concentration|unlocks|liquidity|dependency|correlation> --text "<发现>" --source "<URL 或文档名>" --severity <high|medium|low> --thesis <t 编号,…>
+       crypto_research_ctl.sh risk <运行编号> add --category <contracts|regulatory|concentration|unlocks|liquidity|dependency|correlation> --text "<发现>" --source "<URL 或文档名>" --severity <high|medium|low> --thesis <t 编号,…> [--facts <事实 key,…>] [--claims <c 编号,…>]
        crypto_research_ctl.sh risk <运行编号> cover --category <类别> --state <检索范围内未发现|源不可用> --checked "<实际查过的来源>"
        crypto_research_ctl.sh risk <运行编号> | --done
        crypto_research_ctl.sh sources <运行编号>
@@ -659,7 +659,7 @@ case "$sub" in
                 else
                     ract="${1:-}"; shift
                     case "$ract" in add|cover) ;; *) die_usage ;; esac
-                    rcat="" rtext="" rsource="" rsev="" rtheses="" rstate="" rchecked=""
+                    rcat="" rtext="" rsource="" rsev="" rtheses="" rstate="" rchecked="" rfacts="" rclaims=""
                     while [[ $# -gt 0 ]]; do
                         case "$1" in
                             --category) [[ $# -ge 2 ]] || die_usage; rcat="$2"; shift 2 ;;
@@ -672,6 +672,10 @@ case "$sub" in
                             --severity=*) rsev="${1#--severity=}"; shift ;;
                             --thesis) [[ $# -ge 2 ]] || die_usage; rtheses="$2"; shift 2 ;;
                             --thesis=*) rtheses="${1#--thesis=}"; shift ;;
+                            --facts) [[ $# -ge 2 ]] || die_usage; rfacts="$2"; shift 2 ;;
+                            --facts=*) rfacts="${1#--facts=}"; shift ;;
+                            --claims) [[ $# -ge 2 ]] || die_usage; rclaims="$2"; shift 2 ;;
+                            --claims=*) rclaims="${1#--claims=}"; shift ;;
                             --state) [[ $# -ge 2 ]] || die_usage; rstate="$2"; shift 2 ;;
                             --state=*) rstate="${1#--state=}"; shift ;;
                             --checked) [[ $# -ge 2 ]] || die_usage; rchecked="$2"; shift 2 ;;
@@ -694,7 +698,8 @@ case "$sub" in
                         [[ -n "$rtheses" ]] || refused "发现要点名所影响的论点：--thesis <t 编号,…>"
                         case "$rtheses" in ,*|*,|*,,*) refused "论点清单里有空项：$rtheses" ;; esac
                         exec bash "$here/scripts/risk/risk.sh" "$RUN_DIR" add --category "$rcat" --text "$rtext" \
-                            --source "$rsource" --severity "$rsev" --thesis "$rtheses"
+                            --source "$rsource" --severity "$rsev" --thesis "$rtheses" \
+                            --facts "$rfacts" --claims "$rclaims"
                     else
                         case "$rstate" in
                             检索范围内未发现|源不可用) ;;

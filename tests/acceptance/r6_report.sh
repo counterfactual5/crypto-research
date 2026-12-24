@@ -194,7 +194,7 @@ narr() { # <chapter> <text>
     check_eq "$SCN 写第 $1 章打印已写入" "已写入第 $1 章" "$(last_line "$CR_OUT")"
 }
 card() { # the execution card of the happy path; anchored to high_55d (= 58 in the ok market fixture, within +-3% of 57 and 58)
-    cr execution "$RUN" set --thesis t01 --entry "57-58" --entry-facts high_55d --stop 57 --stop-facts s01,high_55d --recheck e01
+    cr execution "$RUN" set --thesis t01 --entry "57-58" --entry-facts high_55d --stop 45 --stop-facts s01 --recheck e01
     check_eq "$SCN 登记执行卡退出 0" 0 "$CR_RC"
     check_eq "$SCN 登记执行卡打印编号" "x01" "$(last_line "$CR_OUT")"
 }
@@ -358,7 +358,7 @@ p1_main() {
     check_eq "P1 证伪位与所引价格水平事实不符是拒绝" 1 "$CR_RC"
     check_eq "P1 被拒的执行卡一行都没写" "$sig" "$(seal_of "$f")"
     card
-    check_jrow "P1 x01 这一行照登记的样子入账" "$f" x01 "execution${TAB}t01${TAB}入场 57-58；证伪位 57；再评估 e01${TAB}57-58${TAB}57${TAB}-${TAB}-${TAB}-${TAB}-${TAB}high_55d;s01,high_55d;e01${TAB}-"
+    check_jrow "P1 x01 这一行照登记的样子入账" "$f" x01 "execution${TAB}t01${TAB}入场 57-58；证伪位 45；再评估 e01${TAB}57-58${TAB}45${TAB}-${TAB}-${TAB}-${TAB}-${TAB}high_55d;s01;e01${TAB}-"
     # the causal sentence while |z_1d| < 2
     cr report "$RUN" --done
     check_eq "P1 行情章有因果句时 --done 退出 3" 3 "$CR_RC"
@@ -404,7 +404,7 @@ p1_main() {
     check_placeholders "P1" "$f" 5 "$(jcol "$f" r01 4)"
     check_placeholders "P1" "$f" 6 "$(scen_render "$f" b01)" "$(sign_render "$f" s02)"
     check_placeholders "P1" "$f" 7 "$(fact_render "$f" beta_90d)"
-    check_has "P1 第 8 章有执行卡" "入场 57-58；证伪位 57；再评估 e01" "$(chap "$f/REPORT.md" 8)"
+    check_has "P1 第 8 章有执行卡" "入场 57-58；证伪位 45；再评估 e01" "$(chap "$f/REPORT.md" 8)"
     cr report "$RUN" --check
     check_eq "P1 刚渲染完 --check 退出 0" 0 "$CR_RC"
     # once the stage is done nothing writes any more, reading stays allowed

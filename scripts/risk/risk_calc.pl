@@ -1,5 +1,5 @@
 #!/usr/bin/perl
-# risk_calc.pl <run dir> add --category <c> --text "<text>" --source "<source>" --severity <high|medium|low> --thesis <t ids>
+# risk_calc.pl <run dir> add --category <c> --text "<text>" --source "<source>" --severity <high|medium|low> --thesis <t ids> [--facts <keys>] [--claims <c ids>]
 #              | risk_calc.pl <run dir> cover --category <c> --state <检索范围内未发现|源不可用> --checked "<what was checked>"
 #              | risk_calc.pl <run dir> list
 #              | risk_calc.pl <run dir> gate            (the entry maps risk --done to this)
@@ -14,11 +14,11 @@
 use strict;
 use warnings;
 use Ledger qw(facts_rows judgments_rows risks_rows risks_write sources_rows state_get state_set reseal utc_now
-              claims_rows numbers_in_prose orphan_text_numbers);
+              claims_rows numbers_in_prose fact_number orphan_text_numbers);
 
 my $usage = <<'EOF';
 usage: risk_calc.pl <run dir> add --category <contracts|regulatory|concentration|unlocks|liquidity|dependency|correlation>
-                         --text "<text>" --source "<URL or document>" --severity <high|medium|low> --thesis <t ids>
+                         --text "<text>" --source "<URL or document>" --severity <high|medium|low> --thesis <t ids> [--facts <keys>] [--claims <c ids>]
        risk_calc.pl <run dir> cover --category <c> --state <检索范围内未发现|源不可用> --checked "<what was checked>"
        risk_calc.pl <run dir> list
        risk_calc.pl <run dir> gate
@@ -143,7 +143,7 @@ sub coverage_map { # [rows...] -> (category -> state) for the seven categories: 
 
 if ($action eq 'add') {
     stage_gates_write();
-    my %o = opts_of(qw(--category --text --source --severity --thesis));
+    my %o = opts_of(qw(--category --text --source --severity --thesis --facts --claims));
     my ($cat, $text, $source, $sev, $theses) = @o{qw(--category --text --source --severity --thesis)};
     usage_die("--category 只能是 contracts、regulatory、concentration、unlocks、liquidity、dependency 或 correlation: "
               . "$cat\n") unless $CAT{$cat};
@@ -160,11 +160,21 @@ if ($action eq 'add') {
         refuse("论点不存在或已撤回：$id（--thesis 点名没被撤回的 t 编号）\n")
             unless $t && ($t->[11] // '') !~ /\A已撤回/;
     }
-    my @pool = map { num_of($_->[1]) } grep { defined num_of($_->[1]) } facts_rows($run);
-    for my $c (claims_rows($run)) { push @pool, numbers_in_prose($c->[2] // '') }
+    # numbers in the text rest on what this finding cites, not on whatever the ledger happens to hold
+    my %fact  = map { ($_->[0] => $_) } facts_rows($run);
+    my %claim = map { ($_->[0] => $_) } claims_rows($run);
+    my @pool;
+    for my $key (split /,/, $o{'--facts'}, -1) {
+        my $f = $fact{$key} or refuse("引用的事实不存在：$key");
+        push @pool, fact_number($f->[1], $f->[2]);
+    }
+    for my $id (split /,/, $o{'--claims'}, -1) {
+        my $c = $claim{$id} or refuse("引用的主张不存在：$id");
+        push @pool, numbers_in_prose($c->[2]);
+    }
     my @orph = orphan_text_numbers($text, \@pool);
-    refuse('风险文本中的数字在账本事实与主张原文里找不到：' . join('、', @orph)
-        . '（改法：数字须先入账为事实或写进主张，确属分析师估计时标 [推断]）') if @orph;
+    refuse('风险文本中的数字在 --facts 事实值与 --claims 主张原文里找不到：' . join('、', @orph)
+        . '（改法：用 --facts <事实 key> 或 --claims <c 编号> 点名承载它的行，单位要一致；确属分析师估计时在该句内标 [推断]）') if @orph;
     my @rows = with_script_rows(risks_rows($run));
     push @rows, [$cat, $STATE_OF{recorded}, $text, $source, $sev, $theses, $NOW];
     risks_write($run, @rows);

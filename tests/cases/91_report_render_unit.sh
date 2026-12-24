@@ -408,8 +408,10 @@ cr_rc "n.d. single-peer brief fixture passes report --done" 0
 cr_has "n.d. BRIEF prints 正式目标价 n.d. instead of picking a method" "$RUN_DIR/BRIEF.md" \
     '^- 第 2 法目标价 .* · 两法分歧 .* · 正式目标价 n\.d\.'
 b_no_line "n.d. BRIEF never prints 目标价采用第 1 法 or 第 2 法" "$RUN_DIR/BRIEF.md" '目标价采用第 [12] 法'
-cr_has "BRIEF shows single_peer_ref_price with non-target label" "$RUN_DIR/BRIEF.md" \
-    '单家参照折算价（非估值目标价）.*12\.50 美元'
+cr_has "BRIEF compares multiples against the single peer, not a price" "$RUN_DIR/BRIEF.md" \
+    '单一同业对照（不是估值.*费用倍数 本资产 n\.d\. / 同业 3'
+b_no_line "BRIEF carries no single-peer converted price" "$RUN_DIR/BRIEF.md" '12\.50 美元'
+chap_has "chapter 9 states what the verification marks do not prove" 9 '核验口径：.*不证明.*自报'
 chap_has "chapter 5 shows single_peer_ref_price with non-target label" 5 \
     '\| 单家参照折算价（非估值目标价） \| 12\.50 美元'
 cr_has "BRIEF names p02 main-window non-inclusion reason verbatim" "$RUN_DIR/BRIEF.md" \

@@ -14,7 +14,7 @@
 use strict;
 use warnings;
 use Ledger qw(claims_rows facts_rows state_get state_set judgments_rows judgments_append judgments_set_state reseal utc_now
-              numbers_in_prose orphan_text_numbers);
+              numbers_in_prose fact_number orphan_text_numbers);
 
 my $GATE_BEFORE_THESIS = '论点阶段还没完成：估值接在论点之后（next 会给出命令）';
 my $GATE_VALUATION_DONE = '估值阶段已完成，账本不再改写；要改估值，另起一个新运行';
@@ -88,7 +88,7 @@ if ($action eq 'add') {
     my @pool;
     for my $fr (facts_rows($run)) {
         next unless $facts eq '' ? 0 : grep { $_ eq $fr->[0] } split /,/, $facts;
-        push @pool, $fr->[1] + 0 if defined $fr->[1] && $fr->[1] =~ /\A-?[0-9]+(?:\.[0-9]+)?\z/;
+        push @pool, fact_number($fr->[1], $fr->[2]);
     }
     for my $cr (claims_rows($run)) {
         next unless $claims eq '' ? 0 : grep { $_ eq $cr->[0] } split /,/, $claims;
@@ -96,7 +96,7 @@ if ($action eq 'add') {
     }
     my @orph = orphan_text_numbers($text, \@pool);
     refuse('论点里的数字在引用的主张原文与 --facts 事实值里找不到：' . join('、', @orph)
-        . '（改法：把承载该数字的事实加进 --facts 或改引含该数字的主张；确属推算值时在论点开头标 [推断]）') if @orph;
+        . '（改法：把承载该数字的事实加进 --facts 或改引含该数字的主张；单位要一致，百分数只认百分数；确属推算值时在该句内标 [推断]）') if @orph;
     my ($id) = judgments_append($run, ['thesis', '-', $text, '-', '-', '-', '-', '-', '-',
                                        join(';', @refs), '-', utc_now()]);
     reseal($run);

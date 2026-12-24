@@ -31,7 +31,7 @@ url="$1"; out="$2"
 case "${FSTUB_MODE:-ok}" in
     down) exit 1 ;;
     nonnumber) printf '%s\n' 200; printf '%s' 'definitely not a number' > "$out"; exit 0 ;;
-    holders429) case "$url" in *dailyHoldersRevenue) printf '%s\n' 429; printf '%s' '{}' > "$out"; exit 0 ;; esac ;;
+    holders429) case "$url" in *dailyHoldersRevenue) printf '%s\n' 429 0; printf '%s' '{}' > "$out"; exit 0 ;; esac ;;
     holdersmissing) case "$url" in *dailyHoldersRevenue) printf '%s\n' 200; printf '%s' '{}' > "$out"; exit 0 ;; esac ;;
     tvl404) case "$url" in *api.llama.fi/tvl/*) printf '%s\n' 404; printf '%s' '{"error":1}' > "$out"; exit 0 ;; esac ;;
 esac
@@ -297,9 +297,10 @@ mkdir -p "$sfx"
 perl -MTime::Local -MJSON::PP -e '
     my ($fx) = @ARGV;
     my $day0 = int(Time::Local::timegm(0, 0, 0, 7, 11, 2026) / 86400); # 2026-12-07
-    my (@pf, @pr);
+    my (@pf, @pr, @thin);
     for my $off (-39 .. 0) {
-        next if $off == -3 || $off == -17; # two isolated missing days inside last 30, max gap 2 days
+        push @thin, [($day0 + $off) * 86400, 10] unless $off == -3 || $off == -17; # 28/30: under the 95% floor
+        next if $off == -17; # one isolated missing day inside the last 30
         my $ep = ($day0 + $off) * 86400;
         push @pf, [$ep, 10];
         push @pr, [$ep, 20];
@@ -309,6 +310,7 @@ perl -MTime::Local -MJSON::PP -e '
     $dup[-2][0] = $dup[-1][0]; # duplicated last day inside last 30 days
     my $w = sub { my ($n, $pts) = @_; open my $h, ">", "$fx/$n" or die; print {$h} JSON::PP->new->canonical->encode({ totalDataChart => $pts }); close $h };
     $w->("fees_sparsecoin.json", \@pf); $w->("revenue_sparsecoin.json", \@pr);
+    $w->("fees_thincoin.json", \@thin); $w->("revenue_thincoin.json", \@thin);
     $w->("fees_weeklycoin.json", \@wk); $w->("revenue_weeklycoin.json", \@wk);
     $w->("fees_dupcoin.json", \@dup);   $w->("revenue_dupcoin.json", \@dup);
 ' "$sfx"
@@ -333,7 +335,7 @@ printf '%s\n' 404; printf '{}' > "$out"; exit 0
 EOF
 export SFSTUB_FX="$sfx" CRYPTO_RESEARCH_FETCH="bash $sstub"
 
-for slug in sparsecoin weeklycoin dupcoin; do
+for slug in sparsecoin thincoin weeklycoin dupcoin; do
     cr_run bash "$ctl" init "日度窗口日历覆盖：$slug" --asset HYPE
     cr_rc "init exits 0 for $slug" 0
     rid="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
@@ -342,12 +344,15 @@ for slug in sparsecoin weeklycoin dupcoin; do
     cr_run bash "$ctl" fundamentals "$rid" --llama "$slug" --basis "提供方日度费用序列"
     cr_rc "fundamentals script exits 0 for $slug" 0
     if [[ "$slug" == sparsecoin ]]; then
-        cr_eq "sparse daily 30d sums the 28 present days without adding zeros (28x10=280)" "280" "$(col "$d" fees_30d 2)"
-        cr_eq "sparse daily revenue 30d is 28x20=560" "560" "$(col "$d" revenue_30d 2)"
-        cr_has "sparse 30d note discloses 28/30 recorded days" "$d/facts.tsv" '^fees_30d\t.*30 个自然日.*28/30 天有记录'
+        cr_eq "sparse daily 30d sums the 29 present days without adding zeros (29x10=290)" "290" "$(col "$d" fees_30d 2)"
+        cr_eq "sparse daily revenue 30d is 29x20=580" "580" "$(col "$d" revenue_30d 2)"
+        cr_has "sparse 30d note discloses 29/30 recorded days" "$d/facts.tsv" '^fees_30d\t.*30 个自然日.*29/30 天有记录'
         cr_eq "sparse 90d still short of 40-day span" "n.d." "$(col "$d" fees_90d 2)"
         cr_eq "sparse 90d reason counts calendar span 40 days" "历史不足（现有 40 天，需要 90 天）" "$(col "$d" fees_90d 8)"
         cr_eq "sparse 1y reason counts calendar span 40 days" "历史不足（现有 40 天，需要 365 天）" "$(col "$d" fees_1y 8)"
+    elif [[ "$slug" == thincoin ]]; then
+        cr_eq "28 of 30 recorded days is not summed" "n.d." "$(col "$d" fees_30d 2)"
+        cr_has "thin coverage reason names the floor" "$d/facts.tsv" '^fees_30d\t.*n\.d\..*28 天有记录.*95%'
     elif [[ "$slug" == weeklycoin ]]; then
         cr_eq "weekly buckets are not a 30d daily sum" "n.d." "$(col "$d" fees_30d 2)"
         cr_has "weekly bucket refusal names the too-large gap" "$d/facts.tsv" '^fees_30d\t.*n\.d\..*间隔'

@@ -39,8 +39,8 @@
 
 ## 失败分类与分歧
 
-- 没有响应，或 HTTP 5xx、401、403、408、429 → `源不可用`；2xx 缺字段、400、404 及其余 4xx → `检索范围内未发现`。都不补 0。CoinGecko `coins/{id}` 与 `simple/price` 两个请求对 `源不可用`（`down` 类）自动重试（最多 3 次，间隔 0.2s）；400/404 等 `not_found` 类不重试、立即返回。
-- **`coins/{id}` 源不可用时的 CoinPaprika 惰性兜底（规则变更说明）**：仅当 `coins/{id}` 响应被分类为 `down`（`源不可用`，不含 2xx 正常响应只是缺 `max_supply` 字段，也不含 400/404）且 `market_cap`/`circ_supply`/`total_supply` 中仍有 `n.d.` 时，请求 `https://api.coinpaprika.com/v1/tickers`（同样走 3 次重试）。候选币须满足符号 `symbol` 与本资产 `ticker` 相同（不分大小写）且其价格 `price` 与账本现价 `price`（中位数行）偏离不超过 15%（账本无数值 `price` 时不接受任何候选——没有价格锚宁可不填），按 `quotes.USD.market_cap` 降序取市值最大者，只填仍为 `n.d.` 的 `market_cap`（USD）、`circ_supply`（枚）、`total_supply`（枚），`source` 记 `CoinPaprika`、endpoint `/v1/tickers`。
+- 没有响应，或 HTTP 5xx、401、403、408、429 → `源不可用`；2xx 缺字段、400、404 及其余 4xx → `检索范围内未发现`。都不补 0。CoinGecko `coins/{id}` 与 `simple/price` 两个请求对 `源不可用`（`down` 类）自动重试（最多 3 次）。HTTP 429 按响应的 `Retry-After` 等待（取数命令在第二行输出秒数，最多等 30 秒），没给就等 3 秒再 10 秒，因为限流按分钟计，0.2 秒清不掉；其余 `down` 间隔 0.2 秒。400/404 等 `not_found` 类不重试、立即返回。
+- **`coins/{id}` 源不可用时的 CoinPaprika 惰性兜底（规则变更说明）**：仅当 `coins/{id}` 响应被分类为 `down`（`源不可用`，不含 2xx 正常响应只是缺 `max_supply` 字段，也不含 400/404）且 `market_cap`/`circ_supply`/`total_supply` 中仍有 `n.d.` 时，请求 `https://api.coinpaprika.com/v1/tickers`（同样走 3 次重试）。候选币须满足符号 `symbol` 与本资产 `ticker` 相同（不分大小写）、名称或 id（去掉符号前缀）与本资产的 `coingecko_id` 或 `llama_slug` 一致（只比字母数字；只按符号猜会认到同名包装币）、且其价格 `price` 与账本现价 `price`（中位数行）偏离不超过 15%（账本无数值 `price` 时不接受任何候选——没有价格锚宁可不填），按 `quotes.USD.market_cap` 降序取市值最大者，只填仍为 `n.d.` 的 `market_cap`（USD）、`circ_supply`（枚）、`total_supply`（枚），`source` 记 `CoinPaprika`、endpoint `/v1/tickers`。
   - **不填 `max_supply`**（避免把 uncapped 或未知上限误填成固定上限）；不覆盖已有数值的行（如已从 `simple/price` 取得的 `market_cap`）；兜底请求失败或无合格候选时，原 `n.d.` 行的 `value`/`source`/`endpoint`/`note` 逐字节保持原样。
   - **改规则理由**：实测 r035 在 CoinGecko 429 限流时整片 `circ_supply`/`market_cap` 记 `n.d.`，随后驱动者据此跳过补数、拿占位分母算目标价。瞬时 429 先自动重试；仍限流时用价格锚交叉校验过身份的第二源补市值与供应量；但不拿 2xx 缺字段（如无固定上限）去第二源硬找上限，也不在兜底失败时改写原始缺数痕迹。
 - `closes` 只试 Binance klines 与 CoinGecko `market_chart`：无 Binance 交易对（HTTP 400）时全靠 CoinGecko；再遇 429 则 closes 与派生项成片 `n.d.`，行情完成时打印 NOTE，稍后重跑 `market`。现价若只剩单源（如仅 DefiLlama）也会 NOTE。

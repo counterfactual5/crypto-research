@@ -17,7 +17,7 @@ our @EXPORT_OK = qw(
     peers_rows peers_append
     risks_rows risks_write sources_rows sources_append
     utc_now utc_from_epoch
-    numbers_in_prose orphan_text_numbers
+    numbers_in_prose fact_number checkable_sentences orphan_text_numbers
 );
 
 sub read_tsv { # <path> -> ([fields], ...); a missing file is an empty table (an empty list, so that a
@@ -419,37 +419,69 @@ sub sources_append { # <run dir> [row of 6 fields (tier, publisher, document, pu
 
 my %NUM_UNIT_SCALE = ('亿美元' => 1e8, '万美元' => 1e4, '亿枚' => 1e8, '万枚' => 1e4,
                       '亿' => 1e8, '万' => 1e4, '美元' => 1, '枚' => 1, '%' => 1, '倍' => 1);
+my %NUM_UNIT_KIND = ('亿美元' => 'money', '万美元' => 'money', '美元' => 'money', '亿枚' => 'count',
+                     '万枚' => 'count', '枚' => 'count', '%' => 'pct', '倍' => 'mult', '亿' => 'scale', '万' => 'scale');
+# which source kinds may back a written unit; 亿/万 alone does not say whether it is money or a count
+my %NUM_BACKED_BY = (money => { money => 1, scale => 1 }, count => { count => 1, scale => 1 },
+                     scale => { money => 1, count => 1, scale => 1 }, pct => { pct => 1 }, mult => { mult => 1 });
+my $NUM_UNIT_RE = qr/亿美元|万美元|亿枚|万枚|美元|枚|亿|万|%|倍/;
 
-sub numbers_in_prose { # <text> -> list of base-unit numeric candidates (both raw and scale-expanded)
+sub numbers_in_prose { # <source text> -> [value, kind] of every number that carries a unit (or a $ sign)
     my ($text) = @_;
     my @out;
     return @out unless defined $text;
-    while ($text =~ /([0-9]+(?:\.[0-9]+)?)\s*(亿美元|万美元|亿枚|万枚|美元|枚|%|倍|亿|万)?/g) {
-        my ($v, $u) = ($1 + 0, $2 // '');
-        push @out, $v;
-        my $sc = $NUM_UNIT_SCALE{$u} // 1;
-        push @out, $v * $sc if $sc != 1;
+    # "5-10%": the first end borrows the unit of the second
+    while ($text =~ /([0-9]+(?:\.[0-9]+)?)\s*(?:-|~|～|至|到|–|—)\s*\$?[0-9]+(?:\.[0-9]+)?\s*($NUM_UNIT_RE)/g) {
+        push @out, [ $1 * $NUM_UNIT_SCALE{$2}, $NUM_UNIT_KIND{$2} ];
+    }
+    while ($text =~ /(\$\s*)?([0-9]+(?:\.[0-9]+)?)\s*($NUM_UNIT_RE)?/g) {
+        my ($dollar, $v, $u) = ($1, $2, $3);
+        if (defined $u) {
+            my $kind = defined $dollar && $NUM_UNIT_KIND{$u} eq 'scale' ? 'money' : $NUM_UNIT_KIND{$u};
+            push @out, [ $v * $NUM_UNIT_SCALE{$u}, $kind ];
+        }
+        elsif (defined $dollar) { push @out, [ $v + 0, 'money' ] }
     }
     return @out;
 }
 
-sub orphan_text_numbers { # <text> <pool arrayref of base numbers> -> list of unmatched "num unit" strings
+my %FACT_UNIT_KIND = ('USD' => 'money', '枚' => 'count', '%' => 'pct', '倍' => 'mult');
+
+sub fact_number { # <fact value> <fact unit> -> ([magnitude, kind]) or () when it cannot back a written number
+    my ($v, $unit) = @_;
+    return () unless defined $v && $v =~ /\A-?[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?\z/;
+    my $kind = $FACT_UNIT_KIND{ $unit // '' } or return ();
+    return ([ abs($v), $kind ]);
+}
+
+sub checkable_sentences { # <text> -> the sentences (delimiters kept) that no [推断] tag exempts
+    my ($text) = @_;
+    my @parts = split /(。|！|？|\n)/, $text // '';
+    my @out;
+    while (@parts) {
+        my $body = shift @parts;
+        my $s = $body . (@parts ? shift @parts : '');
+        # a tag standing alone after a full stop belongs to the sentence it follows
+        if (@out && $body =~ /\A\s*\[推断\]\s*\z/) { $out[-1] .= $s; next }
+        push @out, $s;
+    }
+    return grep { !/\[推断\]/ } @out;
+}
+
+sub orphan_text_numbers { # <text> <pool arrayref of [value, kind]> -> list of unmatched "num unit" strings
     # Only quantities carrying an explicit unit are checked (bare counters like 第 1 法 are not figures).
-    # A whole passage tagged [推断] states an analyst inference rather than a quoted figure.
     my ($text, $pool) = @_;
-    return () unless defined $text && $text !~ /\[推断\]/;
     my @bad;
-    while ($text =~ /([0-9]+(?:\.[0-9]+)?)\s*(亿美元|万美元|亿枚|万枚|美元|枚|亿|万|%|倍)/g) {
-        my ($w, $u) = ($1, $2);
-        my $sc = $NUM_UNIT_SCALE{$u} // 1;
-        my $dec = ($w =~ /\.([0-9]+)\z/) ? length($1) : 0;
-        my $ok = 0;
-        for my $p (@$pool) {
-            next unless defined $p;
-            my $r = sprintf('%.*f', $dec, $p / $sc) + 0;
-            if (abs($r - ($w + 0)) <= 1e-9) { $ok = 1; last }
+    for my $sentence (checkable_sentences($text)) {
+        while ($sentence =~ /([0-9]+(?:\.[0-9]+)?)\s*($NUM_UNIT_RE)/g) {
+            my ($w, $u) = ($1, $2);
+            my $dec = ($w =~ /\.([0-9]+)\z/) ? length($1) : 0;
+            my $backed = $NUM_BACKED_BY{ $NUM_UNIT_KIND{$u} };
+            push @bad, "$w$u" unless grep {
+                $backed->{ $_->[1] }
+                    && abs((sprintf('%.*f', $dec, $_->[0] / $NUM_UNIT_SCALE{$u}) + 0) - $w) <= 1e-9
+            } @$pool;
         }
-        push @bad, "$w$u" unless $ok;
     }
     return @bad;
 }

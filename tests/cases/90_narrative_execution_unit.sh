@@ -255,6 +255,13 @@ cr_run bash "$report_sh" "$RUN_DIR" exe set --thesis t01 --entry "21.46-33.75" -
 cr_rc "stop 36 off cited numeric fact ath=34.53 by >3% is refused" 1
 cr_run bash "$report_sh" "$RUN_DIR" exe set --thesis t01 --entry "21.46-33.75" --entry-facts low_20d,high_55d --stop 19.8 --stop-facts s01 --recheck e01
 cr_rc "signpost-only stop list keeps free numeric stop (no numeric fact cited there)" 0
+sig_card="$(cat "$RUN_DIR/seal")"
+cr_run bash "$report_sh" "$RUN_DIR" exe set --thesis t01 --entry "28-32" --entry-facts price --stop 36 --stop-facts s01 --recheck e01
+cr_rc "a stop above the entry range is refused" 1
+cr_out "the refusal says the stop must sit below the entry" '证伪位.*低于入场'
+cr_run bash "$report_sh" "$RUN_DIR" exe set --thesis t01 --entry "28-32" --entry-facts price --stop 28 --stop-facts s01 --recheck e01
+cr_rc "a stop equal to the entry floor is refused" 1
+cr_eq "refused stop directions wrote nothing" "$sig_card" "$(cat "$RUN_DIR/seal")"
 perl -I"$CR_ROOT/scripts/ledger" -e '
     use Ledger qw(facts_upsert reseal);
     my ($run) = @ARGV;
