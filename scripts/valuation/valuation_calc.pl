@@ -15,7 +15,7 @@ use strict;
 use warnings;
 use Ledger qw(facts_rows facts_upsert claims_rows judgments_rows judgments_append judgments_set_state
               peers_rows peers_append state_get state_set reseal utc_now table_get);
-use Fetch qw(fetch_json);
+use Fetch qw(fetch_json retry_down);
 use DefiLlama qw(tvl_probe chart_points window_sum);
 
 my $usage = <<'EOF';
@@ -279,7 +279,7 @@ if ($action eq 'peer') {
     my @cgs = map { $_->{cg} } @groups;
     my $ids = join(',', @cgs);
     my $murl = "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=$ids";
-    my $f = fetch_json($run, 'p_markets_' . join('_', map { raw_name($_) } @cgs), $murl);
+    my $f = retry_down(sub { fetch_json($run, 'p_markets_' . join('_', map { raw_name($_) } @cgs), $murl) });
     my @mk; # one markets record per group: mc, fd, src, ep, mc_note, fd_note, mc_why, fd_why
     if ($f->{class} eq 'ok') {
         my @docs = ref($f->{doc}) eq 'ARRAY' ? @{ $f->{doc} } : ();
@@ -684,11 +684,11 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     # stay out of the median — they may still have a per-peer mult row for disclosure.
     my %med; my %sample; my %outliers; my %stale;
     for my $k (@MKEYS) {
-        my (@v, @have, @stale_ids);
+        my (@v, @have, @stale_ids, @miss_why);
         my $d = $MDEF{ $k };
         for my $p (@peers) {
-            my ($pv) = mult_of($fm, $p->[0], $k, $days);
-            next unless defined $pv;
+            my ($pv, $pwhy) = mult_of($fm, $p->[0], $k, $days);
+            if (!defined $pv) { push @miss_why, $pwhy // ''; next }
             if (peer_metric_stale_p($fm, $p->[0], $d->[1])) {
                 push @stale_ids, $p->[0];
                 next;
@@ -716,7 +716,10 @@ sub compute { # -> everything one calc pass books and the gate re-derives
             push @rows, ["peer_median_mult_$k", fmt($med{ $k }), '倍', '测算', '-', $NOW, $NOW, $note];
         }
         else {
-            my $why = '源不可用（没有同业有这一项）';
+            # name the upstream missing class so a leg absent on DefiLlama is not mislabelled an outage
+            my $not_found_only = @miss_why && !grep { index($_, '检索范围内未发现') != 0 } @miss_why;
+            my $cls = $not_found_only ? '检索范围内未发现' : '源不可用';
+            my $why = "${cls}（没有同业有这一项）";
             $why = "源不可用（同业均陈旧或缺失；剔除陈旧: $stale{$k}）" if $stale{$k} ne '';
             push @rows, ["peer_median_mult_$k", 'n.d.', '倍', '测算', '-', $NOW, $NOW, $why];
         }

@@ -7,7 +7,7 @@ use strict;
 use warnings;
 use Exporter qw(import);
 use Ledger qw(utc_from_epoch);
-use Fetch qw(fetch fetch_json);
+use Fetch qw(fetch fetch_json retry_down);
 our @EXPORT_OK = qw(tvl_probe chart_points window_sum);
 
 sub num_of { # a JSON scalar -> a number, undef when it is not one
@@ -23,7 +23,7 @@ sub tvl_probe { # <run dir> <slug> <raw name> -> {class => ok|down|not_found, va
     my ($run, $slug, $name) = @_;
     my $url = "https://api.llama.fi/tvl/$slug";
     my $endpoint = "/tvl/$slug";
-    my $f = fetch($run, $name, $url);
+    my $f = retry_down(sub { fetch($run, $name, $url) });
     if ($f->{class} ne 'ok') {
         return { class => $f->{class}, value => undef, endpoint => $endpoint, url => $url, reason => $f->{reason} };
     }
@@ -39,7 +39,7 @@ sub chart_points { # <run dir> <slug> <dataType> <raw name> -> {class, vals, as_
     my ($run, $slug, $dt, $name) = @_;
     my $url = "https://api.llama.fi/summary/fees/$slug?dataType=$dt";
     my $endpoint = "/summary/fees/$slug?dataType=$dt";
-    my $f = fetch_json($run, $name, $url);
+    my $f = retry_down(sub { fetch_json($run, $name, $url) });
     if ($f->{class} ne 'ok') {
         return { class => $f->{class}, vals => undef, as_of => undef, endpoint => $endpoint, url => $url, reason => $f->{reason} };
     }

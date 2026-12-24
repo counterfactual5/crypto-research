@@ -363,6 +363,22 @@ cr_eq "the target follows the only method with a result (run F)" "$(g 1615/3)" "
 cr_eq "the rating content has no embedded band legend" "-" \
     "$(printf '%s\n' "$(cur_rating)" | cut -f4 | grep -o '评级口径' || echo '-')"
 
+# when every peer's underlying multiple is missing as 检索范围内未发现 (e.g. TVL absent on DefiLlama),
+# the median's n.d. reason says 检索范围内未发现 too, not 源不可用 (venue r028 showed 源不可用 for HTTP-400 TVLs)
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    facts_upsert($run,
+        map { ["p0${_}_tvl", "n.d.", "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "检索范围内未发现（TVL 响应不是数字）"] } (1, 2));
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
+cr_rc "the script part re-runs after marking peer TVLs not-found" 0
+cr_has "an all not-found TVL leg labels its median n.d. as 检索范围内未发现" "$RUN_DIR/facts.tsv" \
+    '^peer_median_mult_tvl\tn\.d\..*检索范围内未发现（没有同业有这一项）'
+cr_has "the all missing-row revenue median still says 源不可用" "$RUN_DIR/facts.tsv" \
+    '^peer_median_mult_revenue\tn\.d\..*源不可用（没有同业有这一项）'
+
 # ---- run G: subject TVL = 0 drops the TVL leg (does not zero the median into the fee leg alone by force);
 # with fees+revenue still valid, method 1 uses those two
 cat > "$tmp/seedG.pl" <<'SEED'

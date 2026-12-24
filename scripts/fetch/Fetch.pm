@@ -9,7 +9,7 @@ use strict;
 use warnings;
 use Exporter qw(import);
 use JSON::PP ();
-our @EXPORT_OK = qw(fetch fetch_json);
+our @EXPORT_OK = qw(fetch fetch_json retry_down);
 
 sub _save { # <path> <content>
     my ($path, $content) = @_;
@@ -52,6 +52,20 @@ sub fetch { # <run dir> <name> <url> -> {class, status, body, body_path, reason}
     my $class = _classify($code);
     my $reason = $class eq 'ok' ? '' : ($class eq 'down' ? "源不可用（HTTP $code）" : "检索范围内未发现（HTTP $code）");
     return { class => $class, status => $code, body => $body, body_path => $body_f, reason => $reason };
+}
+
+sub retry_down { # <coderef: () -> fetch/fetch_json result> -> result after up to 3 tries on transient "down"
+    # Only class "down" (no response, 5xx, 429, connection drop) is retried; "not_found" (4xx such as 400/404,
+    # non-JSON or missing field) is deterministic and returned at once. Callers pass the same raw name so a
+    # later successful attempt overwrites the failed attempt's saved body and status.
+    my ($fn) = @_;
+    my $r;
+    for my $try (1 .. 3) {
+        $r = $fn->();
+        last if (($r->{class} // '') ne 'down' || $try == 3);
+        select(undef, undef, undef, 0.2);
+    }
+    return $r;
 }
 
 sub _classify { # <http code> -> ok | down | not_found

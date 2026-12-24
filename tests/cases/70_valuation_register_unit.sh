@@ -27,6 +27,14 @@ set -u
 url="$1"; out="$2"
 # STUB_PEER_LOG, when set, records every URL the code under test asks for (one line each)
 if [[ -n "${STUB_PEER_LOG:-}" ]]; then printf '%s\n' "$url" >> "$STUB_PEER_LOG"; fi
+# STUB_PEER_FLAKY_SUBSTR matches a URL substring that fails with no response (exit 1) for its first
+# STUB_PEER_FLAKY_FAILS calls (counted in the file STUB_PEER_FLAKY_COUNT across invocations)
+if [[ -n "${STUB_PEER_FLAKY_SUBSTR:-}" && "$url" == *"${STUB_PEER_FLAKY_SUBSTR}"* ]]; then
+    cf="${STUB_PEER_FLAKY_COUNT:?STUB_PEER_FLAKY_COUNT is required with STUB_PEER_FLAKY_SUBSTR}"
+    n=0; [[ -f "$cf" ]] && n="$(cat "$cf")"
+    n=$((n + 1)); printf '%s\n' "$n" > "$cf"
+    if (( n <= ${STUB_PEER_FLAKY_FAILS:-1} )); then exit 1; fi
+fi
 case "${STUB_PEER_MODE:-ok}" in down) exit 1 ;; esac
 rest="${url#*://}"; host="${rest%%/*}"; rest="${rest#*/}"
 q=""; case "$rest" in *\?*) q="${rest#*\?}"; rest="${rest%%\?*}" ;; esac
@@ -481,4 +489,52 @@ cr_eq "the usage errors wrote nothing" "$before" "$(cat "$RUN_DIR/peers.tsv"; ca
 cr_run bash "$ctl" peer "$RUN_ID" add --basis "单组仍不挑顺序" --llama peer-d --coingecko peerd
 cr_rc "a single group in another order still registers" 0
 cr_eq "the single group gets the next id" "p03" "$CR_OUT"
+
+# ---- transient DefiLlama outages (no response) are retried up to 2 extra times before recording n.d.
+# fixture chart: 30 points of 2 -> a 30d sum of 60 (independent of code under test); 404 is not_found and
+# must not be retried. Peer TVLs of peer-c / peer-d are 300 / 400 from STUB_PEER_TVL_C / _D.
+seed "估值登记单测：取数瞬时失败重试" "the retry run's "
+f_log="$tmp/retry_urls.log"
+f_cnt="$tmp/retry_fees_cnt"
+: > "$f_log"; rm -f "$f_cnt"
+STUB_PEER_LOG="$f_log" STUB_PEER_FLAKY_SUBSTR="summary/fees/peer-c?dataType=dailyFees" \
+STUB_PEER_FLAKY_FAILS=2 STUB_PEER_FLAKY_COUNT="$f_cnt" \
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerc --llama peer-c --basis "费用序列前两次无响应"
+cr_rc "peer add succeeds when dailyFees answers on the third try" 0
+cr_eq "the recovered dailyFees window sum is booked (30 x 2 = 60, not n.d.)" "60" \
+    "$(awk -F'\t' '$1 == "p01_fees_30d" { print $2; exit }' "$RUN_DIR/facts.tsv")"
+cr_eq "dailyFees was requested 3 times (2 failures + 1 success)" "3" \
+    "$(grep -c 'summary/fees/peer-c?dataType=dailyFees' "$f_log" || true)"
+
+f_log2="$tmp/retry_tvl_urls.log"
+f_cnt2="$tmp/retry_tvl_cnt"
+: > "$f_log2"; rm -f "$f_cnt2"
+STUB_PEER_LOG="$f_log2" STUB_PEER_FLAKY_SUBSTR="/tvl/peer-d" \
+STUB_PEER_FLAKY_FAILS=2 STUB_PEER_FLAKY_COUNT="$f_cnt2" \
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerd --llama peer-d --basis "TVL 前两次无响应"
+cr_rc "peer add is not refused when /tvl recovers within the retries" 0
+cr_eq "the recovered TVL is booked (400)" "400" \
+    "$(awk -F'\t' '$1 == "p02_tvl" { print $2; exit }' "$RUN_DIR/facts.tsv")"
+cr_eq "/tvl/peer-d was requested 3 times" "3" \
+    "$(grep -c '/tvl/peer-d' "$f_log2" || true)"
+
+f_log3="$tmp/retry_down_urls.log"
+f_cnt3="$tmp/retry_down_cnt"
+: > "$f_log3"; rm -f "$f_cnt3"
+STUB_PEER_LOG="$f_log3" STUB_PEER_FLAKY_SUBSTR="summary/fees/peer-b?dataType=dailyRevenue" \
+STUB_PEER_FLAKY_FAILS=10 STUB_PEER_FLAKY_COUNT="$f_cnt3" STUB_PEER_TVL_B=250 \
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerb --llama peer-b --basis "收入持续无响应只重试两次"
+cr_rc "a persistently down chart still lets a peer with TVL register" 0
+cr_has "after 3 failed attempts the revenue row is n.d. with the no-response reason" "$RUN_DIR/facts.tsv" \
+    '^p03_revenue_30d\tn\.d\..*源不可用（无响应）'
+cr_eq "a persistently down chart is tried 3 times total, not forever" "3" \
+    "$(grep -c 'summary/fees/peer-b?dataType=dailyRevenue' "$f_log3" || true)"
+
+f_log4="$tmp/retry_404_urls.log"
+: > "$f_log4"
+STUB_PEER_LOG="$f_log4" STUB_PEER_NO_CHARTS=1 \
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama peer-a --basis "404 不重试"
+cr_rc "a peer whose charts are 404 still registers on its TVL" 0
+cr_eq "a 404 (not_found) chart is requested once per dataType, never retried" "2" \
+    "$(grep -c 'summary/fees/peer-a' "$f_log4" || true)"
 
