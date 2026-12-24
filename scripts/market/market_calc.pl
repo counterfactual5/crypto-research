@@ -9,7 +9,7 @@ use strict;
 use warnings;
 use JSON::PP ();
 use Ledger qw(table_get table_upsert state_get state_set reseal series_store utc_now utc_from_epoch);
-use Fetch qw(fetch_json);
+use Fetch qw(fetch_json retry_down);
 use MarketMath qw(median mean pstd logret beta_corr max_of min_of);
 
 my $usage = "usage: market_calc.pl <run dir>\n";
@@ -106,8 +106,8 @@ sub pick_series { # (binance rows, coingecko rows) -> (rows, source, endpoint): 
 my $sym = uc($ticker) . 'USDT';
 my $f_bn_t   = fetch_json($run, 'binance_ticker',     "https://api.binance.com/api/v3/ticker/24hr?symbol=$sym");
 my $f_bn_tb  = fetch_json($run, 'binance_ticker_btc', "https://api.binance.com/api/v3/ticker/24hr?symbol=$BTC_SYMBOL");
-my $f_coin   = fetch_json($run, 'coingecko_coin',     "https://api.coingecko.com/api/v3/coins/$cg_id?localization=false&tickers=false&market_data=true&community_data=false&developer_data=false&sparkline=false");
-my $f_simple = fetch_json($run, 'coingecko_simple',   "https://api.coingecko.com/api/v3/simple/price?ids=$cg_id,$BTC_CG_ID&vs_currencies=usd&include_market_cap=true");
+my $f_coin   = retry_down(sub { fetch_json($run, 'coingecko_coin',     "https://api.coingecko.com/api/v3/coins/$cg_id?localization=false&tickers=false&market_data=true&community_data=false&developer_data=false&sparkline=false") });
+my $f_simple = retry_down(sub { fetch_json($run, 'coingecko_simple',   "https://api.coingecko.com/api/v3/simple/price?ids=$cg_id,$BTC_CG_ID&vs_currencies=usd&include_market_cap=true") });
 my $f_chart  = fetch_json($run, 'coingecko_chart',    "https://api.coingecko.com/api/v3/coins/$cg_id/market_chart?vs_currency=usd&days=200&interval=daily");
 my $f_chartb = fetch_json($run, 'coingecko_chart_btc', "https://api.coingecko.com/api/v3/coins/$BTC_CG_ID/market_chart?vs_currency=usd&days=200&interval=daily");
 my $f_kl     = fetch_json($run, 'binance_klines',     "https://api.binance.com/api/v3/klines?symbol=$sym&interval=1d&limit=1000");
@@ -219,6 +219,56 @@ for my $p (['fdv',          'fully_diluted_valuation.usd', ['fully_diluted_valua
         my $v = num(hval($coin_md, @$path));
         if (defined $v) { push @rows, row($k, $v, $unit, 'CoinGecko', '/api/v3/coins/{id}', $NOW) }
         else { push @rows, nd_row($k, $unit, [['CoinGecko', '/api/v3/coins/{id}']], field_missing($field)) }
+    }
+}
+
+# CoinPaprika fallback: only when CoinGecko coins/{id} is an outage (class "down") — never when CoinGecko
+# answered and lacks a field such as max_supply. Only still-n.d. market_cap/circ_supply/total_supply rows
+# are filled, and a candidate must match symbol AND sit within 15% of the multi-source median price.
+# A failed lookup leaves the original n.d. rows (provenance and reason text included) byte-identical.
+if ($f_coin->{class} eq 'down') {
+    my %need_nd;
+    for my $r (@rows) {
+        $need_nd{$r->[0]} = 1 if ($r->[1] // '') eq 'n.d.'
+            && ($r->[0] eq 'market_cap' || $r->[0] eq 'circ_supply' || $r->[0] eq 'total_supply');
+    }
+    if (%need_nd) {
+        my $cp = retry_down(sub { fetch_json($run, 'coinpaprika_tickers', 'https://api.coinpaprika.com/v1/tickers') });
+        my $list = ($cp->{class} eq 'ok' && ref($cp->{doc}) eq 'ARRAY') ? $cp->{doc} : undef;
+        my ($pnow) = map { $_->[1] + 0 } grep { $_->[0] eq 'price' && ($_->[1] // '') ne 'n.d.' } @rows;
+        my $want_sym = uc($ticker);
+        my @cand;
+        if ($list && defined $pnow && $pnow > 0) {
+            for my $it (@$list) {
+                next unless ref($it) eq 'HASH';
+                next unless defined $it->{symbol} && uc($it->{symbol}) eq $want_sym;
+                my $q = hval($it, 'quotes', 'USD');
+                next unless ref($q) eq 'HASH';
+                my $cp_price = num($q->{price});
+                next unless defined $cp_price && $cp_price > 0;
+                next if abs($cp_price - $pnow) / $pnow > 0.15;
+                my $mc = num($q->{market_cap});
+                push @cand, [$it, $q, defined $mc ? $mc : 0];
+            }
+        }
+        if (@cand) {
+            my @sorted = sort { $b->[2] <=> $a->[2] } @cand;
+            my ($best, $bq) = ($sorted[0][0], $sorted[0][1]);
+            my %fill = (
+                market_cap   => num($bq->{market_cap}),
+                circ_supply  => num($best->{circulating_supply}),
+                total_supply => num($best->{total_supply}),
+            );
+            for my $r (@rows) {
+                my $k = $r->[0];
+                next unless $need_nd{$k} && $r->[1] eq 'n.d.';
+                my $v = $fill{$k};
+                next unless defined $v;
+                my $unit = $k eq 'market_cap' ? 'USD' : '枚';
+                $r = row($k, $v, $unit, 'CoinPaprika', '/v1/tickers', $NOW,
+                    "inputs: CoinPaprika /v1/tickers（CoinGecko coins/{id} 源不可用兜底；symbol=$want_sym 与现价交叉偏差 ≤15% 匹配）");
+            }
+        }
     }
 }
 

@@ -65,3 +65,105 @@ cr_out "next still offers the market stage" '^NEXT: bash scripts/crypto_research
 
 # ---- ledger.md states the three-digit run id cap
 cr_has "ledger.md states what happens after 999 runs" "$CR_ROOT/references/ledger.md" '999'
+
+# ---- market fetch resilience (r035 lesson: CoinGecko 429 left circ_supply n.d., which then let a
+# placeholder supply_12m sail past check_supply_vs_circ). (1) transient down on coins/{id} is retried;
+# (2) persistent down on coins/{id} falls back to CoinPaprika matched by symbol AND cross-checked price;
+# (3) CoinPaprika is never queried when CoinGecko answers, and a failed fallback leaves n.d. rows untouched.
+cp_home="$(cr_tmp)/home-cp"
+use_home "$cp_home" ok "coin"
+cp_fx="$(cr_tmp)/cp.json"
+perl -MJSON::PP -e '
+    my ($sfile, $out) = @ARGV;
+    open my $h, "<", $sfile or die; local $/; my $s = JSON::PP->new->decode(<$h>); close $h;
+    my $p = $s->{hyperliquid}{usd} or die "no hyperliquid usd in simple fixture";
+    my $list = [
+        { id => "decoy-hype", symbol => "HYPE", circulating_supply => 111, total_supply => 222,
+          quotes => { USD => { price => $p * 5, market_cap => 999999 } } },
+        { id => "hype-real", symbol => "HYPE", circulating_supply => 333333333, total_supply => 555555555,
+          max_supply => 1000000000,
+          quotes => { USD => { price => $p * 1.02, market_cap => 12345678900 } } },
+    ];
+    open my $o, ">", $out or die; print {$o} JSON::PP->new->canonical->encode($list); close $o;
+' "$STUB_FX/simple_price.json" "$cp_fx"
+
+cp_wrap="$cp_home/wrap.sh"
+cat > "$cp_wrap" <<'EOF'
+#!/usr/bin/env bash
+set -u
+url="$1"; out="$2"
+printf '%s\n' "$url" >> "$CP_URL_LOG"
+if [[ "$url" == *api.coinpaprika.com/v1/tickers* ]]; then
+    if [[ "${CP_MODE:-ok}" == fail ]]; then echo "paprika down" >&2; exit 1; fi
+    printf '%s\n' 200; cat "$CP_JSON" > "$out"; exit 0
+fi
+if [[ "${COIN_FLAKY:-0}" == 1 && "$url" == *api.coingecko.com/api/v3/coins/hyperliquid\?* ]]; then
+    n="$(cat "$CP_COUNT" 2>/dev/null || echo 0)"; n=$((n + 1)); echo "$n" > "$CP_COUNT"
+    if [ "$n" -le 2 ]; then echo "coingecko transient 429" >&2; exit 1; fi
+fi
+exec bash "$REAL_STUB" "$url" "$out"
+EOF
+export CP_URL_LOG="$cp_home/urls.log" CP_JSON="$cp_fx" CP_COUNT="$cp_home/flaky.count" REAL_STUB="$WORK/stub.sh"
+export CRYPTO_RESEARCH_FETCH="bash $cp_wrap"
+
+# (A) transient 2x down on coins/{id} recovers via retry_down and still comes from CoinGecko
+: > "$CP_URL_LOG"; echo 0 > "$CP_COUNT"
+export COIN_FLAKY=1 CP_MODE=ok STUB_FAIL=""
+cr_run bash "$CTL" init "行情重试恢复" --asset HYPE
+cr_rc "retry init exits 0" 0
+RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+cr_run bash "$CTL" scope "$RUN_ID"
+cr_rc "retry scope exits 0" 0
+cr_run bash "$CTL" market "$RUN_ID"
+cr_rc "market succeeds after 2 transient CoinGecko failures" 0
+RUN_DIR="$cp_home/$RUN_ID"
+export CRYPTO_RESEARCH_HOME="$cp_home"
+want_circ="$(perl -MJSON::PP -e 'open my $h,"<",$ARGV[0] or die; local $/; my $j=JSON::PP->new->decode(<$h>); print $j->{market_data}{circulating_supply}' "$STUB_FX/coin_hyperliquid.json")"
+cr_eq "circ_supply value recovered from CoinGecko after 2 transient failures" "$want_circ" "$(col "$RUN_DIR" circ_supply 2)"
+cr_eq "flaky CoinGecko endpoint was actually attempted 3 times" "3" "$(cat "$CP_COUNT")"
+cr_eq "CoinPaprika not called while CoinGecko eventually answers" "0" "$(grep -c 'coinpaprika' "$CP_URL_LOG" || true)"
+
+# (B) persistent CoinGecko coins/{id} outage -> CoinPaprika fills only still-n.d. circ_supply/total_supply
+export COIN_FLAKY=0 CP_MODE=ok STUB_FAIL="coin"
+: > "$CP_URL_LOG"
+cr_run bash "$CTL" init "行情备用源兜底" --asset HYPE
+cr_rc "fallback init exits 0" 0
+RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+cr_run bash "$CTL" scope "$RUN_ID"
+cr_rc "fallback scope exits 0" 0
+cr_run bash "$CTL" market "$RUN_ID"
+cr_rc "market exits 0 on CoinGecko coin outage with fallback" 0
+RUN_DIR="$cp_home/$RUN_ID"
+cr_eq "circ_supply filled from CoinPaprika" "333333333" "$(col "$RUN_DIR" circ_supply 2)"
+cr_eq "circ_supply source is CoinPaprika" "CoinPaprika" "$(col "$RUN_DIR" circ_supply 4)"
+cr_eq "total_supply filled from CoinPaprika" "555555555" "$(col "$RUN_DIR" total_supply 2)"
+cr_eq "market_cap already had CoinGecko simple/price so is not overwritten" "CoinGecko" "$(col "$RUN_DIR" market_cap 4)"
+cr_eq "max_supply stays n.d. (uncapped is not inferred from fallback)" "n.d." "$(col "$RUN_DIR" max_supply 2)"
+cr_eq "cross-checked decoy HYPE with 5x price never fills anything" "333333333" "$(col "$RUN_DIR" circ_supply 2)"
+
+# (C) fallback down too -> original n.d. provenance (CoinGecko only) is preserved
+export CP_MODE=fail STUB_FAIL="coin simple"
+cr_run bash "$CTL" init "备用源也挂时不改 n.d. 出处" --asset HYPE
+cr_rc "outage init exits 0" 0
+RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+cr_run bash "$CTL" scope "$RUN_ID"
+cr_rc "outage scope exits 0" 0
+cr_run bash "$CTL" market "$RUN_ID"
+cr_rc "market exits 0 even when both sources are down (llama/simple prices vary)" 0
+RUN_DIR="$cp_home/$RUN_ID"
+cr_eq "circ_supply still n.d. when fallback down" "n.d." "$(col "$RUN_DIR" circ_supply 2)"
+cr_eq "circ_supply provenance stays CoinGecko only" "CoinGecko" "$(col "$RUN_DIR" circ_supply 4)"
+cr_eq "market_cap provenance stays original CoinGecko pair" "CoinGecko,CoinGecko" "$(col "$RUN_DIR" market_cap 4)"
+
+# (D) CoinGecko answers normally -> zero CoinPaprika requests
+export CP_MODE=ok STUB_FAIL=""
+: > "$CP_URL_LOG"
+cr_run bash "$CTL" init "正常行情不碰备用源" --asset HYPE
+cr_rc "normal init exits 0" 0
+RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+cr_run bash "$CTL" scope "$RUN_ID"
+cr_rc "normal scope exits 0" 0
+cr_run bash "$CTL" market "$RUN_ID"
+cr_rc "normal market exits 0" 0
+cr_eq "zero CoinPaprika requests when CoinGecko is healthy" "0" "$(grep -c 'coinpaprika' "$CP_URL_LOG" || true)"
+export COIN_FLAKY=0

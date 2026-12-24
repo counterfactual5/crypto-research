@@ -214,6 +214,10 @@ case "$sub" in
                 tst="$(printf '%s\n' "$st" | awk -F'\t' '$1 == "thesis" { print $2; exit }')"
                 if [[ "$tst" != "done" ]]; then
                     echo "阶段：论点（论点、路标与催化日历，然后完成闸门）"
+                    cs="$(awk -F'\t' '$1 == "circ_supply" { print $2; exit }' "$RUN_DIR/facts.tsv" 2>/dev/null || true)"
+                    if [[ "$cs" == "n.d." ]]; then
+                        echo "提示：circ_supply 仍为 n.d.（供应比值闸会被跳过）；论点完成前可重跑 market $run_id 补数（thesis --done 后行情锁定）"
+                    fi
                     echo "NEXT: bash scripts/crypto_research_ctl.sh thesis $run_id --done"
                     exit 0
                 fi
