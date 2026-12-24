@@ -347,3 +347,80 @@ chap_has "chapter 5 市值加权 fees aggregate drops excluded p03 and now sums 
     '\| 市值加权 \| — \| 15\.0 倍（n=2） \|'
 chap_has "p03 basis line itself stays verbatim" 5 \
     '^- p03 MORPHEUSAI basis：费用腿记 stETH 存款收益而非推理扣费（低置信度）$'
+
+# ---- n.d. main target + single-peer ref price + non-inclusion reasons + self/unchecked + nd split
+b_no_line() { # <assertion> <file> <ERE>: no line of the file matches
+    if grep -Eq -- "$3" "$2"; then cr_fail "$1" "unexpected match: $3" "in $2"; fi
+    printf 'ok   %s\n' "$1"
+}
+cr_run bash "$ctl" init "渲染单测：n.d.目标价与单家参照披露" --asset VVV
+RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"; RUN_DIR="$home/$RUN_ID"
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(peers_append claims_append facts_upsert judgments_append state_set reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    peers_append($run,
+        ["openledger", "openledger", "链上 AI 算力网络；费用为用户推理与算力支出"],
+        ["chutes", "chutes", "去中心化算力租用协议；费用为租用支出"]);
+    claims_append($run,
+        ["inflation", "协议存在持续排放且无硬顶", "https://example.test/supply", "2026-11-01", "已确认"],
+        ["burn", "协议用部分收入回购销毁代币", "https://example.test/burn", "2026-11-02", "已确认"]);
+    open my $h, "+<", "$run/claims.tsv" or die $!;
+    local $/; my $txt = <$h>; seek $h, 0, 0;
+    my @l = split /\n/, $txt;
+    my @c1 = split /\t/, $l[0]; $c1[5] = "已确认"; $c1[6] = "research:r1"; $c1[7] = "unchecked"; $c1[8] = "self"; $c1[9] = "引句未核对";
+    my @c2 = split /\t/, $l[1]; $c2[5] = "已确认"; $c2[6] = "research:r1"; $c2[7] = "ok"; $c2[8] = "attested"; $c2[9] = "-";
+    $l[0] = join("\t", map { defined $_ ? $_ : "-" } @c1);
+    $l[1] = join("\t", map { defined $_ ? $_ : "-" } @c2);
+    print {$h} join("\n", @l) . "\n"; close $h;
+    facts_upsert($run,
+        ["price", 30, "USD", "CoinGecko", "/api/v3/coins/venice-token", $TS, $TS, ""],
+        ["max_supply", "n.d.", "枚", "CoinGecko", "/api/v3/coins/venice-token", $TS, $TS, "检索范围内未发现（响应无 max_supply）"],
+        ["valuation_window_days", 365, "天", "测算", "-", $TS, $TS, "inputs: default_window"],
+        ["valuation_peer_flow_n", 1, "-", "测算", "-", $TS, $TS, "同业 1 个（p01）"],
+        ["tp_target", "n.d.", "USD", "测算", "-", $TS, $TS, "同业费用有效样本 n=1 < 2，不出正式目标价"],
+        ["tp_method1", "n.d.", "USD", "测算", "-", $TS, $TS, "同业费用有效样本 n=1 < 2"],
+        ["tp_method2", "n.d.", "USD", "测算", "-", $TS, $TS, "同业费用有效样本 n=1 < 2"],
+        ["tp_divergence", "n.d.", "%", "测算", "-", $TS, $TS, "两法均无目标价"],
+        ["tp_selected_method", "n.d.", "-", "测算", "-", $TS, $TS, "没有可采用的目标价"],
+        ["upside_base", "n.d.", "%", "测算", "-", $TS, $TS, "正式目标价不可得"],
+        ["single_peer_ref_price", 12.5, "USD", "测算", "-", $TS, $TS, "inputs: peer_median_mult_fees,total_supply；单同业参照折算价（n=1，非估值目标价）"],
+        ["p01_fees_1y", 100, "USD", "DefiLlama", "/overview/fees/openledger", $TS, $TS, "窗口样本"],
+        ["p02_fees_1y", "n.d.", "USD", "DefiLlama", "/overview/fees/chutes", $TS, $TS, "历史不足（现有 255 天，需要 365 天）"],
+        ["p02_fees_30d", 50, "USD", "DefiLlama", "/overview/fees/chutes", "2026-09-06", $TS, "窗口样本"],
+        ["p01_mult_fees", 3, "倍", "测算", "-", $TS, $TS, "倍数"],
+        ["p02_mult_fees", "n.d.", "倍", "测算", "-", $TS, $TS, "分母 n.d."],
+        ["peer_median_mult_fees", 3, "倍", "测算", "-", $TS, $TS, "inputs: p01_mult_fees；同业 1 个（p01）；离群: 无"],
+        ["compare_30d_peer_median_mult_fees", 2.5, "倍", "测算", "-", $TS, $TS, "inputs: p01_mult_fees；同业 1 个（p01）；剔除陈旧: p02"],
+        ["compare_90d_peer_median_mult_fees", 2.5, "倍", "测算", "-", $TS, $TS, "inputs: p01_mult_fees；同业 1 个（p01）；剔除陈旧: p02"]);
+    judgments_append($run,
+        ["thesis", "-", "代币排放稀释持币价值且回购销毁未覆盖排放", "-", "-", "-", "-", "-", "-", "c01;c02", "-", $TS],
+        ["signpost", "t01", "-", "协议日费用", "低于 50 万美元", "每月 5 日公布后", "-", "-", "-", "t01", "-", $TS],
+        ["rating", "-", "无法评级（有效同业不足，两法无正式目标价）", "tp_target", "-", "12 个月后", "-", "references/valuation.md", "-", "tp_target", "-", $TS]);
+    state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
+    state_set($run, "thesis_verify", "ok");
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：当前有效同业样本不足且流通供给数据不全，两法无法给出正式目标价，先补样本与上限数据。"
+cr_rc "n.d. single-peer brief fixture narrative chapter 1 exits 0" 0
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "n.d. single-peer brief fixture passes report --done" 0
+cr_has "n.d. BRIEF prints 正式目标价 n.d. instead of picking a method" "$RUN_DIR/BRIEF.md" \
+    '^- 第 2 法目标价 .* · 两法分歧 .* · 正式目标价 n\.d\.'
+b_no_line "n.d. BRIEF never prints 目标价采用第 1 法 or 第 2 法" "$RUN_DIR/BRIEF.md" '目标价采用第 [12] 法'
+cr_has "BRIEF shows single_peer_ref_price with non-target label" "$RUN_DIR/BRIEF.md" \
+    '单家参照折算价（非估值目标价）.*12\.50 美元'
+chap_has "chapter 5 shows single_peer_ref_price with non-target label" 5 \
+    '\| 单家参照折算价（非估值目标价） \| 12\.50 美元'
+cr_has "BRIEF names p02 main-window non-inclusion reason verbatim" "$RUN_DIR/BRIEF.md" \
+    'p02.*历史不足（现有 255 天，需要 365 天）'
+cr_has "BRIEF names p02 30d stale exclusion with its as_of" "$RUN_DIR/BRIEF.md" \
+    'p02.*30d.*陈旧.*2026-09-06'
+cr_has "BRIEF under 无法评级 states valuation unblocking n>=2 condition" "$RUN_DIR/BRIEF.md" \
+    '解除「无法评级」.*n≥2.*当前 n=1'
+cr_has "BRIEF separates fundamental signposts from overturning 无法评级" "$RUN_DIR/BRIEF.md" \
+    '基本面重估触发（不直接推翻「无法评级」）'
+cr_has "BRIEF nd count breaks down subject vs peer direct missing" "$RUN_DIR/BRIEF.md" \
+    '缺数或源不可用的事实 [0-9]+ 项.*主体直接取数缺 [0-9]+ 项、同业直接取数缺 [0-9]+ 项'
+cr_has "BRIEF discloses cited self+unchecked claim c01" "$RUN_DIR/BRIEF.md" \
+    'self 且引句未核对.*c01'

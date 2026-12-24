@@ -233,3 +233,46 @@ cr_run bash "$report_sh" "$RUN_DIR" exe set --thesis t01 --entry "50-52" --entry
 cr_rc "the perl layer alone refuses a signpost id in the entry list" 1
 cr_eq "the perl-layer shape refusals left the x rows as they were" "$xrows" \
     "$(awk -F'\t' '$1 ~ /^x[0-9][0-9]$/ { n++ } END { print n + 0 }' "$RUN_DIR/judgments.tsv")"
+
+# ---- execution card anchoring: numbers must match cited facts; no card on 无法评级
+seed
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    facts_upsert($run,
+        ["low_20d", 21.46, "USD", "测算", "-", $TS, $TS, "inputs: closes"],
+        ["high_55d", 33.75, "USD", "测算", "-", $TS, $TS, "inputs: closes"],
+        ["ath", 34.53, "USD", "测算", "-", $TS, $TS, "inputs: closes"]);
+    reseal($run);
+' "$RUN_DIR"
+sig_before="$(cat "$RUN_DIR/seal")"
+cr_run bash "$report_sh" "$RUN_DIR" exe set --thesis t01 --entry "28-32" --entry-facts low_20d,high_55d --stop 36 --stop-facts ath,s01 --recheck e01
+cr_rc "r034 unanchored entry 28-32 citing low_20d=21.46/high_55d=33.75 is refused" 1
+cr_out "unanchored entry refusal lists the cited fact values" '28.*21\.46.*33\.75'
+cr_eq "unanchored card did not write or reseal" "$sig_before" "$(cat "$RUN_DIR/seal")"
+cr_run bash "$report_sh" "$RUN_DIR" exe set --thesis t01 --entry "21.46-33.75" --entry-facts low_20d,high_55d --stop 36 --stop-facts ath --recheck e01
+cr_rc "stop 36 off cited numeric fact ath=34.53 by >3% is refused" 1
+cr_run bash "$report_sh" "$RUN_DIR" exe set --thesis t01 --entry "21.46-33.75" --entry-facts low_20d,high_55d --stop 19.8 --stop-facts s01 --recheck e01
+cr_rc "signpost-only stop list keeps free numeric stop (no numeric fact cited there)" 0
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    facts_upsert($run, ["tp_target", "n.d.", "USD", "测算", "-", $TS, $TS, "两法均无结果"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$report_sh" "$RUN_DIR" exe set --thesis t01 --entry "21.46-33.75" --entry-facts low_20d,high_55d --stop 21.46 --stop-facts low_20d,s01 --recheck e01
+cr_rc "exe set refused when tp_target is n.d. (无法评级)" 1
+cr_out "tp_target n.d. execution refusal names 无法评级 or 目标价 n.d." '无法评级|目标价 n\.d\.'
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    facts_upsert($run, ["tp_target", 66, "USD", "测算", "-", $TS, $TS, "inputs: tp_method1,tp_method2"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$report_sh" "$RUN_DIR" exe set --thesis t01 --entry "21.5-33.8" --entry-facts low_20d,high_55d --stop 21.46 --stop-facts low_20d,s01 --recheck e01
+cr_rc "entry endpoints within 3% of cited facts are accepted (rounding allowed)" 0
+cr_run bash "$report_sh" "$RUN_DIR" exe set --thesis t01 --entry "40-50" --entry-facts price --stop 35 --stop-facts price --recheck e01
+cr_rc "spot price-only citations are context references and not level-matched at set time" 0

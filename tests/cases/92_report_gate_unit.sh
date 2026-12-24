@@ -719,3 +719,27 @@ cr_has "hard n.d. BRIEF names 同业倍数偏离结构窗过大" "$RUN_DIR/BRIEF
 cr_run bash "$ctl" brief "$RUN_ID"
 cr_rc "ctl brief prints clean hard n.d. BRIEF" 0
 cr_out "brief stdout carries 无法评级 main conclusion" '主结论（默认窗.*无法评级'
+if grep -Eq '目标价采用第 [12] 法' "$RUN_DIR/BRIEF.md"; then
+    cr_fail "hard n.d. BRIEF never claims 目标价采用第 1 or 2 法" "unexpected 目标价采用第 in n.d. BRIEF"
+fi
+printf 'ok   hard n.d. BRIEF never claims 目标价采用第 1 or 2 法\n'
+cr_has "hard n.d. BRIEF prints 正式目标价 n.d. line" "$RUN_DIR/BRIEF.md" '^- 第 2 法目标价 .* · 正式目标价 n\.d\.'
+
+# ---- max_supply n.d. is missing data, never evidence of an uncapped supply
+seed with
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：估值与代币供给口径见正文。"
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    facts_upsert($run, ["max_supply", "n.d.", "枚", "CoinGecko", "/api/v3/coins/x", $TS, $TS, "检索范围内未发现（响应无 max_supply）"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 3 --text "代币经济学：上限 {{facts:max_supply}} 说明没有固定最大供应上限，长期供给受排放约束。"
+cr_rc "max_supply n.d. overclaim narrative accepted for writing" 0
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "report --done refuses treating max_supply n.d. as proof of no supply cap" 3
+cr_out "max_supply n.d. overclaim gate names max_supply and the fix" 'max_supply.*n\.d\.'
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 3 --text "代币经济学：上限 {{facts:max_supply}}（未取到上限数值，不能据此断定无固定上限）。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "hedged max_supply n.d. wording passes report --done (positive control)" 0

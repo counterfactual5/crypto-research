@@ -79,7 +79,7 @@ my %HEAD_LABEL = (price => '现价', tvl => 'TVL', market_cap => '流通市值',
                   volume_24h => '24 小时成交额', circ_supply => '流通量', total_supply => '总量',
                   max_supply => '上限', non_circulating => '非流通量', tp_target => '目标价',
                   tp_divergence => '分歧', upside_base => '目标空间', tp_bear => '悲观',
-                  tp_base => '中性', tp_bull => '乐观');
+                  tp_base => '中性', tp_bull => '乐观', single_peer_ref_price => '单家参照折算价（非估值目标价）');
 # the ledger units the number check knows; each ledger unit maps to the unit words a text may write,
 # with the scale each word stands for
 my %CHECK_UNIT = ('USD' => [['美元', 1], ['万美元', 1e4], ['亿美元', 1e8]],
@@ -433,6 +433,62 @@ sub peer_comps_table { # subject + peers + median (with leg sample counts) + agg
     return kv_table(['资产', '市值', '费用倍数', '收入倍数', 'TVL倍数'], @rows);
 }
 
+sub peer_noninclusion_bullets { # per-peer reasons a peer is absent from window fees samples (main + short windows)
+    my @peers = peers_rows($run);
+    return () unless @peers;
+    my $def = default_window();
+    my $dsuf = $def eq '365d' ? '1y' : $def;
+    my @wins = (["主窗 $def", 'peer_median_mult_fees', $dsuf]);
+    push @wins, ["30d", 'compare_30d_peer_median_mult_fees', '30d'] unless $def eq '30d';
+    push @wins, ["90d", 'compare_90d_peer_median_mult_fees', '90d'] unless $def eq '90d';
+    my (%sample_of, %stale_of);
+    for my $w (@wins) {
+        my $r = $FACT{ $w->[1] } or next;
+        my $note = $r->[7] // '';
+        my %s;
+        if (($r->[1] // '') ne 'n.d.' && $note =~ /同业 \d+ 个（([^）]+)）/) {
+            $s{$_} = 1 for grep { /\Ap[0-9]+\z/ } split /,/, $1;
+        }
+        $sample_of{ $w->[1] } = \%s;
+        my %st;
+        if ($note =~ /剔除陈旧:\s*([^）]+)/) {
+            for my $tok (split /,/, $1) {
+                $tok =~ s/^\s+|\s+$//g;
+                $st{$tok} = 1 if $tok ne '';
+            }
+        }
+        $stale_of{ $w->[1] } = \%st;
+    }
+    return () unless exists $sample_of{ $wins[0]->[1] };
+    my @out;
+    for my $p (@peers) {
+        my $pid = $p->[0] // '';
+        next if peer_excluded_reason($pid) ne '';
+        my @miss;
+        for my $w (@wins) {
+            next unless exists $sample_of{ $w->[1] };
+            my $s = $sample_of{ $w->[1] };
+            next if $s->{$pid};
+            my $wl = $w->[0];
+            my $fd = $FACT{"${pid}_fees_$w->[2]"};
+            if ($stale_of{ $w->[1] }{$pid}) {
+                my $d = ($fd && ($fd->[5] // '') ne '') ? substr($fd->[5], 0, 10) : '-';
+                push @miss, "$wl 费用序列陈旧未入样（as_of $d）";
+            }
+            elsif (!$fd || ($fd->[1] // '') eq 'n.d.') {
+                my $why = $fd ? ($fd->[7] // 'n.d.') : '未取数';
+                $why =~ s/[\r\n]+/ /g;
+                push @miss, "$wl 费用未入样（$why）";
+            }
+            else {
+                push @miss, "$wl 费用未入样（未被计入该窗中位样本，见对应倍数 note）";
+            }
+        }
+        push @out, "- 同业未入样原因（$pid，分窗核对）：" . join('；', @miss) if @miss;
+    }
+    return @out;
+}
+
 sub peer_comps_brief_section { # BRIEF ## 同业对照
     my @peers = peers_rows($run);
     my @out = ('## 同业对照', '');
@@ -454,6 +510,7 @@ sub peer_comps_brief_section { # BRIEF ## 同业对照
     push @out, '', peer_comps_table();
     push @out, '', @basis if @basis;
     push @out, @exb if @exb;
+    push @out, peer_noninclusion_bullets();
     return @out;
 }
 
@@ -734,11 +791,14 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
                 }
             }
             my @rows;
-            for my $k (qw(tp_method1 tp_method1_fdv tp_method2 tp_target tp_divergence upside_base)) {
+            for my $k (qw(tp_method1 tp_method1_fdv tp_method2 tp_target tp_divergence upside_base single_peer_ref_price)) {
                 my $r = $FACT{$k};
                 push @rows, [ $HEAD_LABEL{$k} // $k, fact_cell($r) ] if $r;
             }
             push @lines, '', kv_table(['项目', '值'], @rows) if @rows;
+            if ($FACT{single_peer_ref_price} && defined num_of($FACT{single_peer_ref_price}[1])) {
+                push @lines, '- 单家参照折算价（非估值目标价）说明：仅 1 家有效同业时按其中位倍数折算的参考价；正式目标价与评级仍按规则 n.d. / 无法评级。';
+            }
             my $adopted = adopted_ruling_id();
             my @rulings = map { [ $_->[0], $_->[3] ] }
                 grep { defined $adopted && $_->[0] eq $adopted } current_of_type('ruling');
@@ -1116,9 +1176,11 @@ sub band_short_of { # upside % -> short band word only (no legend)
     return $up > 15 ? '买入' : $up >= 5 ? '增持' : $up >= -5 ? '中性' : '减持';
 }
 
-sub selected_method_num { # 1 or 2 from tp_selected_method, else 1
-    my $r = $FACT{tp_selected_method};
-    return ($r && ($r->[1] // '') =~ /\A[12]\z/) ? ($r->[1] + 0) : 1;
+sub selected_method_num { # 1 or 2 only from a numeric tp_selected_method with a numeric tp_target; else undef
+    my $r = $FACT{tp_selected_method} or return undef;
+    my $tp = $FACT{tp_target} or return undef;
+    return undef unless defined num_of($tp->[1]);
+    return ($r->[1] // '') =~ /\A[12]\z/ ? ($r->[1] + 0) : undef;
 }
 
 sub plain_money { # valued fact row or number string -> display USD without provenance tags
@@ -1147,7 +1209,7 @@ sub rating_short_label { # current rating row -> 买入|…|无法评级|-
 
 sub compare_prefix_tp { # <compare_30d|compare_90d|compare_365d> -> (tp_num|undef, nd_reason|undef)
     my ($prefix) = @_;
-    my $m = selected_method_num();
+    my $m = selected_method_num() // 1;
     my $any;
     for my $try ($m, ($m == 1 ? (2) : (1))) {
         my $r = $FACT{"${prefix}_tp_method$try"} or next;
@@ -1301,6 +1363,20 @@ sub thesis_unverified_claims { # claim ids cited by brief_why_rows still marked 
     return @out;
 }
 
+sub thesis_self_unchecked_claims { # claim ids cited by brief_why_rows marked 已确认 but only self + unchecked
+    my %seen;
+    my @out;
+    for my $t (brief_why_rows()) {
+        for my $tok (split /[\s,，;；]+/, ($t->[10] // '')) {
+            next unless $tok =~ /\Ac[0-9]{2}\z/ && $CLAIM{$tok};
+            next if $seen{$tok}++;
+            push @out, $tok if ($CLAIM{$tok}->[5] // '') eq '已确认'
+                && ($CLAIM{$tok}->[7] // '') eq 'unchecked' && ($CLAIM{$tok}->[8] // '') eq 'self';
+        }
+    }
+    return @out;
+}
+
 sub primary_deviation_warning { # -> mandatory BRIEF line for valuation_primary_deviation warn/nd, or ''
     my $r = $FACT{valuation_primary_deviation};
     return '' unless $r;
@@ -1319,11 +1395,15 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
     my ($band, $tp, $up) = main_conclusion_fields();
     my $tv = state_get($run, 'thesis_verify');
     $tv = '未核验' unless defined $tv && $tv ne '';
-    my ($nd_total, $nd_src, $nd_derived) = (0, 0, 0);
+    my ($nd_total, $nd_src, $nd_derived, $nd_main_src, $nd_peer_src) = (0, 0, 0, 0, 0);
     for my $f (facts_rows($run)) {
         next unless ($f->[1] // '') eq 'n.d.';
         $nd_total++;
-        if (($f->[3] // '') eq '测算') { $nd_derived++ } else { $nd_src++ }
+        if (($f->[3] // '') eq '测算') { $nd_derived++ }
+        else {
+            $nd_src++;
+            if (($f->[0] // '') =~ /\Ap[0-9]{2}_/) { $nd_peer_src++ } else { $nd_main_src++ }
+        }
     }
     my @why = map { $_->[3] // '' } brief_why_rows();
     my @sign;
@@ -1341,7 +1421,11 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
     my $sel_num = selected_method_num();
     my $main_line = "- 主结论（默认窗 $def，$basis）：$band · 现价 $price_disp · 目标价 $tp · 空间 $up · 截至 $as_of";
     $main_line .= " · $forced" if $forced ne '';
-    my $method2_line = "- 第 2 法目标价 $tp2_disp · 两法分歧 $div_disp · 目标价采用第 $sel_num 法";
+    my $method2_line = defined $sel_num
+        ? "- 第 2 法目标价 $tp2_disp · 两法分歧 $div_disp · 目标价采用第 $sel_num 法"
+        : "- 第 2 法目标价 $tp2_disp · 两法分歧 $div_disp · 正式目标价 n.d.（未采用第 1 法或第 2 法）";
+    my $sp_disp = ($FACT{single_peer_ref_price} && defined num_of($FACT{single_peer_ref_price}[1]))
+        ? plain_money($FACT{single_peer_ref_price}) : undef;
     my $pdw = primary_deviation_warning();
     my @must = ('核验：' . $tv);
     push @must, $NON_INDEP_LINE if $tv =~ /\A源不可用/ || $tv eq 'ok（非独立）';
@@ -1354,6 +1438,9 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
     }
     push @must, '「为何如此」引用主张中 ' . scalar(@unv_claims) . ' 条未独立核验：'
         . join('、', @unv_claims) . '（未过反驳核验，明细见 REPORT 第 3 章）' if @unv_claims;
+    my @su_claims = thesis_self_unchecked_claims();
+    push @must, '「为何如此」引用主张中有 ' . scalar(@su_claims) . ' 条为 self 且引句未核对（unchecked）的主张：'
+        . join('、', @su_claims) . '（不充当论点「已确认」支撑，明细见 REPORT 第 3 章）' if @su_claims;
     push @must, $pdw if $pdw ne '';
     push @must, $forced if $forced ne '';
     push @must, unsuitable_compare_bullets();
@@ -1368,16 +1455,36 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
     }
     my $nd_line = '缺数或源不可用的事实 ' . $nd_total . ' 项';
     $nd_line .= "（其中直接取数 $nd_src 项、派生测算 $nd_derived 项）" if $nd_derived > 0 && $nd_src > 0;
+    $nd_line .= "；主体直接取数缺 $nd_main_src 项、同业直接取数缺 $nd_peer_src 项（派生测算缺数含同业倍数、情景与零 TVL 除零保护项）" if $nd_src > 0;
     push @must, $nd_line;
     push @must, emotion_coverage_sentence();
     # 证伪条件 = what would withdraw the main rating — not “continue watching the risk thesis”
-    my $falsify_intro = "- 以下门槛若触及，当前主结论（$band）不再成立：";
+    my $tp_is_num = defined num_of(($FACT{tp_target} // [])->[1]);
+    my ($falsify_intro, @falsify_rows);
+    if (!$tp_is_num || $band eq '无法评级') {
+        $falsify_intro = '- 当前主结论为「无法评级」（正式目标价 n.d.，不是价格目标）；触及下列解除条件后须重跑估值重新评级，维持「无法评级」不再成立：';
+        my @unblock;
+        my $pn = active_peer_flow_n();
+        push @unblock, "补充口径可比且序列新鲜的同业使主窗有效同业 n≥2（当前 n=$pn）" if defined $pn && $pn < 2;
+        if ($FACT{supply_12m} && index(($FACT{supply_12m}->[7] // ''), '无证据') >= 0) {
+            push @unblock, '为 supply_12m 补充非 n.d. 的 --evidence 并补齐 circ_supply';
+        }
+        @unblock = ('核对主窗样本与核心假设数据来源，排除陈旧或缺失项') unless @unblock;
+        push @falsify_rows, '- 解除「无法评级」的估值条件：' . join('；', @unblock) . '（重跑 valuation）。';
+        push @falsify_rows, '- 基本面重估触发（不直接推翻「无法评级」）：触及后重跑论点与估值并更新主结论';
+        push @falsify_rows, (@sign ? (map { "- $_" } @sign) : ('- （无论点路标）'));
+    }
+    else {
+        $falsify_intro = "- 以下门槛若触及，当前主结论（$band）不再成立：";
+        push @falsify_rows, (@sign ? (map { "- $_" } @sign) : ('- （无论点路标）'));
+    }
     my @lines = (
         brief_title(),
         '',
         '## 结论',
         $main_line,
         $method2_line,
+        ($sp_disp ? "- 单家参照折算价（非估值目标价）：$sp_disp（仅 1 家有效同业折算，正式目标价仍 n.d.）" : ()),
         '', # a pipe table glued to a list item is swallowed by markdown renderers
         multi_horizon_table(),
         '',
@@ -1393,7 +1500,7 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
         '',
         '## 证伪条件',
         $falsify_intro,
-        (@sign ? map { "- $_" } @sign : ('- （无论点路标）')),
+        @falsify_rows,
         '',
         '## 必须知道',
         (map { "- $_" } grep { defined $_ && $_ ne '' } @must),
@@ -1427,8 +1534,17 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
         && $content !~ /^\| 市值加权 \| — \| (?:[^|\n]*（n=\d+）|n\.d\.) \| (?:[^|\n]*（n=\d+）|n\.d\.) \| (?:[^|\n]*（n=\d+）|n\.d\.) \|$/m;
     push @out, 'BRIEF 主结论行缺现价'
         if $content !~ /^- 主结论（默认窗[^\n]*· 现价 [^\n]+· 目标价 /m;
-    push @out, 'BRIEF 结论缺第 2 法目标价 / 两法分歧 / 采用第几法行'
-        if $content !~ /^- 第 2 法目标价 .* · 两法分歧 .* · 目标价采用第 [12] 法$/m;
+    my $sel_for_gate = selected_method_num();
+    if (defined $sel_for_gate) {
+        push @out, 'BRIEF 结论缺第 2 法目标价 / 两法分歧 / 采用第几法行'
+            if $content !~ /^- 第 2 法目标价 .* · 两法分歧 .* · 目标价采用第 [12] 法$/m;
+    }
+    else {
+        push @out, 'BRIEF 目标价 n.d. 时缺第 2 法目标价与正式目标价 n.d. 对照行'
+            if $content !~ /^- 第 2 法目标价 .* · 两法分歧 .* · 正式目标价 n\.d\./m;
+        push @out, 'BRIEF 目标价 n.d. 时不得声称目标价采用第 1 或第 2 法'
+            if $content =~ /目标价采用第 [12] 法/;
+    }
     push @out, 'BRIEF 不得写「同赛道可比」（同业口径差异以 basis 原文呈现）'
         if index($content, '同赛道可比') >= 0;
     for my $p (@peers_bg) {
@@ -1527,6 +1643,34 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
             push @out, 'BRIEF 未披露同业费用/收入有效样本不足（n<2，两法均无结果）';
         }
     }
+    if ($FACT{single_peer_ref_price} && defined num_of($FACT{single_peer_ref_price}[1])) {
+        push @out, 'BRIEF 漏了单家参照折算价（非估值目标价）披露'
+            if index($content, '单家参照折算价（非估值目标价）') < 0
+            || index($content, plain_money($FACT{single_peer_ref_price})) < 0;
+    }
+    {
+        my @su = thesis_self_unchecked_claims();
+        if (@su && index($content, 'self 且引句未核对') < 0) {
+            push @out, 'BRIEF 未披露「为何如此」论点引用了 self 且引句未核对的主张';
+        }
+    }
+    return @out;
+}
+
+sub check_nd_supply_upper_bound { # max_supply=n.d. means not fetched, never proof of no supply cap
+    my $r = $FACT{max_supply} or return ();
+    return () unless ($r->[1] // '') eq 'n.d.';
+    my @out;
+    for my $n (1 .. 7) {
+        my $t = $NARR{$n} // '';
+        next unless index($t, '{{facts:max_supply}}') >= 0;
+        for my $s (sentences_of($t)) {
+            next unless index($s, '{{facts:max_supply}}') >= 0;
+            next unless $s =~ /没有.*上限|无固定.*上限|不设上限|未设上限|无上限/;
+            next if $s =~ /不能|不等于|无法据此|并非|不足以/;
+            push @out, "第 $n 章用 max_supply=n.d.（未取到上限数值）断言没有/无固定供应上限：n.d. 是缺数不是无上限证据——改法：删掉无上限断言（可写明不能据此断定无上限），或改引已确认的代币经济主张 {{claims:cXX}}";
+        }
+    }
     return @out;
 }
 
@@ -1548,6 +1692,7 @@ sub gate_checks { # <content> <is_check> -> the failing gate items (without the 
     push @out, '第 9 章缺覆盖范围块（「覆盖范围：」那一行或七类覆盖表）' unless $cov_line && $cov_table;
     # 3 the numbers of the judgment text
     push @out, check_judgment_numbers();
+    push @out, check_nd_supply_upper_bound();
     # 4 [n] against the sources table, both ways
     my %known = map { $_ => 1 } @SRC_ORDER;
     my %cited;
@@ -1664,6 +1809,33 @@ if ($action eq 'exe') {
     }
     else {
         refuse("执行卡的再评估只能是 e 编号或 s 编号：$re，拒绝登记");
+    }
+    my $tp_v = ($FACT{tp_target} // [])->[1];
+    refuse('正式目标价 n.d.（无法评级），不登记执行卡：先补足同业样本与核心假设证据，重跑 valuation 出正式目标价')
+        unless defined $tp_v && $tp_v ne 'n.d.';
+    # Price-level facts (USD facts other than spot `price`) anchor their cited numbers within +-3%;
+    # citing only spot `price` or signpost ids is context-only (direction still gated by target price).
+    my @ef_lvl = grep { $_ ne 'price' && ($FACT{$_}[2] // '') eq 'USD' } @entry_items;
+    my @ef_vals = map { num_of($FACT{$_}[1]) } @ef_lvl;
+    my ($lo, $hi) = $entry =~ /\A(-?[0-9]+(?:\.[0-9]+)?)(?:-(-?[0-9]+(?:\.[0-9]+)?))?\z/;
+    my @pts = grep { defined $_ } (defined $hi ? ($lo, $hi) : ($lo));
+    if (@ef_lvl) {
+        for my $v (@pts) {
+            next if grep { abs($_ - $v) <= 0.03 * abs($v) + 1e-9 } @ef_vals;
+            refuse("执行卡入场点位 $v 与所引价格水平事实对不上（容差 ±3%）：--entry-facts 价格水平事实值为 "
+                   . join(', ', map { $FACT{$_}[0] . '=' . $FACT{$_}[1] } @ef_lvl)
+                   . " —— 改 --entry 为引用水平事实的真实数值（可取 3% 内取整），或改引其它事实键，拒绝登记");
+        }
+    }
+    my @sf_lvl = grep { $FACT{$_} && $_ ne 'price' && ($FACT{$_}[2] // '') eq 'USD' } @stop_items;
+    my @sf_vals = map { num_of($FACT{$_}[1]) } @sf_lvl;
+    if (@sf_lvl) {
+        my $sv = num_of($stop);
+        unless (grep { abs($_ - $sv) <= 0.03 * abs($sv) + 1e-9 } @sf_vals) {
+            refuse("执行卡证伪位 $stop 与所引价格水平事实对不上（容差 ±3%）：所引价格水平事实为 "
+                   . join(', ', map { $FACT{$_}[0] . '=' . $FACT{$_}[1] } @sf_lvl)
+                   . " —— 改 --stop 为引用水平事实的真实数值，或只引用路标编号（sNN）/现价表达止损情境，拒绝登记");
+        }
     }
     my ($new) = judgments_append($run, ['execution', $th, "入场 $entry；证伪位 $stop；再评估 $re",
                                        $entry, $stop, '-', '-', '-', '-', "$ef;$sf;$re", '-', $NOW]);
