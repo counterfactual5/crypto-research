@@ -1111,9 +1111,9 @@ sub horizon_row_cells { # <30d|90d|365d> -> (tp_cell, upside_cell, band_cell)
     return ($tp_cell, plain_pct($up), band_short_of($up + 0));
 }
 
-sub multi_horizon_table { # 30/90/365 side-by-side rows; shared by BRIEF and ch1
+sub multi_horizon_table { # 30/90/365 side-by-side rows; shared by BRIEF and ch1 (业绩窗口, not holding period)
     # each [...] flattens horizon_row_cells' three cells into a five-column row
-    return kv_table(['期限', '窗口', '目标价', '较现价', '评级'],
+    return kv_table(['对照项', '业绩窗口', '目标价', '较现价', '评级'],
         ['短期', '30d 年化', horizon_row_cells('30d')],
         ['中期', '90d 年化', horizon_row_cells('90d')],
         ['结构', '365d 实绩', horizon_row_cells('365d')]);
@@ -1168,7 +1168,7 @@ sub multi_horizon_lines { # ch1 block after the rating table: default labeled + 
         $def_line,
         $main,
         multi_horizon_table(),
-        "主结论跟默认窗 $def；表内其它期限只作对照，不作主结论。",
+        "主结论跟默认窗 $def；表内其它窗口只作对照（窗口为业绩统计口径，非持有期），不作主结论。",
     );
 }
 
@@ -1242,7 +1242,7 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
         $main_line,
         $method2_line,
         multi_horizon_table(),
-        "- 主结论跟默认窗 $def；表内其它期限只作对照，不作主结论。",
+        "- 主结论跟默认窗 $def；表内其它窗口只作对照（窗口为业绩统计口径，非持有期），不作主结论。",
         '',
         peer_comps_brief_section(),
         '',
@@ -1271,8 +1271,10 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
         push @out, "BRIEF 缺「$h」" unless index($content, $h) >= 0;
     }
     push @out, 'BRIEF 结论缺「主结论（默认窗」' unless index($content, '主结论（默认窗') >= 0;
-    push @out, 'BRIEF 结论缺多期限表（期限/短期）'
-        unless index($content, '| 期限 |') >= 0 && index($content, '| 短期 |') >= 0;
+    push @out, 'BRIEF 结论缺窗口对照表（业绩窗口/短期）'
+        unless index($content, '| 业绩窗口 |') >= 0 && index($content, '| 短期 |') >= 0;
+    push @out, 'BRIEF 不得再用旧「期限」表头（表头写「业绩窗口」，避免读成持有期）'
+        if index($content, '| 期限 |') >= 0;
     push @out, 'BRIEF 同业对照缺倍数表（资产/市值/费用倍数）'
         unless index($content, '| 资产 |') >= 0 && index($content, '费用倍数') >= 0;
     my @peers_bg = peers_rows($run);

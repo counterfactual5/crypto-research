@@ -387,7 +387,7 @@ p1_main() {
     check_has "P1 BRIEF 证伪开场写撤回主结论" '不再成立' "$(cat "$f/BRIEF.md")"
     check_has "P1 BRIEF 有必须知道节" '## 必须知道' "$(cat "$f/BRIEF.md")"
     check_has "P1 BRIEF 有主结论默认窗" '主结论（默认窗' "$(cat "$f/BRIEF.md")"
-    check_has "P1 BRIEF 有多期限表" '| 期限 |' "$(cat "$f/BRIEF.md")"
+    check_has "P1 BRIEF 有业绩窗口对照表" '| 业绩窗口 |' "$(cat "$f/BRIEF.md")"
     check_re "P1 BRIEF 末有详读 REPORT.md" '详读：.*REPORT\.md' "$(cat "$f/BRIEF.md")"
     # the rendered report: ten chapters, the placeholders as the ledger says, the card, the coverage block
     check_report "P1" "$f"

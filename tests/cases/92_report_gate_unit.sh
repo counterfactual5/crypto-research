@@ -248,7 +248,7 @@ cr_has "BRIEF 证伪 opens with withdraw-main-conclusion" "$RUN_DIR/BRIEF.md" '�
 cr_has "BRIEF has 必须知道" "$RUN_DIR/BRIEF.md" '## 必须知道'
 cr_eq "BRIEF drops old 翻盘条件 heading" "0" "$(grep -c '## 翻盘条件' "$RUN_DIR/BRIEF.md" || true)"
 cr_has "BRIEF names the default-window main conclusion" "$RUN_DIR/BRIEF.md" '主结论（默认窗 365d'
-cr_has "BRIEF carries the multi-horizon table" "$RUN_DIR/BRIEF.md" '\| 期限 \| 窗口 \| 目标价 \| 较现价 \| 评级 \|'
+cr_has "BRIEF carries the multi-horizon table" "$RUN_DIR/BRIEF.md" '\| 对照项 \| 业绩窗口 \| 目标价 \| 较现价 \| 评级 \|'
 cr_has "BRIEF short row reflects compare_30d" "$RUN_DIR/BRIEF.md" '\| 短期 \| 30d 年化 \|'
 cr_has "BRIEF medium row reflects compare_90d" "$RUN_DIR/BRIEF.md" '\| 中期 \| 90d 年化 \| 48'
 cr_eq "BRIEF omits 窗口敏感口径陷阱 (table already shows horizons)" "0" \
@@ -486,3 +486,9 @@ cr_eq "REPORT ch5 drops hardcoded comparability claim too" "0" \
     "$(awk '/^## 5\./{on=1;next} /^## /{on=0} on' "$RUN_DIR/REPORT.md" | grep -c '同赛道可比' || true)"
 cr_run bash "$ctl" report "$RUN_ID" --check
 cr_rc "run I --check still passes after rendering with basis and leg counts" 0
+
+cr_eq "BRIEF drops the 「期限」 column header" "0" "$(grep -c '| 期限 |' "$RUN_DIR/BRIEF.md" || true)"
+cr_has "BRIEF horizon footnote says windows are not holding periods" "$RUN_DIR/BRIEF.md" \
+    '表内其它窗口只作对照（窗口为业绩统计口径，非持有期）'
+cr_run bash "$ctl" report "$RUN_ID" --check
+cr_rc "run I --check passes after horizon header wording" 0

@@ -122,14 +122,14 @@ chap_has "a ruling renders its 内容" 5 '目标价跟第 1 法；另一法折�
 chap_has "a rating renders its short 内容" 1 '买入（目标空间 20%）'
 chap_has "ch1 carries the band legend as its own row" 1 '评级口径'
 chap_has "ch1 labels the default valuation window" 1 '默认窗口：365d'
-chap_has "ch1 carries the multi-horizon table header" 1 '\| 期限 \| 窗口 \| 目标价 \| 较现价 \| 评级 \|'
+chap_has "ch1 carries the multi-horizon table header" 1 '\| 对照项 \| 业绩窗口 \| 目标价 \| 较现价 \| 评级 \|'
 chap_has "ch1 short row uses compare_30d method1 against spot" 1 '\| 短期 \| 30d 年化 \| 54\.00 美元 \| -1\.82% \| 中性 \|'
 chap_has "ch1 medium row uses compare_90d method1 against spot" 1 '\| 中期 \| 90d 年化 \| 60\.00 美元 \| 9\.09% \| 增持 \|'
 chap_has "ch1 structure row follows the default window" 1 '\| 结构 \| 365d 实绩 \| 66\.00 美元 \| 20\.00% \| 买入 \|'
 chap_has "ch1 structure row is not a missing-key n.d." 1 '结构'
 cr_eq "ch1 structure does not say 账本无 compare_365d" "0" \
     "$(chap "$RUN_DIR/REPORT.md" 1 | grep -c '账本无 compare_365d' || true)"
-chap_has "ch1 says other horizons are对照 only" 1 '表内其它期限只作对照'
+chap_has "ch1 says other windows are对照 only" 1 '表内其它窗口只作对照（窗口为业绩统计口径，非持有期）'
 chap_has "an execution card renders its 内容" 1 '入场 50-52；证伪位 45；再评估 e01'
 chap_has "chapter 8 leads with the card's 内容 verbatim" 8 '^入场 50-52；证伪位 45；再评估 e01$'
 chap_has "chapter 8's table carries the card fields" 8 '失效条件'
