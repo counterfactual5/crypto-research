@@ -329,6 +329,15 @@ if ($action eq 'peer') {
         usage_die("--paprika 只能是字母、数字、- 或 _: $g->{paprika}\n")
             if $g->{paprika} ne '' && $g->{paprika} =~ /[^A-Za-z0-9_-]/;
         refuse('依据为空或带制表符/换行，拒绝登记') if has_break($g->{basis});
+        my $nb = $g->{basis};
+        $nb =~ s/\s+//g;
+        my $nbl = lc($nb);
+        refuse("同业依据不能只写来源页名或「同上」（$g->{basis}）：写清同赛道机制与费用/收入口径可比理由")
+            if $nbl eq 'defillama' || $nbl eq 'defillama协议' || $nbl eq 'defillama协议页'
+            || $nbl eq '协议页' || $nbl eq '官方文档' || $nbl eq 'coingecko'
+            || $nbl eq 'coingecko页面' || $nbl eq '同上';
+        refuse("同业依据不能只是一条 URL（$g->{basis}）：写明可比机制与口径") if $g->{basis} =~ m{^\s*https?://\S+\s*$};
+        refuse('同业依据不得写「占位」或「数据不可用」') if $g->{basis} =~ /占位/ || $g->{basis} =~ /数据不可用/;
         refuse("同一批里同一个 CoinGecko id 出现两次是拒绝：$g->{cg}") if $seen_cg{ $g->{cg} }++;
         refuse("同一批里同一个协议标识出现两次是拒绝：$g->{slug}") if $seen_slug{ $g->{slug} }++;
         refuse('同业不能登记成主体自己') if peer_is_subject($g->{cg}, $g->{slug});
@@ -477,9 +486,9 @@ if ($action eq 'peer') {
             my $asof = defined $p->{as_of} ? $p->{as_of} : $NOW;
             for my $w (['30d', 30], ['90d', 90], ['1y', 365]) {
                 my ($suf, $need) = @$w;
-                my ($sum, $why) = window_sum($p, $need);
+                my ($sum, $why, $tail) = window_sum($p, $need);
                 push @rows, ["${pid}_${k}_$suf", defined $sum ? $sum : 'n.d.', 'USD', 'DefiLlama', $p->{endpoint}, $asof, $NOW,
-                             defined $sum ? "inputs: $p->{endpoint} 的 totalDataChart 末尾 $need 天之和" : $why];
+                             defined $sum ? "inputs: $p->{endpoint} 的 totalDataChart " . ($tail ne '' ? $tail : "末尾 $need 天之和") : $why];
             }
         }
     }
@@ -506,10 +515,14 @@ if ($action eq 'assumption') {
     usage_die("holder_share 要在 0 到 100 之间: $value\n") if $key eq 'holder_share' && ($v < 0 || $v > 100);
     usage_die("discount_rate 要大于 0: $value\n") if $key eq 'discount_rate' && $v <= 0;
     refuse('缺依据，或依据带制表符/换行，拒绝登记') if $basis eq '' || has_break($basis);
+    refuse('assumption basis 不得写「占位」或「数据不可用」：无依据占位值会污染目标价分母')
+        if $basis =~ /占位/ || $basis =~ /数据不可用/;
     if ($ev ne '') {
-        my %facts = map { $_->[0] => 1 } facts_rows($run);
+        my %facts = map { $_->[0] => $_ } facts_rows($run);
         my %claims = map { $_->[0] => 1 } claims_rows($run);
         refuse("证据不存在：$ev（--evidence 给事实 key 或主张编号）") unless $facts{ $ev } || $claims{ $ev };
+        refuse("证据事实 $ev 当前值为 n.d.，缺失事实不能充当假设 --evidence")
+            if $facts{ $ev } && ($facts{ $ev }->[1] // '') eq 'n.d.';
     }
     if ($key eq 'supply_12m') {
         my ($ok, $msg) = check_supply_vs_circ($v, $SUPPLY_ASSUME_LO, $SUPPLY_ASSUME_HI, 'assume');
@@ -715,7 +728,12 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     my $fm = fact_map();
     my @peers = peers_rows($run);
     my %ass; # assumption key -> [id, value string]
-    for my $r (active_of('assumption')) { $ass{ $r->[4] } = [ $r->[0], $r->[5] ] }
+    my (%ass_noev, %ass_basis);
+    for my $r (active_of('assumption')) {
+        $ass{ $r->[4] } = [ $r->[0], $r->[5] ];
+        $ass_noev{ $r->[4] } = 1 if ($r->[11] // '') eq '待证据';
+        $ass_basis{ $r->[4] } = $r->[3] // '';
+    }
     my %scen; # grade -> row
     for my $r (active_of('scenario')) { $scen{ (($r->[3] // '') =~ /\A([^：]+)：/)[0] } = $r }
     my ($ruling) = $comparison ? () : grep { ($_->[6] // '') eq $window } reverse active_of('ruling');
@@ -855,6 +873,20 @@ sub compute { # -> everything one calc pass books and the gate re-derives
                  . (@stale_flow ? '；剔除陈旧: ' . join(',', @stale_flow) : '')];
     my $thin = $peer_flow_n < 2;
     my $thin_why = "源不可用（同业费用/收入有效样本不足，n=$peer_flow_n）";
+    # An unproven 12m supply denominator must never price tokens when current float is explicitly
+    # missing (n.d.), bypassing check_supply_vs_circ (r035 0.06 USD lesson). Legacy unit fixtures that
+    # never seeded circ_supply at all are not treated as an explicit n.d. outage here.
+    my $circ_row = $fm->{circ_supply};
+    my $unanchored_s = 0;
+    if ($ass{supply_12m}) {
+        if (($ass_basis{supply_12m} // '') =~ /数据不可用|占位/) {
+            $unanchored_s = 1;
+        }
+        elsif ($ass_noev{supply_12m} && $circ_row && ($circ_row->[1] // '') eq 'n.d.') {
+            $unanchored_s = 1;
+        }
+    }
+    my $unanchored_why = '源不可用（核心假设 supply_12m 无证据且流通量 circ_supply 缺失或为 n.d.，禁止用无证据分母出目标价）';
 
     my $leg_build = sub { # <fdv?> -> (\@caps, \@names, \@missing_labels)
         my ($fdv) = @_;
@@ -875,7 +907,10 @@ sub compute { # -> everything one calc pass books and the gate re-derives
 
     my ($caps1, $names1, $miss_legs1) = $leg_build->(0);
     my ($tp1, $tp1_why, $method1_n) = (undef, undef, scalar @$caps1);
-    if ($thin) {
+    if ($unanchored_s) {
+        $tp1_why = $unanchored_why;
+    }
+    elsif ($thin) {
         $tp1_why = $thin_why;
     }
     elsif (!defined $S) {
@@ -896,7 +931,10 @@ sub compute { # -> everything one calc pass books and the gate re-derives
 
     my ($caps1f, $names1f, $miss_legs1f) = $leg_build->(1);
     my ($tp1f, $tp1f_why, $method1f_n) = (undef, undef, scalar @$caps1f);
-    if ($thin) {
+    if ($unanchored_s) {
+        $tp1f_why = $unanchored_why;
+    }
+    elsif ($thin) {
         $tp1f_why = $thin_why;
     }
     elsif (!defined $S) {
@@ -923,7 +961,10 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     push @missing2, $revenue unless defined $ar;
     my ($tp2, $tp2_why);
     my $no_path = !@missing2 ? holder_path_missing_reason($HS) : undef;
-    if ($thin) {
+    if ($unanchored_s) {
+        $tp2_why = $unanchored_why;
+    }
+    elsif ($thin) {
         $tp2_why = $thin_why;
     }
     elsif (@missing2) {
@@ -959,7 +1000,8 @@ sub compute { # -> everything one calc pass books and the gate re-derives
         $marker = '只有第 ' . (defined $tp1 ? 1 : 2) . ' 法有结果';
     }
     else {
-        $target_why = $thin ? "$thin_why：两法均无结果" : '源不可用（缺：tp_method1,tp_method2）';
+        $target_why = $unanchored_s ? $unanchored_why
+            : $thin ? "$thin_why：两法均无结果" : '源不可用（缺：tp_method1,tp_method2）';
     }
     if (defined $target) {
         push @rows, ['tp_target', fmt($target), 'USD', '测算', '-', $NOW, $NOW,
@@ -1022,6 +1064,32 @@ sub compute { # -> everything one calc pass books and the gate re-derives
         ? ['upside_base', fmt($up), '%', '测算', '-', $NOW, $NOW, 'inputs: tp_base,price']
         : ['upside_base', 'n.d.', '%', '测算', '-', $NOW, $NOW, $up_why];
 
+    # Decision 1: with exactly one flow peer (n=1), formal TPs stay n.d. and rating stays 无法评级,
+    # but a clearly-labelled single-peer reference conversion price gives the reader a yardstick.
+    my ($sp_ref, $sp_why);
+    if ($peer_flow_n != 1) {
+        $sp_why = "同业费用/收入有效 n=$peer_flow_n（≠1）：单同业参照折算价仅在恰好 1 家有效同业时给出";
+    }
+    elsif ($unanchored_s) {
+        $sp_why = $unanchored_why;
+    }
+    elsif (!defined $S || $S <= 0) {
+        $sp_why = '源不可用（缺 supply_12m，单同业参照折算价分母缺失）';
+    }
+    elsif (!@$caps1) {
+        $sp_why = '检索范围内未发现（第一法有效腿 0 条，单同业参照折算价分子缺失）';
+    }
+    else {
+        my $m1_note = 'inputs: ' . join(',', map {
+            ("peer_median_mult_$_", $_ eq 'fees' ? $fee : $_ eq 'revenue' ? $revenue : 'tvl')
+        } @$names1) . ",supply_12m；有效腿: $method1_n（" . join(',', @$names1) . '）';
+        $sp_ref = median(@$caps1) / $S;
+        push @rows, ['single_peer_ref_price', fmt($sp_ref), 'USD', '测算', '-', $NOW, $NOW,
+            "$m1_note；单同业参照折算价（n=$peer_flow_n，非估值目标价）：仅按唯一入样同业倍数折算市值÷S，不参与评级"];
+    }
+    push @rows, ['single_peer_ref_price', 'n.d.', 'USD', '测算', '-', $NOW, $NOW, $sp_why]
+        unless defined $sp_ref;
+
     # short rating only — band legend is a fixed script line / report table row, not embedded here
     my $band = !defined $up
         ? ($thin ? "无法评级（同业费用/收入有效样本不足，n=$peer_flow_n）" : '无法评级（两法都没有结果）')
@@ -1029,6 +1097,10 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     my $content = !defined $up
         ? $band
         : "$band（目标空间 " . fmt($up) . "%）";
+    if ($unanchored_s) {
+        $band = '无法评级（核心假设 supply_12m 无证据且流通量缺失）';
+        $content = $band;
+    }
 
     # what the calc is still missing, each with the command that registers it
     my @miss_ass = grep { !$ass{$_} } qw(supply_12m revenue_growth holder_share discount_rate);
@@ -1048,6 +1120,7 @@ sub compute { # -> everything one calc pass books and the gate re-derives
         stale => \%stale, stale_flow => \@stale_flow, excluded => \%excluded, peer_excluded => \%peer_excluded,
         tp1 => $tp1, tp1f => $tp1f, tp2 => $tp2, target => $target, marker => $marker,
         div => $div, selected => $selected, days => $days, tpscen => \%tpscen, up => $up, band => $band, content => $content,
+        single_peer_ref_price => $sp_ref, unanchored_s => $unanchored_s,
         miss_ass => \@miss_ass, miss_scen => \@miss_scen, miss_sp => \@miss_sp,
         needs_ruling => $needs_ruling,
         peer_flow_n => $peer_flow_n,
@@ -1099,16 +1172,23 @@ sub apply_primary_deviation_nd { # <compute hash> <why> -> clears TP/scenario/up
             $r->[1] = 'n.d.';
             $r->[7] = '源不可用（没有可采用的目标价）';
         }
-        elsif ($r->[0] =~ /\A(?:tp_method1|tp_method1_fdv|tp_method2|tp_target|tp_divergence|tp_bear|tp_base|tp_bull|upside_base)\z/) {
+        elsif ($r->[0] =~ /\A(?:tp_method1|tp_method1_fdv|tp_method2|tp_target|tp_divergence|tp_bear|tp_base|tp_bull|upside_base|single_peer_ref_price)\z/) {
             $r->[1] = 'n.d.';
             $r->[7] = $why;
         }
     }
     $c->{tp1} = undef; $c->{tp1f} = undef; $c->{tp2} = undef; $c->{target} = undef;
     $c->{marker} = undef; $c->{selected} = undef; $c->{div} = undef; $c->{up} = undef;
+    $c->{single_peer_ref_price} = undef;
     $c->{tpscen} = { bear => undef, base => undef, bull => undef };
-    $c->{band} = '无法评级（两法都没有结果）';
-    $c->{content} = '无法评级（两法都没有结果）';
+    if ($c->{unanchored_s}) {
+        $c->{band} = "无法评级（核心假设 supply_12m 无证据且流通量缺失）；另有主窗偏离：$why";
+        $c->{content} = $c->{band};
+    }
+    else {
+        $c->{band} = '无法评级（两法都没有结果）';
+        $c->{content} = '无法评级（两法都没有结果）';
+    }
     $c->{needs_ruling} = 0;
 }
 
@@ -1129,11 +1209,25 @@ sub compute_with_comparison {
         $side_by_w{$cmp_w} = $side;
         my $weak = ($side->{peer_flow_n} // 0) < 2;
         for my $r (@{ $side->{rows} }) {
-            next unless $r->[0] =~ /\A(?:tp_method[12]|peer_median_mult_(?:fees|revenue)|valuation_peer_flow_n)\z/;
+            next unless $r->[0] =~ /\A(?:tp_method[12]|single_peer_ref_price|peer_median_mult_(?:fees|revenue)|valuation_peer_flow_n)\z/;
             my @cell = @{$r}[1 .. 7];
             if ($weak && $r->[0] =~ /\Atp_method[12]\z/) {
                 $cell[0] = 'n.d.';
                 $cell[6] = '同业不足（n=' . ($side->{peer_flow_n} // 0) . '，单同业情景）';
+            }
+            # compare medians are computed in $cmp_w, so their inputs: must cite $cmp_w window keys,
+            # never the 365d-multiple keys pXX_mult_fees copied verbatim from main-window wording.
+            if ($r->[0] =~ /\Apeer_median_mult_(fees|revenue)\z/ && ($side->{peer_flow_n} // 0) >= 1) {
+                my $kind = $1;
+                my $suf = $cmp_w eq '365d' ? '1y' : $cmp_w;
+                if ($cell[6] =~ /同业 \d+ 个（([^）]+)）/) {
+                    my @ids = sort split /,/, $1;
+                    my @in;
+                    for my $id (@ids) {
+                        push @in, "${id}_market_cap", ($kind eq 'fees' ? "${id}_fees_${suf}" : "${id}_revenue_${suf}");
+                    }
+                    $cell[6] =~ s/\Ainputs: [^；]+/'inputs: ' . join(',', @in) . "（${cmp_w} 年化倍数分子分母）"/e;
+                }
             }
             push @{ $c->{rows} }, ["compare_${cmp_w}_$r->[0]", @cell];
         }
@@ -1342,7 +1436,7 @@ if ($action eq 'gate') {
         # price follows and the rating row's text
         my @mismatch;
         my %stored;
-        for my $k (qw(tp_method1 tp_method1_fdv tp_method2 tp_target tp_bear tp_base tp_bull upside_base tp_selected_method valuation_window_days)) {
+        for my $k (qw(tp_method1 tp_method1_fdv tp_method2 tp_target tp_bear tp_base tp_bull upside_base tp_selected_method valuation_window_days single_peer_ref_price)) {
             my $r = $fm->{$k};
             $stored{$k} = ($r && $r->[1] ne 'n.d.') ? num_of($r->[1]) : undef;
         }
@@ -1351,6 +1445,7 @@ if ($action eq 'gate') {
             tp_target => $c->{target}, tp_bear => $c->{tpscen}{bear}, tp_base => $c->{tpscen}{base},
             tp_bull => $c->{tpscen}{bull}, upside_base => $c->{up},
             tp_selected_method => $c->{selected}, valuation_window_days => $c->{days},
+            single_peer_ref_price => $c->{single_peer_ref_price},
         );
         for my $k (sort keys %recomp) {
             my ($a, $b) = ($stored{$k}, $recomp{$k});
@@ -1360,7 +1455,7 @@ if ($action eq 'gate') {
         }
         for my $row (@{ $c->{rows} }) {
             my $key = $row->[0];
-            next unless $key =~ /\A(?:mult_|p[0-9]+_mult_|peer_median_mult_|compare_(?:30|90|365)d_|tp_selected_method\z|valuation_window_days\z|valuation_peer_flow_n\z|valuation_window_note\z)/;
+            next unless $key =~ /\A(?:mult_|p[0-9]+_mult_|peer_median_mult_|compare_(?:30|90|365)d_|tp_selected_method\z|valuation_window_days\z|valuation_peer_flow_n\z|valuation_window_note\z|single_peer_ref_price\z)/;
             my $stored = $fm->{$key};
             push @mismatch, $key unless $stored && $stored->[1] eq $row->[1] && ($stored->[7] // '') eq $row->[7];
         }

@@ -287,3 +287,73 @@ for mode in ok holdersmissing holders429; do
         fi
     fi
 done
+export FSTUB_MODE="ok"
+
+# ---- calendar-window coverage (rule change: daily charts may omit isolated zero-activity days):
+# sum points in the last N UTC calendar days without inventing zero points; weekly buckets, duplicated
+# days and spans shorter than N stay n.d. Expected sums are hand-counted (28 x 10 = 280) below.
+sfx="$tmp/sfx"
+mkdir -p "$sfx"
+perl -MTime::Local -MJSON::PP -e '
+    my ($fx) = @ARGV;
+    my $day0 = int(Time::Local::timegm(0, 0, 0, 7, 11, 2026) / 86400); # 2026-12-07
+    my (@pf, @pr);
+    for my $off (-39 .. 0) {
+        next if $off == -3 || $off == -17; # two isolated missing days inside last 30, max gap 2 days
+        my $ep = ($day0 + $off) * 86400;
+        push @pf, [$ep, 10];
+        push @pr, [$ep, 20];
+    }
+    my @wk = map { [($day0 - (11 - $_) * 7) * 86400, 100] } 0 .. 11; # 77-day span, weekly buckets
+    my @dup = map { [($day0 - (30 - $_)) * 86400, 5] } 0 .. 30;
+    $dup[-2][0] = $dup[-1][0]; # duplicated last day inside last 30 days
+    my $w = sub { my ($n, $pts) = @_; open my $h, ">", "$fx/$n" or die; print {$h} JSON::PP->new->canonical->encode({ totalDataChart => $pts }); close $h };
+    $w->("fees_sparsecoin.json", \@pf); $w->("revenue_sparsecoin.json", \@pr);
+    $w->("fees_weeklycoin.json", \@wk); $w->("revenue_weeklycoin.json", \@wk);
+    $w->("fees_dupcoin.json", \@dup);   $w->("revenue_dupcoin.json", \@dup);
+' "$sfx"
+sstub="$tmp/sstub.sh"
+cat > "$sstub" <<'EOF'
+#!/usr/bin/env bash
+set -u
+url="$1"; out="$2"
+case "$url" in
+    *api.llama.fi/tvl/*) printf '%s\n' 200; printf '0\n' > "$out"; exit 0 ;;
+    *"/summary/fees/"*)
+        rest="${url#*summary/fees/}"; slug="${rest%%\?*}"
+        f=""
+        case "$url" in
+            *dataType=dailyFees) f="fees_${slug}.json" ;;
+            *dataType=dailyRevenue) f="revenue_${slug}.json" ;;
+        esac
+        if [[ -n "$f" && -f "$SFSTUB_FX/$f" ]]; then printf '%s\n' 200; cat "$SFSTUB_FX/$f" > "$out"; exit 0; fi
+        ;;
+esac
+printf '%s\n' 404; printf '{}' > "$out"; exit 0
+EOF
+export SFSTUB_FX="$sfx" CRYPTO_RESEARCH_FETCH="bash $sstub"
+
+for slug in sparsecoin weeklycoin dupcoin; do
+    cr_run bash "$ctl" init "日度窗口日历覆盖：$slug" --asset HYPE
+    cr_rc "init exits 0 for $slug" 0
+    rid="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+    d="$home/$rid"
+    seed_supply "$d"
+    cr_run bash "$ctl" fundamentals "$rid" --llama "$slug" --basis "提供方日度费用序列"
+    cr_rc "fundamentals script exits 0 for $slug" 0
+    if [[ "$slug" == sparsecoin ]]; then
+        cr_eq "sparse daily 30d sums the 28 present days without adding zeros (28x10=280)" "280" "$(col "$d" fees_30d 2)"
+        cr_eq "sparse daily revenue 30d is 28x20=560" "560" "$(col "$d" revenue_30d 2)"
+        cr_has "sparse 30d note discloses 28/30 recorded days" "$d/facts.tsv" '^fees_30d\t.*30 个自然日.*28/30 天有记录'
+        cr_eq "sparse 90d still short of 40-day span" "n.d." "$(col "$d" fees_90d 2)"
+        cr_eq "sparse 90d reason counts calendar span 40 days" "历史不足（现有 40 天，需要 90 天）" "$(col "$d" fees_90d 8)"
+        cr_eq "sparse 1y reason counts calendar span 40 days" "历史不足（现有 40 天，需要 365 天）" "$(col "$d" fees_1y 8)"
+    elif [[ "$slug" == weeklycoin ]]; then
+        cr_eq "weekly buckets are not a 30d daily sum" "n.d." "$(col "$d" fees_30d 2)"
+        cr_has "weekly bucket refusal names the too-large gap" "$d/facts.tsv" '^fees_30d\t.*n\.d\..*间隔'
+    else
+        cr_eq "duplicated UTC day in window is refused" "n.d." "$(col "$d" fees_30d 2)"
+        cr_has "duplicate day reason names repetition" "$d/facts.tsv" '^fees_30d\t.*n\.d\..*重复'
+    fi
+done
+export CRYPTO_RESEARCH_FETCH="bash $stub"

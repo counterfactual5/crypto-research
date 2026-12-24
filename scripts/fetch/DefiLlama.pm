@@ -64,18 +64,34 @@ sub chart_points { # <run dir> <slug> <dataType> <raw name> -> {class, vals, as_
     return { class => 'ok', vals => \@v, days => \@days, as_of => utc_from_epoch($last_ep), endpoint => $endpoint, url => $url, reason => '' };
 }
 
-sub window_sum { # a window is consecutive UTC days, not just N points
+sub window_sum { # -> (sum|undef, why, note_tail); daily series may omit isolated zero-activity days
     my ($p, $n) = @_;
-    return (undef, $p->{reason}) unless defined $p->{vals};
+    return (undef, $p->{reason}, '') unless defined $p->{vals};
     my $len = @{ $p->{vals} };
-    return (undef, "历史不足（现有 $len 天，需要 $n 天）") if $len < $n;
-    my $sum = 0;
-    for my $i ($len - $n .. $len - 1) {
-        return (undef, "历史不足（最近 $n 天的 UTC 日点不连续或重复）")
-            if $i > $len - $n && $p->{days}[$i] != $p->{days}[$i - 1] + 1;
-        $sum += $p->{vals}[$i];
+    my $days = $p->{days} or return (undef, '检索范围内未发现（totalDataChart 无点）', '');
+    return (undef, '检索范围内未发现（totalDataChart 无点）', '') if $len == 0 || scalar(@$days) != $len;
+    my $end_day = $days->[-1];
+    my $span = $end_day - $days->[0] + 1; # calendar days from first observation to latest, inclusive
+    return (undef, "历史不足（现有 $span 天，需要 $n 天）", '') if $span < $n || $span <= 0;
+    my $win_start = $end_day - $n + 1;
+    my $idx = 0;
+    $idx++ while $idx < $len && $days->[$idx] < $win_start;
+    return (undef, "历史不足（最近 $n 个自然日内无日点）", '') if $idx >= $len;
+    return (undef, "历史不足（最近 $n 天窗口起点侧缺口超过 2 天，非连续日度序列）", '')
+        if $days->[$idx] - $win_start > 2;
+    for my $i ($idx + 1 .. $len - 1) {
+        my $gap = $days->[$i] - $days->[$i - 1];
+        return (undef, "历史不足（最近 $n 天窗口内 UTC 日点重复或倒序）", '') if $gap <= 0;
+        return (undef, "历史不足（最近 $n 天窗口内相邻 UTC 日点间隔 ${gap} 天，超过 2 天，非连续日度序列）", '')
+            if $gap > 2;
     }
-    return ($sum, '');
+    my $sum = 0;
+    $sum += $p->{vals}[$_] for $idx .. $len - 1;
+    my $cnt = $len - $idx;
+    my $tail = $cnt == $n
+        ? "末尾 $n 天之和"
+        : "最近 $n 个自然日区间求和（$cnt/$n 天有记录，未补缺失日 0 值）";
+    return ($sum, '', $tail);
 }
 
 1;

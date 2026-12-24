@@ -651,3 +651,111 @@ cr_run perl -e '
 ' "$CR_ROOT/scripts/valuation/valuation_calc.pl"
 cr_rc "primary deviation pure helpers behave per rule" 0
 
+# ---- unanchored supply_12m (circ_supply row explicitly n.d. and assumption lacks --evidence):
+# neither method may price per-token supply out of thin air; both TPs and adopted target go n.d. and
+# the rating stays 无法评级 (valuation --done still completes with an honest 无法评级, not a deadlock).
+cat > "$tmp/seed_unanchored.pl" <<'SEED'
+my @rows = (
+    ["price", 10, "USD", "测算", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["market_cap", "n.d.", "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "源不可用（HTTP 429）"],
+    ["circ_supply", "n.d.", "枚", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "源不可用（HTTP 429）"],
+    ["tvl", 0, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["fees_1y", 1000, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["revenue_1y", 500, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+);
+for my $i (1, 2) {
+    my $n = sprintf('p%02d', $i);
+    push @rows,
+        ["${n}_market_cap", 20000, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+        ["${n}_fees_1y", 100, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+        ["${n}_revenue_1y", 50, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+        ["${n}_fees_30d", 10, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+}
+push @rows, ["p01_fees_30d", 10, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+facts_upsert($run, @rows);
+peers_append($run, ['peera', 'peer-a', '按量计费回购销毁与主体口径一致'], ['peerb', 'peer-b', '按量推理收费净收入销毁口径一致']);
+state_set($run, $_, 'done') for qw(scope market fundamentals);
+reseal($run);
+SEED
+
+reg_full_stage_inputs() { # supplies scenarios + scenario signposts so valuation --done is only testing calc state
+    for pair in "bear 0.5 0.6 低于 100 万美元 2027-03-01" "base 1 1 500 万至 800 万美元 2027-03-24" "bull 2 1.2 高于 1900 万美元 2027-04-01"; do
+        set -- $pair
+        cr_run bash "$ctl" scenario "$RUN_ID" add --name "$1" --text "情景 $1 假设" --revenue "$2" --multiple "$3" --facts fees_1y
+        cr_run bash "$ctl" signpost "$RUN_ID" add --scenario "b0$( [ "$1" = bear ] && echo 1 || ([ "$1" = base ] && echo 2 || echo 3) )" --observe "DefiLlama 月度购毁" --threshold "$4 $5" --at "$6"
+    done
+}
+
+seed_thesis_done "核心供应假设无证据硬闸" "$tmp/seed_unanchored.pl"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 1000000000 --basis "按粗估十二个月后流通规模填入"
+cr_rc "unproven supply_12m registers as 待证据" 0
+for spec in "revenue_growth 20" "holder_share 80" "discount_rate 20"; do
+    set -- $spec
+    cr_run bash "$ctl" assumption "$RUN_ID" add --key "$1" --value "$2" --basis "估值阶段参数"
+done
+reg_full_stage_inputs
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "valuation calc exits 0 even with unproven supply_12m" 0
+cr_eq "unproven supply_12m makes tp_method1 n.d." "n.d." "$(fcol tp_method1)"
+cr_eq "unproven supply_12m makes tp_method2 n.d." "n.d." "$(fcol tp_method2)"
+cr_eq "unproven supply_12m makes adopted tp_target n.d." "n.d." "$(fcol tp_target)"
+cr_eq "unproven supply_12m makes upside_base n.d." "n.d." "$(fcol upside_base)"
+cr_eq "unproven supply_12m gives no single-peer reference price" "n.d." "$(fcol single_peer_ref_price)"
+cr_has "unproven supply_12m tp_method1 reason names core assumption lack of evidence" "$RUN_DIR/facts.tsv" '^tp_method1\tn\.d\..*supply_12m.*无证据'
+cr_has "rating row is 无法评级 naming unproven supply_12m" "$RUN_DIR/judgments.tsv" $'\t''rating''\t''-\t''无法评级（核心假设 supply_12m 无证据'
+cr_run bash "$ctl" valuation "$RUN_ID" --done
+cr_rc "valuation --done completes honestly in 无法评级 instead of deadlocking" 0
+
+# ---- single-peer n=1 reference price + compare window inputs lineage
+cat > "$tmp/seed_single_peer.pl" <<'SEED'
+my @rows = (
+    ["price", 10, "USD", "测算", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["market_cap", 1000, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["circ_supply", 100, "枚", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["tvl", 0, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["fees_1y", 250, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["revenue_1y", 125, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["fees_30d", 15, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["revenue_30d", 8, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+);
+# p01 has both 1y and 30d; p02 lacks 1y (only 200 days) but has 30d -> 365d flow n=1, 30d flow n=2
+push @rows,
+    ["p01_market_cap", 20000, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["p01_fees_1y", 5000, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["p01_revenue_1y", 2500, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["p01_fees_30d", 400, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["p01_revenue_30d", 200, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["p02_market_cap", 12000, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["p02_fees_1y", "n.d.", "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "历史不足（现有 200 天，需要 365 天）"],
+    ["p02_revenue_1y", "n.d.", "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "历史不足（现有 200 天，需要 365 天）"],
+    ["p02_fees_30d", 300, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["p02_revenue_30d", 150, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+facts_upsert($run, @rows);
+peers_append($run, ['peera', 'peer-a', '按量计费回购销毁与主体口径一致'], ['peerb', 'peer-b', '按量推理收费净收入销毁口径一致']);
+state_set($run, $_, 'done') for qw(scope market fundamentals);
+reseal($run);
+SEED
+seed_thesis_done "单同业参照折算价与对照窗 inputs" "$tmp/seed_single_peer.pl"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 105 --basis "流通量加线性解锁尾段" --evidence circ_supply
+for spec in "revenue_growth 20" "holder_share 80" "discount_rate 20"; do
+    set -- $spec
+    cr_run bash "$ctl" assumption "$RUN_ID" add --key "$1" --value "$2" --basis "估值阶段参数"
+done
+reg_full_stage_inputs
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "single-peer valuation calc exits 0" 0
+cr_eq "365d peer_flow_n is 1 (only p01 has 1y)" "1" "$(fcol valuation_peer_flow_n)"
+cr_eq "single-peer keeps formal tp_method1 n.d." "n.d." "$(fcol tp_method1)"
+cr_eq "single-peer keeps formal tp_target n.d." "n.d." "$(fcol tp_target)"
+# p01 fees mult = 20000/5000 = 4, rev mult = 20000/2500 = 8; legs cap = 4*250=1000 and 8*125=1000; /S(105)
+cr_eq "single_peer_ref_price is median(caps1)/S = 1000/105" "$(g 1000/105)" "$(fcol single_peer_ref_price)"
+cr_has "single_peer_ref_price note labels itself non-target reference" "$RUN_DIR/facts.tsv" '^single_peer_ref_price\t.*非估值目标价'
+cr_eq "compare_30d peer_flow_n is 2 (p01 and p02 both have 30d)" "2" "$(fcol compare_30d_valuation_peer_flow_n)"
+cr_has "compare_30d median note inputs point to 30d upstream keys, not 365d mult keys" "$RUN_DIR/facts.tsv" \
+    '^compare_30d_peer_median_mult_fees\t[^\t]+\t[^\t]+\t[^\t]+\t[^\t]+\t[^\t]+\t[^\t]+\tinputs: p01_market_cap,p01_fees_30d,p02_market_cap,p02_fees_30d'
+cr_run perl -e 'open my $h, "<", $ARGV[0] or die; while (<$h>) { if (/^compare_30d_peer_median_mult_fees\t/) { exit(($0 =~ /inputs: p01_mult_fees/) ? 1 : 0) } } exit 1' "$RUN_DIR/facts.tsv"
+cr_rc "compare_30d note no longer cites p01_mult_fees in inputs" 0
+cr_run bash "$ctl" valuation "$RUN_ID" --done
+cr_rc "single-peer valuation --done passes reconciliation including single_peer_ref_price" 0
+cr_out "single-peer valuation --done still reports 无法评级" '^评级: 无法评级'
+

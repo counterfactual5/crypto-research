@@ -186,9 +186,9 @@ for my $pair (['fees', 'llama_fees', 'dailyFees', '提供方 dailyFees 序列'],
     my $asof = $p->{as_of} // $NOW;
     for my $w (['30d', 30], ['90d', 90], ['1y', 365]) {
         my ($suf, $need) = @$w;
-        my ($sum, $why) = window_sum($p, $need);
+        my ($sum, $why, $tail) = window_sum($p, $need);
         push @rows, ["${name}_$suf", defined $sum ? $sum : 'n.d.', 'USD', 'DefiLlama', $ep, $asof, $NOW,
-                     defined $sum ? "inputs: $ep 的 totalDataChart 末尾 $need 天之和；口径：$koujing" : $why];
+                     defined $sum ? "inputs: $ep 的 totalDataChart " . ($tail ne '' ? $tail : "末尾 $need 天之和") . "；口径：$koujing" : $why];
     }
 }
 

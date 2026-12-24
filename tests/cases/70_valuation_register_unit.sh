@@ -610,3 +610,28 @@ cr_out "batch refusal names the first bad slug" 'bad-slug-a'
 cr_out "batch refusal names the second bad slug" 'bad-slug-b'
 cr_eq "failed batches left ledger and seal untouched" "$b4" "$(cat "$RUN_DIR/peers.tsv"; cat "$RUN_DIR/facts.tsv"; cat "$RUN_DIR/seal")"
 
+# ---- peer basis quality gate: bare source names, pure URLs and placeholders are refused (r034/r035 lesson)
+seed "同业 basis 质量闸" "basisq-"
+pb0="$(cat "$RUN_DIR/peers.tsv" 2>/dev/null || true)"
+for bad_basis in "DefiLlama 协议页" "DefiLlama" "协议页" "https://defillama.com/protocol/peer-a" "占位依据" "同上"; do
+    cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama peer-a --basis "$bad_basis"
+    cr_rc "peer add refuses generic basis [$bad_basis] with exit 1" 1
+done
+cr_eq "generic peer basis refusals wrote no peer rows" "$pb0" "$(cat "$RUN_DIR/peers.tsv" 2>/dev/null || true)"
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama peer-a --basis "按量推理计费触发链上回购销毁，Fees 与销毁口径一致"
+cr_rc "peer add accepts a mechanism-specific basis" 0
+
+# ---- assumption basis placeholders and n.d. evidence facts are refused at registration
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 1000000000 --basis "数据不可用，占位符"
+cr_rc "assumption refuses 占位符/数据不可用 basis" 1
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "先按占位比例填"
+cr_rc "assumption refuses 占位 in holder_share basis too" 1
+perl -I"$CR_ROOT/scripts/ledger" -MLedger=facts_upsert,reseal -e '
+    facts_upsert($ARGV[0], ["nd_evid_fact", "n.d.", "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "源不可用（HTTP 429）"]);
+    reseal($ARGV[0]);
+' "$RUN_DIR"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 120 --basis "拿缺失事实当依据" --evidence nd_evid_fact
+cr_rc "assumption refuses an n.d. fact as --evidence" 1
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 105 --basis "按流通量与解锁表推算" --evidence circ_supply
+cr_rc "assumption accepts a valued --evidence fact" 0
+
