@@ -97,3 +97,23 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
 cr_run bash "$ctl" wave "$RUN_ID"
 cr_rc "wave done exits 0" 0
 cr_out "wave done" '^WAVE: done'
+
+# ---- Task #26 (red tests): W_thesis_verify HINT gives real run id, light path and verify done / self next steps
+cr_run bash "$ctl" init "波次核验提示" --asset HYPE
+cr_rc "wave hint fixture init exits 0" 0
+RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+RUN_DIR="$home/$RUN_ID"
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(state_set reseal);
+    my ($run) = @ARGV;
+    state_set($run, $_, "done") for qw(scope market fundamentals);
+    state_set($run, "thesis_verify", "核验未完成（轻档已就绪：请完成 research 检索与两名独立核验者投票后重跑 verify）");
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" wave "$RUN_ID"
+cr_rc "wave W_thesis_verify exits 0" 0
+cr_out "wave W_thesis_verify HINT prints real run id not placeholder" "^HINT: bash scripts/crypto_research_ctl\\.sh verify $RUN_ID\$"
+cr_no_out "wave W_thesis_verify has no literal <运行编号> placeholder" '<运行编号>'
+cr_out "wave W_thesis_verify names light verify done step" 'verify done'
+cr_out "wave W_thesis_verify names light ledger directory" 'docs/\.local/research'
+cr_out "wave W_thesis_verify mentions self fallback with plan.md" 'self.*plan\.md|plan\.md.*self'

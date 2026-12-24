@@ -10,11 +10,15 @@
 4. **轻档核验预算与 `central` 门槛：** 轻档只对核验名单上的 `central` 主张投票，名单最多 6 条（超出预算的 `central` 及 `supporting` 不投票、不进投票导出）。所以只把**论点与主结论真正依赖的核心主张**登记为轻档 `central`，先跑 `verify open` 看实际上名单的是哪几条；不要为了把主账本 `未核验` 清零而反复加句——论点闸门只要求每条未撤回论点至少引用 1 条 `已确认` 主张，其余留在 `未核验` 不挡闸门（报告按未独立核验如实披露）。导入主账本前先在轻档目录跑 `verify done` 确认名单内主张都有裁决：缺裁决时 `export-refs` 以退出码 3（`VERIFY GATE`）拒绝导出，主账本 `verify` 会把它记成 `源不可用（导出失败…）` 降级并提前放行论点阶段，不要靠这个假降级往下走。
 5. 核验者在投票里指出的限定（上线时点纠错、口径含水）**不会**自动改写已有主张原文，已入账的 `claims.tsv` 行不改字。要修订表述，要么另起运行重登记；要么在 **`thesis --done` 之前**用主账本 `claim add` **追加**一条写明限定的新原子短主张（拿新编号），再重跑 `verify` 核验它、论点改引新编号。`claim add` 在 `thesis --done` 后虽仍可写，但 `thesis --done` 后 `verify` 退出 3 不再导入，之后补的主张永远停在 `未核验`。重复跑 `verify` 时按**全账本所有已确认主张**重算 `thesis_verify` 与 `thesis_verify_disputes`：本轮 0 条新匹配不会把 `ok（非独立）` 翻成 `ok`，也不会抹掉已记录的核验争议摘要。
 6. 独立核验前，驱动者先在轻档目录跑核验入口的 `verify plan`，给每条待核验主张预留派发 id；核验者投票时 `RESEARCH_VOTER` 填**该条主张自己**预留的 `dN`（不要把另一条主张的 d1/d2 填到它的票上）。独立核验要求两个不同派发 id 的核验者投票；匹配主张的独立性列必须是 `attested` 才算独立。漏预留时 `verify done` 会打「票来自没预留过的 id」这类 NOTE，不能当成已经对过账。
-7. 仅当没有可用子代理、且 research 的 `plan.md` 写明 `派发不可用：<原因>` 时，才允许自查（独立性 `self`）。
+7. **两套 `claim add` 语法完全不同，切勿混用**：主账本是 `claim <运行编号> add --topic <主题> --text "<主张>" --source "<来源>"`（旗标式；`unlocks` 必须带 `--date`，见 fundamentals.md）；轻档是 `bash <research_ctl.sh> claim add <运行目录>/research <来源id> "<逐字主张>" "<引句>" central`（纯位置参数：`目录 来源id 主张 引文 重要性`，**没有** `--topic`/`--text` 旗标）。`source fetch` 第 3 个位置参数是 `primary|secondary|blog|forum|unreliable|failed`（来源质量），不是 `high`。
+8. 仅当①宿主没有可用子代理派发能力，或②用户明确要求串行/单线程测试、明确要求不派子代理时，才允许走 `self` 自查（独立性 `self`）。
+   - **放宽理由（规则变更说明）：** 用户明确要求单线程/不派子代理实测时，若仍硬性要求两名不同派发的子代理，驱动者会在论点闸门卡死，或绕开账本手写伪造 BRIEF/轻档文件。允许带强制披露的 `self` 通路，让单线程实测能走通完整估值与报告流程，同时让读者一眼看到「未经独立核验」，比卡死或造假更诚实。除这两种情况外，仍必须派两名不同派发 id 的独立核验者。
+   - 精确步骤：`plan.md` 的绝对路径是 `<运行目录>/research/docs/.local/research/plan.md`（该文件在轻档封印外，可以手写或追加；**绝不手改 `claims.tsv`/`votes.tsv` 等轻档账本文件**）。在其中写一行 `派发不可用：<具体原因>`（**全角冒号** `：`，research 只认这个格式才允许 `RESEARCH_VOTER=self`）。随后对轻档核验名单（`verify open` 查实际名单）里要确认的每条主张，用 `RESEARCH_VOTER=self` 分别投第 **1** 票和第 **2** 票（`bash <research_ctl.sh> verify vote <运行目录>/research <轻档cid> "<主张回显>" <1或2> <upheld|refuted|unverifiable> <high|medium|low> "<证据>"`），两票同向 `upheld` 后执行 `bash <research_ctl.sh> verify done <运行目录>/research`（退 0）→ 重跑主账本 `verify <运行编号>`。核验者不认可主张时照实投 `refuted`/`unverifiable`，不得为过闸硬写 `upheld`。
 8. 自查 / 未 attested / 混合匹配：`thesis_verify` 记 `ok（非独立）`。论点闸门仍可放行（与 `ok` 同），但第 9 章与 BRIEF 必须披露「核验未独立（驱动者自查）」；不得只写「核验 ok」。
 9. 已确认主张的导出行若带争议票（`争议:Nrefuted/Mupheld`）：标注并上「核验有争议票」，`thesis_verify_disputes` 写短摘要，BRIEF「必须知道」必须含「核验争议：…」；不改变 `ok` / `ok（非独立）`。
 10. 没装 research、或导出失败：主张停在 `未核验`，标注列写 `未独立核验`，`thesis_verify` 写 `源不可用（…）`；没装时输出提示安装。论点可登记、可过闸门，第 9 章与 BRIEF 同样必须披露非独立。不许把 `未核验` 写成 `已确认`。
-11. `thesis_verify` 为 `核验未完成` / `无已确认主张` 时论点闸门不放行：先把 research 核验做完、确认轻档主张文本与主账本第 3 列逐字一致后重跑 `verify`；立不住的主张撤回靠它的论点（`thesis drop` 需要写清原因）。
+11. `thesis_verify` 为 `核验未完成` / `无已确认主张` 时论点闸门不放行：先把 research 核验做完、确认轻档主张文本与主账本第 3 列逐字一致后重跑 `verify`；立不住的主张撤回靠它的论点（`thesis drop` 需要写清原因）。`--claims` 只挂真正支撑论点的已确认短主张，不挂无关 id 凑数。
+12. **看 `verify` 新增的只读诊断排错（不空刷主账本 `verify`）：** 空导出会打印「轻档现状」（名单内各主张票数状态）和带真实路径的完整命令链；非空导出会打印逐条「原因 cNN：」，区分：未在轻档逐字登记同名原文、仅空白差异、被两票反驳（refuted）、unverifiable、票数未齐、非 `central` 重要性（`supporting` 等不投票）、超出 6 条 `central` 预算未进核验名单，并另解释「轻档有导出但主账本找不到原文」（多为改写句）。遇到长段混入多事实、轻档只确认了其中一句时，按第 5 条在论点 `--done` 前用主账本 `claim add` 追加该原子短句（新编号），轻档逐字核验它，论点 `--claims` 引新短句编号即可，旧长段留作背景不必改。
 
   - 出处：research skill 的 `references/ledger.md`「给别的 skill 用」；本地设计笔记 `docs/design/pipeline.md` 第 3、6 节。
 

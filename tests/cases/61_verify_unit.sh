@@ -331,3 +331,88 @@ cr_has "fundamentals.md claim add asks for atomic claims with single-quoted $" \
     "$tmp/doc-fund.md" '原子'
 cr_has "fundamentals.md claim add warns single quotes around text with $" \
     "$tmp/doc-fund.md" '单引号'
+
+# ---- Task #26 (red tests): verify prints an exact light-profile command chain on empty export and read-only
+# per-claim mismatch reasons from the light ledger TSVs (claims.tsv [0]id [1]sid [2]imp [3]text, votes.tsv [0]cid
+# [1]no [2]verdict, fetch.tsv [0]sid [1]quality, profile.tsv col 0). Never writes into light ledger files.
+export CRYPTO_RESEARCH_RESEARCH="bash $tmp/stub.sh" STUB_FIXTURE="$tmp/export-refs.tsv" STUB_VMODE=empty
+RUN_ID="$(new_run "核验单测 空导出指引")"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "初始供应为 100M 枚" --source "https://docs.example/a"
+lb="$home/$RUN_ID/research/docs/.local/research"
+mkdir -p "$lb"
+printf 'light\n' > "$lb/profile.tsv"
+printf 'c01\ts01\tsupporting\t非核心的背景补充句\tquote\tok\tabc\n' > "$lb/claims.tsv"
+before_lclaims="$(cat "$lb/claims.tsv")"
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_rc "empty export with pre-existing light claims still exits 0" 0
+cr_out "empty export names exact light plan.md path" 'docs/\.local/research/plan\.md'
+cr_out "empty export gives self-cast fullwidth-colon template 派发不可用：" '派发不可用：'
+cr_out "empty export warns light claim add uses positional arguments" '位置参数'
+cr_out "empty export command chain includes light verify done" 'verify done'
+cr_out "empty export shows source fetch quality token primary|secondary rather than high" 'primary\|secondary'
+cr_out "empty export prints 轻档现状 summary of light ledger claims" '^轻档现状：'
+cr_eq "verify never wrote into pre-existing light claims.tsv" "$before_lclaims" "$(cat "$lb/claims.tsv")"
+export STUB_VMODE=ok
+
+# Non-empty export, zero matches: five ledger claims each failing for a different documented reason.
+RUN_ID="$(new_run "核验单测 分类诊断")"
+lb="$home/$RUN_ID/research/docs/.local/research"
+mkdir -p "$lb"
+printf 'r9346897fdc46391b\n' > "$lb/run.id"
+printf 'light\n' > "$lb/profile.tsv"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "账外长段：供应 100M 且排放 14M" --source "https://docs.example/a"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "被反驳的排放数字为 99M" --source "https://docs.example/b"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic unlocks --text "超出六条预算的第七条中心主张" --date 2027-06-01 --source "https://docs.example/c"
+cr_rc "classification fixture unlocks claim registered" 0
+cr_run bash "$ctl" claim "$RUN_ID" add --topic value_capture --text "重要性写成 supporting 的句子" --source "https://docs.example/d"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "轻档里多空格的一句 话" --source "https://docs.example/e"
+
+# Hand-computed light ledger rows: s01..s05 and s08 are primary (priority 0), so verify_list's top 6 central
+# claims are light c01,c02,c03,c04,c05,c08 (sorted by id among equal-quality central claims); c07 (s07, blog) and
+# c10 (s10, blog) miss the 6-claim light budget, and c09 is supporting so it is not central at all.
+{
+    printf 'c01\ts01\tcentral\t账外无关轻档句 1\tq\tok\t-\n'
+    printf 'c02\ts02\tcentral\t账外无关轻档句 2\tq\tok\t-\n'
+    printf 'c03\ts03\tcentral\t账外无关轻档句 3\tq\tok\t-\n'
+    printf 'c04\ts04\tcentral\t账外无关轻档句 4\tq\tok\t-\n'
+    printf 'c05\ts05\tcentral\t账外无关轻档句 5\tq\tok\t-\n'
+    printf 'c06\ts06\tcentral\t账外无关轻档句 6\tq\tok\t-\n'
+    printf 'c07\ts07\tcentral\t超出六条预算的第七条中心主张\tq\tok\t-\n'
+    printf 'c08\ts08\tcentral\t被反驳的排放数字为 99M\tq\tok\t-\n'
+    printf 'c09\ts09\tsupporting\t重要性写成 supporting 的句子\tq\tok\t-\n'
+    printf 'c10\ts10\tcentral\t轻档里多空格的一句话\tq\tok\t-\n'
+} > "$lb/claims.tsv"
+{
+    for sid in s01 s02 s03 s04 s05 s08; do printf '%s\tprimary\t2026-12-20\n' "$sid"; done
+    for sid in s06 s07 s10; do printf '%s\tblog\t2026-12-20\n' "$sid"; done
+    printf 's09\tprimary\t2026-12-20\n'
+} > "$lb/fetch.tsv"
+printf 'c08\t1\trefuted\thigh\twrong number\tx\tdispatch:d1\nc08\t2\trefuted\thigh\twrong again\tx\tdispatch:d2\n' > "$lb/votes.tsv"
+# export fixture returns one confirmed row on none of the ledger texts -> non-empty export, 0 matches
+cat > "$tmp/export-other.tsv" <<'FIXTURE'
+r9346897fdc46391b	c91	s01	https://docs.example/x	primary	ok	attested	轻档改写后的另一条无关表述	q	-
+FIXTURE
+export STUB_FIXTURE="$tmp/export-other.tsv" STUB_VMODE=ok
+before_lc_all="$(cat "$lb/claims.tsv")"
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_rc "classification-diagnosis verify exits 0" 0
+cr_out "diag c01 says text not registered verbatim in light" '^原因 c01：.*(未在轻档逐字登记|没有逐字)'
+cr_out "diag c02 explains refuted votes in light ledger" '^原因 c02：轻档 c08 .*反驳'
+cr_out "diag c03 explains central over budget not on list" '^原因 c03：.*(预算|未进核验名单)'
+cr_out "diag c04 explains supporting importance not voted" '^原因 c04：.*supporting'
+cr_out "diag c05 explains whitespace-only text difference" '^原因 c05：.*空白'
+cr_out "diag explains unmatched export row cause (rewritten text)" '改写'
+cr_eq "verify left mock light claims.tsv untouched in diagnosis run" "$before_lc_all" "$(cat "$lb/claims.tsv")"
+cr_eq "classification run keeps thesis_verify 核验未完成 status" "1" \
+    "$(awk -F'\t' '$1 == "thesis_verify" && $2 ~ /^核验未完成（/ { n++ } END { print n + 0 }' "$home/$RUN_ID/state.tsv")"
+
+# Partial-match run also prints reasons for the remaining unmatched claims while keeping ok.
+RUN_ID="$(new_run "核验单测 部分匹配诊断")"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "HIP 是供应量有上限的标准" --source "https://docs.example/hip"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "这句主张从未写进轻档账本" --source "https://docs.example/u"
+export STUB_FIXTURE="$tmp/export-refs.tsv" STUB_VMODE=ok
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_rc "partial-match verify with diagnostics exits 0" 0
+cr_eq "partial-match still books ok verdict" "ok" \
+    "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
+cr_out "partial-match prints 原因 line for remaining unmatched c02" '^原因 c02：'

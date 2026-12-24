@@ -86,8 +86,12 @@ if ($tv eq '' || $tv =~ /\A无已确认主张/ || $tv =~ /\A核验未完成/) {
     print "阶段：论点核验（串行；可派 research 两名独立核验者）\n";
     print "READY: W_thesis_verify\n";
     emit_packet('W_thesis_verify');
-    print "NOTE: verify 只建档/导入；gather 与两票在 research 轻档内完成后再 verify\n";
-    print "HINT: bash scripts/crypto_research_ctl.sh verify <运行编号>\n";
+    print "NOTE: verify 只建档/导入；gather 与两票在 research 轻档内完成并跑通轻档 verify done 后再跑主账本 verify\n";
+    print "NOTE: 轻档目录 $run/research（轻档账本在 $run/research/docs/.local/research/）；轻档 claim add 用位置参数且主张文本须逐字等于主账本第 3 列\n";
+    my $rid = ($run =~ m{([^/]+)\z})[0];
+    print "HINT: bash scripts/crypto_research_ctl.sh verify $rid\n";
+    print "HINT: 若上次 verify 停在核验未完成，不要空刷主账本 verify：先看上次输出的「轻档现状」「原因 cNN：」，在轻档补登记/投票并跑轻档 verify done 后再跑上面的 verify\n";
+    print "HINT: 无子代理或用户要求串行时可走 self 自查：在 $run/research/docs/.local/research/plan.md 写「派发不可用：<具体原因>」，用 RESEARCH_VOTER=self 投第 1、2 两票后轻档 verify done，再重跑 verify（结果 ok（非独立）并在报告披露）；详见 references/waves/W_thesis_verify.md\n";
     exit 0;
 }
 if ($thesis ne 'done') {
