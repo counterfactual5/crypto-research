@@ -231,6 +231,14 @@ cr_out "the gate names the stacked 美元 unit" '叠写单位「美元 \[…\] �
 cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
 
 # ---- run A's gate passes: 报告完成, BRIEF written, the stage done, next stops at the verbatim DONE:
+# inject a known annual revenue base (10,000,000 USD/yr = 1000 万/年) so scenario implied revenue has an
+# independent hand-computed value: bear 0.8 -> 8,000,000 (800.00 万), base 1 -> 1000.00 万, bull 1.25 -> 1250.00 万
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    facts_upsert($run, ["revenue_1y", 10000000, "USD", "DefiLlama", "-", "2026-12-09T00:00:00Z", "2026-12-09T00:00:00Z", "fixture: annual revenue base"]);
+    reseal($run);
+' "$RUN_DIR"
 cr_run bash "$ctl" report "$RUN_ID" --done
 cr_rc "with every item fixed --done exits 0" 0
 cr_out "the pass prints 报告完成" '^报告完成$'
@@ -243,6 +251,16 @@ cr_has "BRIEF has 同业对照" "$RUN_DIR/BRIEF.md" '## 同业对照'
 cr_has "BRIEF peer table headers" "$RUN_DIR/BRIEF.md" '\| 资产 \| 市值 \| 费用倍数 \|'
 cr_has "BRIEF has 情景敏感度" "$RUN_DIR/BRIEF.md" '## 情景敏感度'
 cr_has "BRIEF scenario table has 隐含目标价" "$RUN_DIR/BRIEF.md" '隐含目标价'
+cr_has "BRIEF scenario table carries the 隐含年化收入 column" "$RUN_DIR/BRIEF.md" \
+    '\| 档 \| 经营假设 \| 隐含年化收入 \| 隐含目标价 \| 较现价 \|'
+cr_has "BRIEF bear implied revenue = 10M base x 0.8 = 800万/年" "$RUN_DIR/BRIEF.md" \
+    '\| 悲观 \| 费用与收入下滑两成 \| 800\.00 万美元/年 \|'
+cr_has "BRIEF base implied revenue = 10M base x 1 = 1000万/年" "$RUN_DIR/BRIEF.md" \
+    '\| 中性 \| 延续现状 \| 1000\.00 万美元/年 \|'
+cr_has "BRIEF bull implied revenue = 10M base x 1.25 = 1250万/年" "$RUN_DIR/BRIEF.md" \
+    '\| 乐观 \| 各增两成 \| 1250\.00 万美元/年 \|'
+cr_has "BRIEF scenario bullet states the annual revenue base it scales" "$RUN_DIR/BRIEF.md" \
+    '缩放基数.*1000\.00 万'
 cr_has "BRIEF has 证伪条件" "$RUN_DIR/BRIEF.md" '## 证伪条件'
 cr_has "BRIEF 证伪 opens with withdraw-main-conclusion" "$RUN_DIR/BRIEF.md" '当前主结论.*不再成立'
 cr_has "BRIEF has 必须知道" "$RUN_DIR/BRIEF.md" '## 必须知道'

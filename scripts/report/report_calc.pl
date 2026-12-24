@@ -403,6 +403,15 @@ sub peer_comps_brief_section { # BRIEF ## 同业对照
     return @out;
 }
 
+sub ann_rev_disp { # annual revenue USD -> 万 / 亿美元/年 (always carries /年 so it is not read as a window sum)
+    my ($v) = @_;
+    return 'n.d.' unless defined $v;
+    my $a = abs($v);
+    return sprintf('%.2f 亿美元/年', $v / 1e8) if $a >= 1e8;
+    return sprintf('%.2f 万美元/年', $v / 1e4) if $a >= 1e4;
+    return sprintf('%.2f 美元/年', $v);
+}
+
 sub scenario_sensitivity_section { # BRIEF: TP sensitivity table, not static prose dump
     my @out = ('## 情景敏感度', '');
     my @sc = current_of_type('scenario');
@@ -410,7 +419,15 @@ sub scenario_sensitivity_section { # BRIEF: TP sensitivity table, not static pro
         push @out, '- （未登记悲观/中性/乐观情景）';
         return @out;
     }
-    push @out, '- 对主目标价做收入×倍数杠杆试算；到点用路标核对，不是时间序列预测。';
+    my $def = default_window();
+    my %suf = ('30d' => '30d', '90d' => '90d', '365d' => '1y');
+    my $rev_key = 'revenue_' . ($suf{$def} // '1y');
+    my $base_rev = num_of(($FACT{$rev_key} // [])->[1]);
+    my $base_disp = ann_rev_disp($base_rev);
+    # Make the multiplication base explicit next to the prose assumption: scaling tp_target by a ratio
+    # scales default-window annual revenue (revenue_1y on 365d), not the latest 30d run-rate.
+    push @out, '- 对主目标价做收入×倍数杠杆试算；「隐含年化收入」= 缩放基数（默认窗 ' . $def . ' 年化收入 '
+        . $base_disp . '）× 该档收入比例，用来核对文字假设与实际缩放是否一致。到点用路标核对，不是时间序列预测。';
     my $price = num_of(($FACT{price} // [])->[1]);
     my %lab = (bear => '悲观', base => '中性', bull => '乐观');
     my %tpk = (bear => 'tp_bear', base => 'tp_base', bull => 'tp_bull');
@@ -422,12 +439,15 @@ sub scenario_sensitivity_section { # BRIEF: TP sensitivity table, not static pro
         my $asum = $text;
         # fullwidth colon is UTF-8 EF BC 9A — do not put it in a [] class (splits into bytes)
         $asum =~ s/\A(?:bear|base|bull)(?::|\xEF\xBC\x9A)\s*//;
-        $by{$tag} = $asum;
+        my ($rr) = split /,/, ($r->[5] // '');
+        $by{$tag} = [ $asum, num_of($rr) ];
     }
     my @rows;
     for my $tag (qw(bear base bull)) {
         next unless exists $by{$tag} || $FACT{ $tpk{$tag} };
-        my $asum = $by{$tag} // '—';
+        my $asum = $by{$tag} ? $by{$tag}[0] : '—';
+        my $rr = $by{$tag} ? $by{$tag}[1] : undef;
+        my $imp_rev = (defined $base_rev && defined $rr) ? ann_rev_disp($base_rev * $rr) : 'n.d.';
         # do not byte-substr Chinese — that splits UTF-8; keep the full assumption cell
         my $fk = $tpk{$tag};
         my $tp_s = brief_num($fk);
@@ -435,9 +455,9 @@ sub scenario_sensitivity_section { # BRIEF: TP sensitivity table, not static pro
         my $up = '—';
         $up = sprintf('%+.1f%%', ($tn / $price - 1) * 100)
             if defined $tn && defined $price && $price > 0;
-        push @rows, [ $lab{$tag}, $asum, $tp_s, $up ];
+        push @rows, [ $lab{$tag}, $asum, $imp_rev, $tp_s, $up ];
     }
-    push @out, '', kv_table(['档', '经营假设', '隐含目标价', '较现价'], @rows) if @rows;
+    push @out, '', kv_table(['档', '经营假设', '隐含年化收入', '隐含目标价', '较现价'], @rows) if @rows;
     return @out;
 }
 
@@ -1314,6 +1334,9 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
     }
     push @out, 'BRIEF 情景敏感度缺隐含目标价表'
         unless index($content, '隐含目标价') >= 0 || index($content, '未登记悲观') >= 0;
+    push @out, 'BRIEF 情景敏感度表缺「隐含年化收入」列（核对文字假设与缩放基数）'
+        if index($content, '隐含目标价') >= 0
+        && index($content, '| 档 | 经营假设 | 隐含年化收入 | 隐含目标价 | 较现价 |') < 0;
     push @out, 'BRIEF 证伪条件须写明撤回主结论'
         unless index($content, '当前主结论') >= 0 && index($content, '不再成立') >= 0;
     push @out, 'BRIEF 缺「详读：」指向 REPORT.md' unless $content =~ /详读：.*REPORT\.md/;
