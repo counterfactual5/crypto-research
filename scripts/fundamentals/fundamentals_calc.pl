@@ -176,9 +176,10 @@ else {
     push @rows, ['tvl', 'n.d.', 'USD', 'DefiLlama', "/tvl/$slug", $NOW, $NOW, $reason];
 }
 
-for my $pair (['fees', 'llama_fees', 'dailyFees', '协议费用（毛费用）'],
+# label fees and holders_revenue by provider series name: caliber differs per protocol (Venice dailyFees/HoldersRevenue is buyback burn)
+for my $pair (['fees', 'llama_fees', 'dailyFees', '提供方 dailyFees 序列'],
               ['revenue', 'llama_revenue', 'dailyRevenue', '协议收入'],
-              ['holders_revenue', 'llama_holders_revenue', 'dailyHoldersRevenue', '持币人收入（提供方口径，非回购成交）']) {
+              ['holders_revenue', 'llama_holders_revenue', 'dailyHoldersRevenue', '提供方 dailyHoldersRevenue 序列']) {
     my ($name, $raw, $dt, $koujing) = @$pair;
     my $p = chart_points($run, $slug, $dt, $raw);
     my $ep = $p->{endpoint};

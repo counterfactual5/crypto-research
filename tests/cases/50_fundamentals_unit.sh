@@ -93,7 +93,9 @@ cr_eq "revenue_30d is the hand-computed sum of the last 30 points" "61170" "$(co
 cr_eq "fees_1y does not fit the 35-day chart" "n.d." "$(col "$RUN_DIR" fees_1y 2)"
 cr_eq "revenue_1y does not fit the 35-day chart" "n.d." "$(col "$RUN_DIR" revenue_1y 2)"
 cr_eq "the 现有/需要 numbers are counted in days" "历史不足（现有 35 天，需要 365 天）" "$(col "$RUN_DIR" fees_1y 8)"
-cr_eq "fees_30d notes the 口径 毛费用" "协议费用（毛费用）" "$(col "$RUN_DIR" fees_30d 8 | grep -o '协议费用（毛费用）')"
+cr_eq "fees_30d names the provider series, not a hardcoded gross-fee label" "提供方 dailyFees 序列" \
+    "$(col "$RUN_DIR" fees_30d 8 | grep -o '提供方 dailyFees 序列')"
+cr_eq "fees_30d note no longer says 毛费用" "0" "$(col "$RUN_DIR" fees_30d 8 | grep -c '毛费用' || true)"
 cr_eq "revenue_30d notes the 口径 协议收入" "协议收入" "$(col "$RUN_DIR" revenue_30d 8 | grep -o '协议收入')"
 cr_eq "fees_30d as_of is the last chart point's date" "2026-12-07T00:00:00Z" "$(col "$RUN_DIR" fees_30d 6)"
 cr_eq "fees_30d endpoint names the dataType" "/summary/fees/hyperliquid?dataType=dailyFees" "$(col "$RUN_DIR" fees_30d 5)"
@@ -272,6 +274,10 @@ for mode in ok holdersmissing holders429; do
     if [[ "$mode" == ok ]]; then
         cr_eq "a reported zero is not missing" 0 "$(col "$d" holders_revenue_90d 2)"
         cr_eq "35 fee observations cannot be a 90-day sum" n.d. "$(col "$d" fees_90d 2)"
+        cr_eq "holders_revenue_90d names the provider series" "提供方 dailyHoldersRevenue 序列" \
+            "$(col "$d" holders_revenue_90d 8 | grep -o '提供方 dailyHoldersRevenue 序列')"
+        cr_eq "holders_revenue_90d note no longer asserts 非回购成交" "0" \
+            "$(col "$d" holders_revenue_90d 8 | grep -c '非回购成交' || true)"
     else
         cr_eq "holder window stays missing ($mode)" n.d. "$(col "$d" holders_revenue_30d 2)"
         if [[ "$mode" == holders429 ]]; then

@@ -8,9 +8,9 @@
 |---|---|---|---|
 | `non_circulating` | 总量 − 流通量 | 枚 | 测算，读行情阶段入账的 `circ_supply`、`total_supply` 两行，不重新取数；note 写两边的值、各自的口径（流通量/总量）与截至时刻；一个输入是 `n.d.` 时整行 `n.d.` 并沿用那个输入的理由。与行情并行时：两行都还不在账本则脚本部分跳过该键（不写「没有行」类 `n.d.`），由 `fundamentals --done` 补算；仍没有供应量行则退出 3 |
 | `tvl` | 当前 TVL | USD | DefiLlama `/tvl/{slug}`；响应是裸数字、没有时间戳，`as_of` 取请求时刻 |
-| `fees_30d`、`fees_90d`、`fees_1y` | 近 30/90/365 天的协议费用 | USD | `/summary/fees/{slug}?dataType=dailyFees` 的 `totalDataChart`（每点 `[unix 秒, 当日值]`，一日一点）末尾 N 个点之和；口径：协议费用（毛费用） |
+| `fees_30d`、`fees_90d`、`fees_1y` | 近 30/90/365 天的费用序列 | USD | `/summary/fees/{slug}?dataType=dailyFees` 的 `totalDataChart`（每点 `[unix 秒, 当日值]`，一日一点）末尾 N 个点之和；口径：提供方 dailyFees 序列（毛/净及扣减项以提供方对该协议的定义为准，不自称为「毛费用」） |
 | `revenue_30d`、`revenue_90d`、`revenue_1y` | 近 30/90/365 天的协议收入 | USD | 同上，`dataType=dailyRevenue`；口径：协议收入 |
-| `holders_revenue_30d`、`holders_revenue_90d`、`holders_revenue_1y` | 提供方定义的持币人收入 | USD | 同上，`dataType=dailyHoldersRevenue`；不等于实际回购成交，不自动输入估值 |
+| `holders_revenue_30d`、`holders_revenue_90d`、`holders_revenue_1y` | 提供方定义的持币人收入 | USD | 同上，`dataType=dailyHoldersRevenue`；口径：提供方 dailyHoldersRevenue 序列（不同协议可指链上回购销毁、分红或合计，如回购类代币即为回购销毁额，不预设「非回购」） |
 
 - 序列不足所选窗口的连续 UTC 日记 `n.d.`，理由 `历史不足（现有 N 天，需要 M 天）`。
 - 求和由流水线自己做，不用提供方自带的 `total30d` / `total1y`（口径自主）。
