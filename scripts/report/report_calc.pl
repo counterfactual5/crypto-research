@@ -1241,7 +1241,9 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
         '## 结论',
         $main_line,
         $method2_line,
+        '', # a pipe table glued to a list item is swallowed by markdown renderers
         multi_horizon_table(),
+        '',
         "- 主结论跟默认窗 $def；表内其它窗口只作对照（窗口为业绩统计口径，非持有期），不作主结论。",
         '',
         peer_comps_brief_section(),
@@ -1273,6 +1275,8 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
     push @out, 'BRIEF 结论缺「主结论（默认窗」' unless index($content, '主结论（默认窗') >= 0;
     push @out, 'BRIEF 结论缺窗口对照表（业绩窗口/短期）'
         unless index($content, '| 业绩窗口 |') >= 0 && index($content, '| 短期 |') >= 0;
+    push @out, 'BRIEF 结论的窗口对照表须单独成块（表前空一行，否则列表会把表吞掉）'
+        unless $content =~ /\n\n\| 对照项 \| 业绩窗口 \|/;
     push @out, 'BRIEF 不得再用旧「期限」表头（表头写「业绩窗口」，避免读成持有期）'
         if index($content, '| 期限 |') >= 0;
     push @out, 'BRIEF 同业对照缺倍数表（资产/市值/费用倍数）'

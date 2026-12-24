@@ -249,6 +249,8 @@ cr_has "BRIEF has 必须知道" "$RUN_DIR/BRIEF.md" '## 必须知道'
 cr_eq "BRIEF drops old 翻盘条件 heading" "0" "$(grep -c '## 翻盘条件' "$RUN_DIR/BRIEF.md" || true)"
 cr_has "BRIEF names the default-window main conclusion" "$RUN_DIR/BRIEF.md" '主结论（默认窗 365d'
 cr_has "BRIEF carries the multi-horizon table" "$RUN_DIR/BRIEF.md" '\| 对照项 \| 业绩窗口 \| 目标价 \| 较现价 \| 评级 \|'
+cr_eq "BRIEF horizon table sits on its own block after the method-2 line" "1" \
+    "$(awk 'BEGIN{p=0} /^$/{blank=1; next} /^\| 对照项 \| 业绩窗口 \|/{if (blank) p=1} {blank=0} END{print p}' "$RUN_DIR/BRIEF.md")"
 cr_has "BRIEF short row reflects compare_30d" "$RUN_DIR/BRIEF.md" '\| 短期 \| 30d 年化 \|'
 cr_has "BRIEF medium row reflects compare_90d" "$RUN_DIR/BRIEF.md" '\| 中期 \| 90d 年化 \| 48'
 cr_eq "BRIEF omits 窗口敏感口径陷阱 (table already shows horizons)" "0" \
