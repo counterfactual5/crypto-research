@@ -267,3 +267,36 @@ cr_rc "coverage-note fixture renders" 0
 chap_has "a category with findings says how many rows it has" 9 '\| contracts \| 有记录 \| 2 条记录，见第 7 章 \|'
 chap_has "a category with a coverage row says what was checked" 9 '\| regulatory \| 检索范围内未发现 \| 查过：SEC 与 CFTC 的公开文件 \|'
 chap_has "a scriptable category with nothing says the script can compute it" 9 '\| correlation \| 未覆盖 \| 行情脚本可算（beta_90d、corr_90d），本运行未入账 \|'
+
+# ---- chapter 5 peer comps table and basis lines: median cells carry leg n and peers.tsv basis is printed verbatim
+cr_run bash "$ctl" init "渲染单测：同业 basis 与分腿样本数" --asset VVV
+RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"; RUN_DIR="$home/$RUN_ID"
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(peers_append facts_upsert state_set reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    peers_append($run,
+        ["akash-network", "akash", "按量出售 GPU 算力租赁市场；Llama 费用记用户 lease 支出（低置信度）"],
+        ["render-network-bme", "render-network-bme", "RENDER 燃烧结算；Fees 由燃烧额反推毛支出（中置信度）"],
+        ["morpheusai", "morpheusai", "费用腿记 stETH 存款收益而非推理扣费（低置信度）"]);
+    facts_upsert($run,
+        ["peer_median_mult_fees", 45.3938, "倍", "测算", "-", $TS, $TS,
+         "inputs: p01_mult_fees,p02_mult_fees,p03_mult_fees；同业 3 个（p01,p02,p03）；离群: 无"],
+        ["peer_median_mult_revenue", 95.0923, "倍", "测算", "-", $TS, $TS,
+         "inputs: p02_mult_revenue,p03_mult_revenue；同业 2 个（p02,p03）；离群: 无"],
+        ["peer_median_mult_tvl", 1.02, "倍", "测算", "-", $TS, $TS,
+         "inputs: p03_mult_tvl；同业 1 个（p03）；离群: 无"]);
+    state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID"
+cr_rc "peer-basis fixture renders" 0
+# expected cells from brief_mult (%.1f): 45.3938 -> 45.4, 95.0923 -> 95.1, 1.02 -> 1.0; n from each median's peer list (3, 2, 1)
+chap_has "chapter 5 median row carries each leg's sample count" 5 \
+    '\| 同业中位 \| — \| 45\.4 倍（n=3） \| 95\.1 倍（n=2） \| 1\.0 倍（n=1） \|'
+chap_has "chapter 5 prints p01 basis verbatim" 5 \
+    '^- p01 AKASH-NETWORK basis：按量出售 GPU 算力租赁市场；Llama 费用记用户 lease 支出（低置信度）$'
+chap_has "chapter 5 prints p02 basis verbatim" 5 \
+    '^- p02 RENDER-NETWORK-BME basis：RENDER 燃烧结算；Fees 由燃烧额反推毛支出（中置信度）$'
+chap_has "chapter 5 prints p03 basis verbatim" 5 \
+    '^- p03 MORPHEUSAI basis：费用腿记 stETH 存款收益而非推理扣费（低置信度）$'

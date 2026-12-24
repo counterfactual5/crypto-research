@@ -291,7 +291,54 @@ sub peer_cap_weighted_mult { # <fees|revenue|tvl> -> weighted multiple or undef 
     return $wsum / $mcsum;
 }
 
-sub peer_comps_table { # subject + peers + median + cap-weighted multiples
+sub leg_peer_n { # <fees|revenue|tvl> -> peers behind peer_median_mult_<leg> (its note's peer list; else non-n.d. non-stale rows)
+    my ($leg) = @_;
+    my $r = $FACT{"peer_median_mult_$leg"} or return undef;
+    my $note = $r->[7] // '';
+    if ($note =~ /同业\s*(\d+)\s*个（([^）]*)）/) {
+        my @ids = grep { length } split /\s*,\s*/, $2;
+        return scalar @ids;
+    }
+    my ($inp) = $note =~ /inputs:\s*([^；]+)/;
+    if (defined $inp) {
+        my @ids = grep { /\A(p[0-9]{2})_mult_\Q$leg\E\z/ } split /\s*,\s*/, $inp;
+        return scalar @ids if @ids;
+    }
+    my $n = 0;
+    for my $p (peers_rows($run)) {
+        my $f = $FACT{"$p->[0]_mult_$leg"} or next;
+        next if ($f->[1] // '') eq 'n.d.';
+        next if ($f->[7] // '') =~ /序列陈旧，未进中位/;
+        $n++;
+    }
+    return $n;
+}
+
+sub brief_leg_median { # median multiple with its own leg's peer count (fees may have 3 peers, revenue only 2)
+    my ($leg) = @_;
+    my $cell = brief_num("peer_median_mult_$leg");
+    return $cell if $cell eq 'n.d.' || $cell eq '—';
+    my $n = leg_peer_n($leg);
+    return defined $n ? "$cell（n=$n）" : $cell;
+}
+
+sub basis_text { # <peers.tsv row (id, cg_id, slug, basis)> -> single-line basis text (verbatim apart from collapsed whitespace)
+    my ($p) = @_;
+    my $b = $p->[3] // '';
+    $b =~ s/[\r\n\t]+/ /g;
+    $b =~ s/^\s+|\s+$//g;
+    return $b ne '' ? $b : '未填写';
+}
+
+sub peer_basis_bullets { # one line per peer quoting peers.tsv basis: caliber confidence lives there, not in a re-invented field
+    my @out;
+    for my $p (peers_rows($run)) {
+        push @out, '- ' . ($p->[0] // '') . ' ' . peer_display_name($p->[1]) . ' basis：' . basis_text($p);
+    }
+    return @out;
+}
+
+sub peer_comps_table { # subject + peers + median (with leg sample counts) + cap-weighted multiples
     my $subj = scope_value('ticker') // scope_value('coingecko_id') // '主体';
     $subj = peer_display_name($subj);
     my @peers = peers_rows($run);
@@ -316,9 +363,9 @@ sub peer_comps_table { # subject + peers + median + cap-weighted multiples
         push @rows, [
             '同业中位',
             '—',
-            brief_num('peer_median_mult_fees'),
-            brief_num('peer_median_mult_revenue'),
-            brief_num('peer_median_mult_tvl'),
+            brief_leg_median('fees'),
+            brief_leg_median('revenue'),
+            brief_leg_median('tvl'),
         ];
         my $wf = peer_cap_weighted_mult('fees');
         my $wr = peer_cap_weighted_mult('revenue');
@@ -340,8 +387,9 @@ sub peer_comps_brief_section { # BRIEF ## 同业对照
     if (@peers) {
         my $names = join('、', map { peer_display_name($_->[1]) } @peers);
         my $n = scalar @peers;
+        # no hardcoded 「同赛道可比」: shortlist peers can differ in fee caliber (lease fees vs burn vs staking yield)
         push @out,
-            "- 对照集：$names（$n 家；同赛道可比，非市值榜）。",
+            "- 对照集：$names（$n 家，按短名单登记，非市值榜）。",
             "- 口径：市值 ÷ 近一年费用 / 收入 / TVL（主窗）。",
             "- 主结论第一法用同业中位；市值加权仅对照（样本少时中位更稳，加权易被大体量同业牵走）。";
         push @out, "- 样本偏少（n=$n）：以个股倍数为主，聚合行只作摘要。" if $n < 5;
@@ -349,7 +397,9 @@ sub peer_comps_brief_section { # BRIEF ## 同业对照
     else {
         push @out, '- （尚未登记同业；下表仅主体自身倍数）';
     }
+    my @basis = peer_basis_bullets();
     push @out, '', peer_comps_table();
+    push @out, '', @basis if @basis;
     return @out;
 }
 
@@ -617,7 +667,8 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
             push @lines, '', kv_table(['裁定', '分析判断（不是计算口径）'], @rulings) if @rulings;
             # named comps first (readable), then the full multiple register with human labels
             if (peers_rows($run)) {
-                push @lines, '', '同业对照（主窗市值口径）：', peer_comps_table();
+                push @lines, '', '同业对照（主窗市值口径）：', peer_comps_table(),
+                    '', '各家口径与可比依据（peers.tsv basis 原文）：', peer_basis_bullets();
             }
             my @mults;
             for my $r (facts_rows($run)) {
@@ -1128,6 +1179,17 @@ sub brief_title { # one-line title: ticker when scoped, else the question
     return "# $q";
 }
 
+sub plain_fact_disp { # <fact key> <money|pct> -> plain_money / plain_pct display, or 'n.d.（reason）' when n.d.
+    my ($k, $kind) = @_;
+    my $r = $FACT{$k} or return 'n.d.';
+    if (($r->[1] // '') eq 'n.d.') {
+        my $why = $r->[7] // '';
+        $why = '源不可用' if $why eq '';
+        return 'n.d.（' . $why . '）';
+    }
+    return ($kind eq 'money' ? plain_money($r) : plain_pct($r)) // 'n.d.';
+}
+
 sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not process log
     my $as_of = scope_value('as_of') // '-';
     my $def = default_window();
@@ -1148,8 +1210,13 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
         }
     }
     my $forced = forced_short_reason();
-    my $main_line = "- 主结论（默认窗 $def，$basis）：$band · 目标价 $tp · 空间 $up · 截至 $as_of";
+    my $price_disp = plain_fact_disp('price', 'money');
+    my $tp2_disp = plain_fact_disp('tp_method2', 'money');
+    my $div_disp = plain_fact_disp('tp_divergence', 'pct');
+    my $sel_num = selected_method_num();
+    my $main_line = "- 主结论（默认窗 $def，$basis）：$band · 现价 $price_disp · 目标价 $tp · 空间 $up · 截至 $as_of";
     $main_line .= " · $forced" if $forced ne '';
+    my $method2_line = "- 第 2 法目标价 $tp2_disp · 两法分歧 $div_disp · 目标价采用第 $sel_num 法";
     my @must = ("核验：$tv");
     push @must, $NON_INDEP_LINE if $tv =~ /\A源不可用/ || $tv eq 'ok（非独立）';
     push @must, verify_dispute_bullets();
@@ -1173,6 +1240,7 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
         '',
         '## 结论',
         $main_line,
+        $method2_line,
         multi_horizon_table(),
         "- 主结论跟默认窗 $def；表内其它期限只作对照，不作主结论。",
         '',
@@ -1207,8 +1275,36 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
         unless index($content, '| 期限 |') >= 0 && index($content, '| 短期 |') >= 0;
     push @out, 'BRIEF 同业对照缺倍数表（资产/市值/费用倍数）'
         unless index($content, '| 资产 |') >= 0 && index($content, '费用倍数') >= 0;
-    if (peers_rows($run) && index($content, '市值加权') < 0) {
-        push @out, 'BRIEF 同业对照缺市值加权对照行';
+    my @peers_bg = peers_rows($run);
+    push @out, 'BRIEF 同业对照缺市值加权对照行'
+        if @peers_bg && index($content, '市值加权') < 0;
+    push @out, 'BRIEF 主结论行缺现价'
+        if $content !~ /^- 主结论（默认窗[^\n]*· 现价 [^\n]+· 目标价 /m;
+    push @out, 'BRIEF 结论缺第 2 法目标价 / 两法分歧 / 采用第几法行'
+        if $content !~ /^- 第 2 法目标价 .* · 两法分歧 .* · 目标价采用第 [12] 法$/m;
+    push @out, 'BRIEF 不得写「同赛道可比」（同业口径差异以 basis 原文呈现）'
+        if index($content, '同赛道可比') >= 0;
+    for my $p (@peers_bg) {
+        push @out, 'BRIEF 缺同业 ' . $p->[0] . ' 的 basis 原文'
+            if index($content, basis_text($p)) < 0 || index($content, '- ' . $p->[0] . ' ') < 0;
+    }
+    if (@peers_bg) {
+        my ($med_row) = $content =~ /^(\| 同业中位 \|[^\n]*)$/m;
+        if ($med_row) {
+            my @cells = split /\|/, $med_row;
+            my $idx = 2;
+            for my $leg (qw(fees revenue tvl)) {
+                $idx++;
+                my $cell = $cells[$idx] // '';
+                next if $cell =~ /n\.d\.|—/;
+                my $n = leg_peer_n($leg);
+                push @out, "BRIEF 同业中位行 $leg 腿缺分腿样本数"
+                    if defined $n && index($cell, "（n=$n）") < 0;
+            }
+        }
+        elsif ($FACT{peer_median_mult_fees}) {
+            push @out, 'BRIEF 有同业倍数时缺「同业中位」行';
+        }
     }
     push @out, 'BRIEF 情景敏感度缺隐含目标价表'
         unless index($content, '隐含目标价') >= 0 || index($content, '未登记悲观') >= 0;

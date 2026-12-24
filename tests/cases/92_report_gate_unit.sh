@@ -439,3 +439,50 @@ cr_out "the refusal names the entry top and the target price" '^GATE: 执行卡�
 cr_run bash "$ctl" execution "$RUN_ID" set --thesis t01 --entry "50-52" --entry-facts price --stop 45 --stop-facts price --recheck e01
 cr_run bash "$ctl" report "$RUN_ID" --done
 cr_rc "the gate passes once the entry zone sits at or below the target price" 0
+
+# ---- run I: BRIEF states current price, method 2 / divergence / adopted method, per-leg median n and peer basis
+# (no hardcoded 「同赛道可比」). Expected display strings computed by hand from references/report.md rounding
+# rules: USD <1000 two decimals with 美元 (55 -> 55.00 美元, 82 -> 82.00 美元); % two decimals (12.4 -> 12.40%);
+# median multiples %.1f with n from each median row's peer list (3, 2, 1).
+seed with
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(peers_append facts_upsert reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    peers_append($run,
+        ["akash-network", "akash", "按量出售 GPU 算力租赁市场；Llama 费用记用户 lease 支出（低置信度）"],
+        ["render-network-bme", "render-network-bme", "RENDER 燃烧结算；Fees 由燃烧额反推毛支出（中置信度）"],
+        ["morpheusai", "morpheusai", "费用腿记 stETH 存款收益而非推理扣费（低置信度）"]);
+    facts_upsert($run,
+        ["tp_method2", 82, "USD", "测算", "-", $TS, $TS, "inputs: revenue_1y"],
+        ["tp_selected_method", 1, "-", "测算", "-", $TS, $TS, "inputs: tp_target"],
+        ["peer_median_mult_fees", 45.3938, "倍", "测算", "-", $TS, $TS,
+         "inputs: p01_mult_fees,p02_mult_fees,p03_mult_fees；同业 3 个（p01,p02,p03）；离群: 无"],
+        ["peer_median_mult_revenue", 95.0923, "倍", "测算", "-", $TS, $TS,
+         "inputs: p02_mult_revenue,p03_mult_revenue；同业 2 个（p02,p03）；离群: 无"],
+        ["peer_median_mult_tvl", 1.02, "倍", "测算", "-", $TS, $TS,
+         "inputs: p03_mult_tvl；同业 1 个（p03）；离群: 无"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "run I with peers and method 2 numbers passes --done" 0
+main_prefix="$(sed -n 's/ · 截至 .*$//p' "$RUN_DIR/BRIEF.md" | head -n 1)"
+cr_eq "BRIEF main line gives current price next to target price" \
+    "- 主结论（默认窗 365d，近一年实绩相对法）：买入 · 现价 55.00 美元 · 目标价 66.00 美元 · 空间 20.00%" \
+    "$main_prefix"
+cr_has "BRIEF names method 2 target, two-method divergence and adopted method" "$RUN_DIR/BRIEF.md" \
+    '^- 第 2 法目标价 82\.00 美元 · 两法分歧 12\.40% · 目标价采用第 1 法$'
+cr_has "BRIEF median row carries each leg's sample count" "$RUN_DIR/BRIEF.md" \
+    '^| 同业中位 | — | 45\.4 倍（n=3） | 95\.1 倍（n=2） | 1\.0 倍（n=1） |$'
+cr_has "BRIEF prints p01 basis verbatim" "$RUN_DIR/BRIEF.md" \
+    '^- p01 AKASH-NETWORK basis：按量出售 GPU 算力租赁市场；Llama 费用记用户 lease 支出（低置信度）$'
+cr_has "BRIEF prints p02 basis verbatim" "$RUN_DIR/BRIEF.md" \
+    '^- p02 RENDER-NETWORK-BME basis：RENDER 燃烧结算；Fees 由燃烧额反推毛支出（中置信度）$'
+cr_has "BRIEF prints p03 basis verbatim" "$RUN_DIR/BRIEF.md" \
+    '^- p03 MORPHEUSAI basis：费用腿记 stETH 存款收益而非推理扣费（低置信度）$'
+cr_eq "BRIEF drops the hardcoded 「同赛道可比」 claim" "0" "$(grep -c '同赛道可比' "$RUN_DIR/BRIEF.md" || true)"
+cr_eq "REPORT ch5 drops hardcoded comparability claim too" "0" \
+    "$(awk '/^## 5\./{on=1;next} /^## /{on=0} on' "$RUN_DIR/REPORT.md" | grep -c '同赛道可比' || true)"
+cr_run bash "$ctl" report "$RUN_ID" --check
+cr_rc "run I --check still passes after rendering with basis and leg counts" 0
