@@ -443,3 +443,211 @@ cr_rc "no-capture-path calc exits 0" 0
 cr_eq "method 2 is n.d. when value_capture is absent" "n.d." "$(fcol tp_method2)"
 cr_has "method 2 names 价值捕获主张为检索范围内未发现" "$RUN_DIR/facts.tsv" \
     '^tp_method2\tn\.d\..*价值捕获主张为检索范围内未发现'
+
+# ---- run J: peer exclude removes a peer from medians and peer_flow_n without deleting its per-peer row
+# Hand arithmetic (365d window, so annual flow = fees_1y directly, no 365/days fraction):
+# before exclude: fees mults 10,20,30 (med 20), rev mults 5,10,15 (med 10), tvl mult 2 (all); mc 100/200/300.
+# method 1 caps = median(20*100, 10*200, 2*250) = median(2000,2000,500) = 2000, / supply_12m=5 -> 400.
+# exclude p01 -> remaining peers p02,p03: fees med = median(20,30) = 25, rev med = median(10,15) = 12.5;
+# method 1 caps = median(25*100, 12.5*200, 2*250) = median(2500,2500,500) = 2500, /5 -> 500.
+# method 2 with G=10, HS=50, R=10: rev12 = 200*1.1 = 220; (220*0.5 + 220*12.5)/1.1/5 = 2860/5.5 = 520.
+cat > "$tmp/seedJ.pl" <<'SEED'
+my $ts = "2026-12-07T00:00:00Z";
+my @peers = (
+    ['pa', 'pa-s', 100, 200, 50, 10, 20],
+    ['pb', 'pb-s', 200, 400, 100, 10, 20],
+    ['pc', 'pc-s', 300, 600, 150, 10, 20],
+);
+my (@rows, $i);
+for my $p (@peers) {
+    my ($cg, $slug, $mc, $fd, $tvl, $f, $r) = @$p;
+    my $id = sprintf('p%02d', ++$i);
+    push @rows,
+        ["${id}_market_cap", $mc, "USD", "CoinGecko", "/api/v3/coins/markets", $ts, $ts, ""],
+        ["${id}_fdv", $fd, "USD", "CoinGecko", "/api/v3/coins/markets", $ts, $ts, ""],
+        ["${id}_tvl", $tvl, "USD", "DefiLlama", "/tvl/$slug", $ts, $ts, ""],
+        ["${id}_fees_1y", $f, "USD", "DefiLlama", "-", $ts, $ts, ""],
+        ["${id}_revenue_1y", $r, "USD", "DefiLlama", "-", $ts, $ts, ""];
+}
+push @rows,
+    ["price", 10, "USD", "测算", "-", $ts, $ts, "inputs: price_binance"],
+    ["market_cap", 1000, "USD", "CoinGecko", "-", $ts, $ts, ""],
+    ["fdv", 1500, "USD", "CoinGecko", "-", $ts, $ts, ""],
+    ["circ_supply", 3, "枚", "CoinGecko", "-", $ts, $ts, ""],
+    ["tvl", 250, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["fees_1y", 100, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["revenue_1y", 200, "USD", "DefiLlama", "-", $ts, $ts, ""];
+facts_upsert($run, @rows);
+peers_append($run, map { [$_->[0], $_->[1], '同赛道费用'] } @peers);
+state_set($run, $_, 'done') for qw(scope market fundamentals);
+reseal($run);
+SEED
+
+add_j_assumptions() {
+    cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 5 --basis "12 个月流通" --evidence circ_supply
+    cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value 10 --basis "增速"
+    cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "回购比例"
+    cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 10 --basis "折现率"
+}
+
+seed_thesis_done "估值算术单测 J：peer exclude 剔除倍数样本" "$tmp/seedJ.pl"
+add_j_assumptions
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "baseline 365d calc before exclude exits 0" 0
+cr_eq "baseline fees median is 20" "20" "$(fcol peer_median_mult_fees)"
+cr_eq "baseline method 1 target is 400" "400" "$(fcol tp_method1)"
+
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "同业费用为毛服务费，与主体回购销毁口径不可比"
+cr_rc "peer exclude p01 exits 0" 0
+# before recomputing, gate must notice booked valuation facts no longer match registration
+cr_run bash "$ctl" valuation "$RUN_ID" --done
+cr_rc "gate after exclude without recalc exits 3" 3
+cr_out "gate asks to recalc after peer exclude" '账本里的登记改了'
+
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "recalc after peer exclude exits 0" 0
+cr_eq "excluded peer keeps its per-peer multiple row for disclosure" "10" "$(fcol p01_mult_fees)"
+cr_has "excluded peer's multiple note says 口径排除" "$RUN_DIR/facts.tsv" 'p01_mult_fees\t10\t.*口径排除'
+cr_eq "fees median recomputes over remaining p02,p03 to 25" "25" "$(fcol peer_median_mult_fees)"
+cr_eq "revenue median recomputes to 12.5" "12.5" "$(fcol peer_median_mult_revenue)"
+cr_eq "peer_flow_n drops to 2 after excluding one peer" "2" "$(fcol valuation_peer_flow_n)"
+cr_has "median note lists excluded peer ids" "$RUN_DIR/facts.tsv" '^peer_median_mult_fees\t.*排除未入样.*p01'
+cr_eq "method 1 recomputes to 500" "500" "$(fcol tp_method1)"
+cr_eq "method 2 recomputes to 520" "520" "$(fcol tp_method2)"
+cr_eq "target price is min(500,520)=500" "500" "$(fcol tp_target)"
+
+cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "下滑两成" --revenue 0.8 --multiple 0.8 --facts fees_1y
+b_id="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+cr_run bash "$ctl" scenario "$RUN_ID" add --name base --text "延续现状" --revenue 1 --multiple 1 --facts fees_1y
+ba_id="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+cr_run bash "$ctl" scenario "$RUN_ID" add --name bull --text "各增两成" --revenue 1.25 --multiple 1.2 --facts fees_1y
+bu_id="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+for sid in "$b_id" "$ba_id" "$bu_id"; do
+    cr_run bash "$ctl" signpost "$RUN_ID" add --scenario "$sid" --observe "费用" --threshold "跌破 80" --at "季后"
+done
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "recalc after scenarios so scenario target facts match ledger" 0
+cr_run bash "$ctl" valuation "$RUN_ID" --done
+cr_rc "valuation --done passes with one peer excluded via peer exclude" 0
+cr_out "valuation --done NOTE discloses excluded peer and reason" '^NOTE: .*口径排除.*p01.*毛服务费'
+
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p02 --reason "封盘后尝试排除"
+cr_rc "peer exclude after valuation --done exits 3" 3
+cr_run bash "$ctl" peer "$RUN_ID" include --peer p01
+cr_rc "peer include after valuation --done exits 3" 3
+
+# exclude two of three peers -> peer_flow_n 1 -> relative methods n.d.; peer include restores
+seed_thesis_done "估值算术单测 J2：排除到只剩一家同业" "$tmp/seedJ.pl"
+add_j_assumptions
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "口径排除一"
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p02 --reason "口径排除二"
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "J2 calc with only one remaining peer exits 0" 0
+cr_eq "J2 peer_flow_n is 1" "1" "$(fcol valuation_peer_flow_n)"
+cr_eq "J2 method 1 is n.d. under n=1" "n.d." "$(fcol tp_method1)"
+cr_has "J2 method 1 note names n=1" "$RUN_DIR/facts.tsv" '^tp_method1\t.*n=1'
+cr_run bash "$ctl" peer "$RUN_ID" include --peer p02
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_eq "after peer include p02 flow_n returns to 2" "2" "$(fcol valuation_peer_flow_n)"
+cr_eq "after peer include p02 method 1 recomputes to 500 over p02,p03" "500" "$(fcol tp_method1)"
+
+# ---- run K: real short-window main deviation with 365d anchor n=1 -> warn, keep numeric target
+# p01 mc=7300, fees_90d=22.5 -> annual 22.5*365/90=91.25 -> mult 80; fees_1y=730 -> 365d mult 10.
+# p02 mc=14600, fees_90d=45 -> annual 45*365/90=182.5 -> mult 80; no fees_1y -> 365d flow n = 1.
+# revenue_90d p01=45 (annual 182.5 -> 7300/182.5=40), p02=90 (annual 365 -> 14600/365=40) -> rev med 40.
+# subject fees_90d=18 (annual 73), revenue_90d=36 (annual 146), tvl=0 -> method1 legs fees 80*73=5840 and rev 40*146=5840 -> /5 = 1168.
+cat > "$tmp/seedK.pl" <<'SEED'
+my $ts = "2026-12-07T00:00:00Z";
+facts_upsert($run,
+    ["p01_market_cap", 7300, "USD", "CoinGecko", "-", $ts, $ts, ""],
+    ["p01_fdv", 14600, "USD", "CoinGecko", "-", $ts, $ts, ""],
+    ["p01_tvl", 100, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["p01_fees_90d", 22.5, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["p01_revenue_90d", 45, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["p01_fees_1y", 730, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["p02_market_cap", 14600, "USD", "CoinGecko", "-", $ts, $ts, ""],
+    ["p02_fdv", 29200, "USD", "CoinGecko", "-", $ts, $ts, ""],
+    ["p02_tvl", 200, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["p02_fees_90d", 45, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["p02_revenue_90d", 90, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["price", 10, "USD", "测算", "-", $ts, $ts, "inputs: price_binance"],
+    ["market_cap", 1000, "USD", "CoinGecko", "-", $ts, $ts, ""],
+    ["fdv", 1500, "USD", "CoinGecko", "-", $ts, $ts, ""],
+    ["circ_supply", 3, "枚", "CoinGecko", "-", $ts, $ts, ""],
+    ["tvl", 0, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["fees_90d", 18, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["revenue_90d", 36, "USD", "DefiLlama", "-", $ts, $ts, ""]);
+peers_append($run, ['pa', 'pa-s', '同赛道甲'], ['pb', 'pb-s', '同赛道乙']);
+state_set($run, $_, 'done') for qw(scope market fundamentals);
+reseal($run);
+SEED
+
+seed_thesis_done "估值算术单测 K：短窗主窗偏离但 365d 锚 n=1" "$tmp/seedK.pl"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 5 --basis "12 个月流通" --evidence circ_supply
+cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value 10 --basis "增速"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "回购比例"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 10 --basis "折现率"
+cr_run bash "$ctl" valuation "$RUN_ID" --window 90d
+cr_rc "90d forced short-window calc (365d n=1) exits 0" 0
+cr_eq "90d fees median is 80" "80" "$(fcol peer_median_mult_fees)"
+cr_eq "365d compare fees median is 10" "10" "$(fcol compare_365d_peer_median_mult_fees)"
+cr_eq "warn path keeps numeric method 1 target 1168" "1168" "$(fcol tp_method1)"
+# hand-computed from fees median 80: (80*1.1*0.5 + 80*1.1*40)/1.1/5? No: tp2 uses tp_method1 path
+# method 2 = tp_method2 legs; check exact ledger value produced by compute for method 2
+cr_eq "warn path keeps numeric method 2 target 1182.6" "1182.6" "$(fcol tp_method2)"
+cr_eq "warn path keeps numeric tp_target 1168" "1168" "$(fcol tp_target)"
+cr_eq "valuation_primary_deviation books warn" "warn" "$(fcol valuation_primary_deviation)"
+cr_has "valuation_primary_deviation note names deviation and n=1 anchor" "$RUN_DIR/facts.tsv" \
+    '^valuation_primary_deviation\twarn\t.*偏离.*n=1'
+cr_run bash "$ctl" valuation "$RUN_ID" --done
+cr_rc "gate without scenarios still exits 3 on missing scenarios" 3
+cr_no_out "gate recompute agrees with booked warn tp facts (no mismatch)" '账本里的登记改了'
+cr_no_out "gate recompute agrees with booked warn rating (no band mismatch)" '评级与评级带不一致'
+
+# ---- pure branch rules for the 365d-anchored hard n.d. path (n365>=2 reachable only when a short
+# window was booked earlier and peers later gained 365d data; exercised directly on the two pure subs)
+cr_run perl -e '
+    my $file = $ARGV[0];
+    open my $h, "<", $file or die $!;
+    my $src = do { local $/; <$h> };
+    my ($a) = $src =~ /(sub primary_deviation_action \{.*?\n\}\n)/s;
+    my ($b) = $src =~ /(sub apply_primary_deviation_nd \{.*?\n\}\n)/s;
+    die "missing pure helper subs" unless $a && $b;
+    eval "$a\n$b\n1;\n" or die $@;
+    my $bad = 0;
+    my $chk = sub { my ($name, $cond) = @_; if (!$cond) { print STDERR "FAIL $name\n"; $bad++ } };
+    $chk->("365d window never suppresses itself", primary_deviation_action("365d", 3, "d") eq "none");
+    $chk->("no deviation detail is none", primary_deviation_action("90d", 3, "") eq "none");
+    $chk->("n365>=2 with detail is nd", primary_deviation_action("90d", 2, "费用中位 8×") eq "nd");
+    $chk->("n365=1 with detail is warn", primary_deviation_action("90d", 1, "费用中位 8×") eq "warn");
+    my $c = {
+        rows => [
+            ["tp_method1", "10", "USD", "测算", "-", "t", "t", "inputs: x"],
+            ["tp_method1_fdv", "11", "USD", "测算", "-", "t", "t", "inputs: x"],
+            ["tp_method2", "12", "USD", "测算", "-", "t", "t", "inputs: x"],
+            ["tp_target", "10", "USD", "测算", "-", "t", "t", "inputs: x；跟: 取两法中较低者"],
+            ["tp_divergence", "20", "%", "测算", "-", "t", "t", "inputs: x"],
+            ["tp_bear", "8", "USD", "测算", "-", "t", "t", "inputs: x"],
+            ["tp_base", "10", "USD", "测算", "-", "t", "t", "inputs: x"],
+            ["tp_bull", "12", "USD", "测算", "-", "t", "t", "inputs: x"],
+            ["upside_base", "10", "%", "测算", "-", "t", "t", "inputs: x"],
+        ],
+        tp1 => 10, tp1f => 11, tp2 => 12, target => 10, marker => "取两法中较低者",
+        selected => 1, div => 20, up => 10, band => "中性", content => "中性（目标空间 10%）",
+        tpscen => { bear => 8, base => 10, bull => 12 }, needs_ruling => 1,
+    };
+    my $why = "源不可用（主窗 90d 同业倍数偏离结构窗过大：费用中位 80× / 10× ≈ 8.0；阈值 >5×）";
+    apply_primary_deviation_nd($c, $why);
+    my %row = map { $_->[0] => $_ } @{ $c->{rows} };
+    $chk->("tp1 cleared", !defined $c->{tp1} && !defined $c->{tp2} && !defined $c->{target});
+    $chk->("tp_method1 row n.d. with reason", $row{tp_method1}[1] eq "n.d." && $row{tp_method1}[7] eq $why);
+    $chk->("tp_target row n.d. and marker cleared", $row{tp_target}[1] eq "n.d." && !defined $c->{marker});
+    $chk->("scenario and upside rows n.d.", $row{tp_bear}[1] eq "n.d." && $row{tp_base}[1] eq "n.d."
+        && $row{tp_bull}[1] eq "n.d." && $row{upside_base}[1] eq "n.d.");
+    $chk->("selected and div cleared", !defined $c->{selected} && !defined $c->{div});
+    $chk->("rating becomes 无法评级（两法都没有结果）", $c->{content} eq "无法评级（两法都没有结果）"
+        && $c->{band} eq "无法评级（两法都没有结果）" && $c->{needs_ruling} == 0);
+    exit($bad ? 1 : 0);
+' "$CR_ROOT/scripts/valuation/valuation_calc.pl"
+cr_rc "primary deviation pure helpers behave per rule" 0
+

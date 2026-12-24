@@ -189,6 +189,15 @@ sub peer_metric_stale_p { # <fact map> <peer id> <denom key e.g. fees_30d> -> 1 
     return ($se - $pe) > ($PEER_STALE_GRACE_DAYS * 86400) ? 1 : 0;
 }
 
+sub peer_excluded_reason { # <fact map> <peer id> -> verbatim exclude reason, or '' when in sample
+    my ($fm, $pid) = @_;
+    my $r = $fm->{"peer_excluded_$pid"};
+    return '' unless $r && ($r->[1] // '') eq '1';
+    my $note = $r->[7] // '';
+    return $1 if $note =~ /exclude_reason=(.+)\z/s;
+    return $note;
+}
+
 sub subject_ids { # -> (coingecko_id or '', llama_slug or '')
     return ((table_get($run, 'scope.tsv', 'coingecko_id') // ''),
             (table_get($run, 'scope.tsv', 'llama_slug') // ''));
@@ -231,10 +240,71 @@ sub check_supply_vs_circ { # <supply> <lo> <hi> <kind assume|gate> -> (ok, messa
     return (0, supply_ratio_msg($s, $c, $lo, $hi, $kind));
 }
 
-# ---------------------------------------------------------------- peer add
+# ---------------------------------------------------------------- peer add / exclude / include
 
 if ($action eq 'peer') {
-    usage_die() unless ($ARGV[0] // '') eq 'add';
+    my $subact = $ARGV[0] // '';
+    if ($subact eq 'exclude' || $subact eq 'include') {
+        shift @ARGV;
+        stage_gates_write();
+        my (@want, $reason, $have_reason);
+        ($reason, $have_reason) = ('', 0);
+        while (@ARGV) {
+            my $a = shift @ARGV;
+            my $v;
+            if ($a eq '--peer' || $a eq '--reason') {
+                usage_die("$a needs a value\n") unless @ARGV;
+                $v = shift @ARGV;
+            }
+            elsif ($a =~ /\A(--peer|--reason)=(.*)\z/s) {
+                ($a, $v) = ($1, $2);
+            }
+            else {
+                usage_die("unknown option: $a\n");
+            }
+            if ($a eq '--peer') { push @want, $v; }
+            else { usage_die("$a given more than once\n") if $have_reason; $reason = $v; $have_reason = 1; }
+        }
+        usage_die('peer exclude/include 要给 --peer <p01 或 id 或 slug>\n') unless @want;
+        usage_die("peer exclude 要给 --reason \"<口径不可比原因>\"\n")
+            if $subact eq 'exclude' && !$have_reason;
+        refuse('排除原因带制表符或换行，拒绝登记') if has_break($reason);
+        refuse('peer exclude 的 --reason 不能为空') if $subact eq 'exclude' && $reason eq '';
+        my @all = peers_rows($run);
+        my @pids;
+        for my $w (@want) {
+            my ($hit) = grep { ($_->[0] // '') eq $w } @all;
+            ($hit) = grep { ($_->[1] // '') eq $w } @all unless $hit;
+            ($hit) = grep { ($_->[2] // '') eq $w } @all unless $hit;
+            refuse("未找到已登记的同业：$w（用 p01 编号、CoinGecko id 或协议标识，先 peer $run_id add 登记）") unless $hit;
+            my $pid = $hit->[0];
+            push @pids, $pid unless grep { $_ eq $pid } @pids;
+        }
+        my $fm = fact_map();
+        my @rows;
+        for my $pid (@pids) {
+            if ($subact eq 'exclude') {
+                push @rows, ["peer_excluded_$pid", '1', '-', '测算', '-', $NOW, $NOW, "exclude_reason=$reason"];
+            }
+            else {
+                my $r = $reason eq '' ? '恢复纳入倍数样本' : $reason;
+                push @rows, ["peer_excluded_$pid", '0', '-', '测算', '-', $NOW, $NOW, "include_reason=$r"];
+            }
+        }
+        facts_upsert($run, @rows);
+        reseal($run);
+        for my $pid (@pids) {
+            if ($subact eq 'exclude') {
+                print "$pid 已标为口径排除（未入倍数样本）：$reason\n";
+            }
+            else {
+                print "$pid 已恢复纳入倍数样本\n";
+            }
+        }
+        print "下一步: bash scripts/crypto_research_ctl.sh valuation $run_id（重算后估值账本才会与样本一致）\n";
+        exit 0;
+    }
+    usage_die() unless $subact eq 'add';
     shift @ARGV;
     stage_gates_write();
     # one group is --coingecko <id> --llama <slug> --basis "<basis>" [--paprika <id>]; a single group keeps
@@ -284,10 +354,17 @@ if ($action eq 'peer') {
     if ($f->{class} eq 'ok') {
         my @docs = ref($f->{doc}) eq 'ARRAY' ? @{ $f->{doc} } : ();
         my %by_id = map { (($_->{id} // '') => $_) } grep { ref($_) eq 'HASH' } @docs;
+        my @missing_cg = grep { !exists $by_id{$_} } @cgs;
+        if (@missing_cg == 1) {
+            gate_fail("CoinGecko 的 /coins/markets 里没有这个 id：$missing_cg[0]（检索范围内未发现），不登记、不入账；"
+                    . "换一个 --coingecko <id> 重试");
+        }
+        elsif (@missing_cg) { # name every bad id at once so the caller does not retry one id at a time
+            gate_fail("CoinGecko 的 /coins/markets 里没有这些 id（检索范围内未发现，整批不登记、不入账）："
+                    . join('、', @missing_cg) . '；删掉或换成正确 id 后整批重试，或逐个登记确认');
+        }
         for my $g (@groups) {
             my $obj = $by_id{ $g->{cg} };
-            gate_fail("CoinGecko 的 /coins/markets 里没有这个 id：$g->{cg}（检索范围内未发现），不登记、不入账；"
-                    . "换一个 --coingecko <id> 重试") unless $obj;
             push @mk, { mc => num_of($obj->{market_cap}), fd => num_of($obj->{fully_diluted_valuation}),
                         src => 'CoinGecko', ep => "/api/v3/coins/markets?vs_currency=usd&ids=$ids",
                         mc_note => "inputs: $murl", fd_note => "inputs: $murl",
@@ -353,6 +430,7 @@ if ($action eq 'peer') {
         }
         push @charts, \@pair;
     }
+    my @bad_slugs;
     for my $i (0 .. $#groups) {
         next if defined $tv[$i]->{value};
         my ($fees_ch, $rev_ch) = @{ $charts[$i] };
@@ -360,8 +438,14 @@ if ($action eq 'peer') {
         my $rev_ok  = ($rev_ch->{class} // '') eq 'ok' && $rev_ch->{vals} && @{ $rev_ch->{vals} };
         next if $fees_ok || $rev_ok;
         my $why = ($tv[$i]->{reason} // '') ne '' ? $tv[$i]->{reason} : '检索范围内未发现（TVL 响应不是数字）';
-        gate_fail("DefiLlama 协议标识无法确认：$groups[$i]->{slug}（TVL 非数字且费用/收入图皆空：$why），"
-                . "不登记、不入账；换一个 --llama <协议标识> 重试");
+        push @bad_slugs, "$groups[$i]->{slug}（TVL 非数字且费用/收入图皆空：$why）";
+    }
+    if (@bad_slugs == 1) {
+        gate_fail("DefiLlama 协议标识无法确认：$bad_slugs[0]，不登记、不入账；换一个 --llama <协议标识> 重试");
+    }
+    elsif (@bad_slugs) {
+        gate_fail('DefiLlama 协议标识无法确认（整批不登记、不入账）：' . join('；', @bad_slugs)
+                . '；把无法确认的 --llama <协议标识> 换掉后整批重试');
     }
 
     my @ids = peers_append($run, map { [$_->{cg}, $_->{slug}, $_->{basis}] } @groups);
@@ -462,6 +546,8 @@ if ($action eq 'scenario') {
     usage_die("中性情景的两个比例都要是 1\n") if $name eq 'base' && (num_of($rev) != 1 || num_of($mult) != 1);
     usage_die("情景要引用事实或主张：给 --facts、--claims 至少一个\n") if $flist eq '' && $clist eq '';
     refuse('缺经营假设，或假设带制表符/换行，拒绝登记') if $text eq '' || has_break($text);
+    # drivers often repeat the grade tag in --text ("bear：..."); the row already prefixes "$name："
+    while ($text =~ /\A\Q$name\E(?::|\xEF\xBC\x9A)\s*(.+)\z/s) { $text = $1 }
     refuse('引用清单带制表符/换行，拒绝登记') if has_break($flist) || has_break($clist);
     my %facts = map { $_->[0] => 1 } facts_rows($run);
     my %claims = map { $_->[0] => 1 } claims_rows($run);
@@ -662,6 +748,7 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     # each peer's multiples
     for my $p (@peers) {
         my $id = $p->[0];
+        my $excl_why = peer_excluded_reason($fm, $id);
         for my $k (@MKEYS) {
             my ($v, $why) = mult_of($fm, $id, $k, $days);
             my $d = $MDEF{ $k };
@@ -670,6 +757,7 @@ sub compute { # -> everything one calc pass books and the gate re-derives
             if (defined $v) {
                 my $note = "inputs: ${id}_$d->[0],${id}_$d->[1]；口径: $koujing";
                 $note .= '；序列陈旧，未进中位' if $stale;
+                $note .= "；口径排除，未进中位（$excl_why）" if $excl_why ne '';
                 push @rows, ["${id}_mult_$k", fmt($v), '倍', '测算', '-', $NOW, $NOW, $note];
             }
             else {
@@ -681,22 +769,26 @@ sub compute { # -> everything one calc pass books and the gate re-derives
 
     # the peer medians with the modified z score (0.6745 × (x − median) ÷ MAD, |z| > 3.5 flags);
     # fewer than three values or a MAD of zero flags nobody. Stale flow series (as_of too old vs subject)
-    # stay out of the median — they may still have a per-peer mult row for disclosure.
-    my %med; my %sample; my %outliers; my %stale;
+    # and peers excluded via peer exclude stay out of the median — they keep per-peer rows for disclosure.
+    my %med; my %sample; my %outliers; my %stale; my %excluded;
     for my $k (@MKEYS) {
-        my (@v, @have, @stale_ids, @miss_why);
+        my (@v, @have, @stale_ids, @excl_ids, @miss_why);
         my $d = $MDEF{ $k };
         for my $p (@peers) {
-            my ($pv, $pwhy) = mult_of($fm, $p->[0], $k, $days);
+            my $pid = $p->[0];
+            my $excl_why = peer_excluded_reason($fm, $pid);
+            if ($excl_why ne '') { push @excl_ids, $pid; next }
+            my ($pv, $pwhy) = mult_of($fm, $pid, $k, $days);
             if (!defined $pv) { push @miss_why, $pwhy // ''; next }
-            if (peer_metric_stale_p($fm, $p->[0], $d->[1])) {
-                push @stale_ids, $p->[0];
+            if (peer_metric_stale_p($fm, $pid, $d->[1])) {
+                push @stale_ids, $pid;
                 next;
             }
             push @v, $pv;
-            push @have, $p->[0];
+            push @have, $pid;
         }
         $stale{ $k } = @stale_ids ? join(',', @stale_ids) : '';
+        $excluded{ $k } = @excl_ids ? join(',', @excl_ids) : '';
         $sample{ $k } = scalar @v;
         $med{ $k } = @v ? median(@v) : undef;
         my @out;
@@ -713,6 +805,7 @@ sub compute { # -> everything one calc pass books and the gate re-derives
                      . "；同业 $sample{$k} 个（" . join(',', @have) . "）"
                      . "；离群: $outliers{$k}";
             $note .= "；剔除陈旧: $stale{$k}" if $stale{$k} ne '';
+            $note .= "；排除未入样: $excluded{$k}" if $excluded{$k} ne '';
             push @rows, ["peer_median_mult_$k", fmt($med{ $k }), '倍', '测算', '-', $NOW, $NOW, $note];
         }
         else {
@@ -721,6 +814,7 @@ sub compute { # -> everything one calc pass books and the gate re-derives
             my $cls = $not_found_only ? '检索范围内未发现' : '源不可用';
             my $why = "${cls}（没有同业有这一项）";
             $why = "源不可用（同业均陈旧或缺失；剔除陈旧: $stale{$k}）" if $stale{$k} ne '';
+            $why = "源不可用（同业均排除未入样或缺失；排除未入样: $excluded{$k}）" if $excluded{$k} ne '';
             push @rows, ["peer_median_mult_$k", 'n.d.', '倍', '测算', '-', $NOW, $NOW, $why];
         }
     }
@@ -745,6 +839,7 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     my @stale_flow;
     for my $p (@peers) {
         my $id = $p->[0];
+        next if peer_excluded_reason($fm, $id) ne '';
         my ($fv) = mult_of($fm, $id, 'fees', $days);
         my ($rv) = mult_of($fm, $id, 'revenue', $days);
         my $fees_ok = defined $fv && !peer_metric_stale_p($fm, $id, $MDEF{fees}[1]);
@@ -943,9 +1038,14 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     my $needs_ruling = defined $tp1 && defined $tp2 && defined $div && $div > 20
         && !$ruling;
 
+    my %peer_excluded;
+    for my $p (@peers) {
+        my $r = peer_excluded_reason($fm, $p->[0]);
+        $peer_excluded{ $p->[0] } = $r if $r ne '';
+    }
     return {
         rows => \@rows, mult => \%mult, med => \%med, sample => \%sample, outliers => \%outliers,
-        stale => \%stale, stale_flow => \@stale_flow,
+        stale => \%stale, stale_flow => \@stale_flow, excluded => \%excluded, peer_excluded => \%peer_excluded,
         tp1 => $tp1, tp1f => $tp1f, tp2 => $tp2, target => $target, marker => $marker,
         div => $div, selected => $selected, days => $days, tpscen => \%tpscen, up => $up, band => $band, content => $content,
         miss_ass => \@miss_ass, miss_scen => \@miss_scen, miss_sp => \@miss_sp,
@@ -961,8 +1061,8 @@ sub compute { # -> everything one calc pass books and the gate re-derives
 # formulas stay; suppress only compare TP rows — medians remain for audit.
 my $COMPARE_MEDIAN_RATIO_MAX = 5;
 
-sub compare_median_unsuitable_reason { # <cmp_w> <\%ref> <\%cmp> -> reason or ''
-    my ($cmp_w, $ref, $cmp) = @_;
+sub median_deviation_detail { # <\%ref> <\%cmp> -> '费用中位 B× / A× ≈ r[；收入中位 ...]' or ''
+    my ($ref, $cmp) = @_;
     my @bits;
     for my $leg (qw(fees revenue)) {
         my $a = $ref->{$leg}; my $b = $cmp->{$leg};
@@ -972,9 +1072,44 @@ sub compare_median_unsuitable_reason { # <cmp_w> <\%ref> <\%cmp> -> reason or ''
         push @bits, sprintf('%s中位 %s× / %s× ≈ %.1f',
             ($leg eq 'fees' ? '费用' : '收入'), fmt($b), fmt($a), $ratio);
     }
-    return '' unless @bits;
-    return "不宜解读：短窗同业倍数相对 365d 偏离过大（$cmp_w：" . join('；', @bits)
-        . "；阈值 >${COMPARE_MEDIAN_RATIO_MAX}×）";
+    return join('；', @bits);
+}
+
+sub compare_median_unsuitable_reason { # <cmp_w> <\%ref> <\%cmp> -> reason or ''
+    my ($cmp_w, $ref, $cmp) = @_;
+    my $detail = median_deviation_detail($ref, $cmp);
+    return '' if $detail eq '';
+    return "不宜解读：短窗同业倍数相对 365d 偏离过大（$cmp_w：$detail；阈值 >${COMPARE_MEDIAN_RATIO_MAX}×）";
+}
+
+# Primary-window deviation policy (user decision): a short primary deviating >5x (or <1/5x) from the
+# 365d peer medians is hard-suppressed to n.d. only when the 365d anchor itself has >=2 usable peers.
+# With a thin 365d anchor (n<2, the only way a short window is normally booked) we do not kill the target
+# price on a one-peer yardstick: keep numbers but book a mandatory BRIEF warning (`warn`).
+sub primary_deviation_action { # <window> <n365> <detail> -> none|warn|nd
+    my ($window, $n365, $detail) = @_;
+    return 'none' if !defined $detail || $detail eq '' || $window eq '365d';
+    return ($n365 // 0) >= 2 ? 'nd' : 'warn';
+}
+
+sub apply_primary_deviation_nd { # <compute hash> <why> -> clears TP/scenario/upside in place
+    my ($c, $why) = @_;
+    for my $r (@{ $c->{rows} }) {
+        if ($r->[0] eq 'tp_selected_method') {
+            $r->[1] = 'n.d.';
+            $r->[7] = '源不可用（没有可采用的目标价）';
+        }
+        elsif ($r->[0] =~ /\A(?:tp_method1|tp_method1_fdv|tp_method2|tp_target|tp_divergence|tp_bear|tp_base|tp_bull|upside_base)\z/) {
+            $r->[1] = 'n.d.';
+            $r->[7] = $why;
+        }
+    }
+    $c->{tp1} = undef; $c->{tp1f} = undef; $c->{tp2} = undef; $c->{target} = undef;
+    $c->{marker} = undef; $c->{selected} = undef; $c->{div} = undef; $c->{up} = undef;
+    $c->{tpscen} = { bear => undef, base => undef, bull => undef };
+    $c->{band} = '无法评级（两法都没有结果）';
+    $c->{content} = '无法评级（两法都没有结果）';
+    $c->{needs_ruling} = 0;
 }
 
 sub compute_with_comparison {
@@ -1029,6 +1164,27 @@ sub compute_with_comparison {
                 $r->[7] = $why;
             }
         }
+    }
+    # primary window deviation vs the 365d medians: never silently exempt a short main window.
+    my $n365_ref = $ref_side ? ($ref_side->{peer_flow_n} // 0) : 0;
+    my $main_detail = '';
+    if ($window ne '365d' && (defined $ref_med{fees} || defined $ref_med{revenue})
+        && ($c->{peer_flow_n} // 0) >= 2) {
+        $main_detail = median_deviation_detail(\%ref_med, { fees => $c->{med}{fees}, revenue => $c->{med}{revenue} });
+    }
+    my $pact = primary_deviation_action($window, $n365_ref, $main_detail);
+    if ($pact eq 'nd') {
+        my $why = "源不可用（主窗 $window 同业倍数偏离结构窗过大：$main_detail；阈值 >${COMPARE_MEDIAN_RATIO_MAX}×）";
+        apply_primary_deviation_nd($c, $why);
+        push @{ $c->{rows} }, ['valuation_primary_deviation', 'n.d.', '-', '测算', '-', $NOW, $NOW, $why];
+    }
+    elsif ($pact eq 'warn') {
+        push @{ $c->{rows} }, ['valuation_primary_deviation', 'warn', '-', '测算', '-', $NOW, $NOW,
+            "短窗 $window 同业倍数相对 365d 偏离过大：$main_detail（阈值 >${COMPARE_MEDIAN_RATIO_MAX}×）；"
+            . "365d 结构锚有效同业 n=$n365_ref<2，不作硬 n.d.，目标价与评级不宜作强结论"];
+    }
+    else {
+        push @{ $c->{rows} }, ['valuation_primary_deviation', '-', '-', '测算', '-', $NOW, $NOW, '无短窗主窗偏离异常'];
     }
     return $c;
 }
@@ -1262,6 +1418,7 @@ if ($action eq 'gate') {
                 my $label = $kind eq 'fees' ? '费用' : '收入';
                 for my $p (peers_rows($run)) {
                     my $id = $p->[0];
+                    next if (($c->{peer_excluded}{$id} // '') ne ''); # explicitly excluded peers never gate
                     my $pv = $peer_mult{"$id\t$kind"};
                     next unless defined $pv;
                     if ($kind eq 'fees' && $pv > $PEER_FEE_MULT_ABS_MAX) {
@@ -1337,6 +1494,10 @@ if ($action eq 'gate') {
     }
     if ($c->{forced_reason} && $c->{forced_reason} ne '') {
         push @notes, $c->{forced_reason};
+    }
+    if (keys %{ $c->{peer_excluded} }) {
+        push @notes, '同业口径排除未入倍数样本：'
+            . join('；', map { "$_（$c->{peer_excluded}{$_}）" } sort keys %{ $c->{peer_excluded} });
     }
     my @stale_ids;
     for my $k (qw(fees revenue)) {

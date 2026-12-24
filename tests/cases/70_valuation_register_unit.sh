@@ -538,3 +538,75 @@ cr_rc "a peer whose charts are 404 still registers on its TVL" 0
 cr_eq "a 404 (not_found) chart is requested once per dataType, never retried" "2" \
     "$(grep -c 'summary/fees/peer-a' "$f_log4" || true)"
 
+# ---- peer exclude / include and scenario prefix de-duplication
+# peer exclude writes a facts.tsv marker row peer_excluded_<pid> (value 1 excluded, 0 included) so the
+# exclusion itself is inside the sealed ledger; peers.tsv stays four columns.
+cr_run bash "$ctl" init "估值登记单测：peer exclude 闸门前" --asset HYPE
+early_id="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+cr_run bash "$ctl" peer "$early_id" exclude --peer p01 --reason "测试"
+cr_rc "peer exclude before thesis done exits 3" 3
+
+seed "估值登记单测：peer exclude 与情景前缀" "the peer-exclude run's "
+export STUB_PEER_MARKETS="$tmp/markets.json" STUB_PEER_TVL=250 STUB_PEER_TVL_B=250 STUB_PEER_CHART="$tmp/chart.json"
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama peer-a --basis "算力毛费"
+cr_rc "exclude fixture peer 1 registers" 0
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerb --llama peer-b --basis "推理消费"
+cr_rc "exclude fixture peer 2 registers" 0
+
+b4="$(cat "$RUN_DIR/facts.tsv"; cat "$RUN_DIR/seal")"
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01
+cr_rc "peer exclude without --reason is a usage error" 2
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason ""
+cr_rc "peer exclude with an empty reason is refused" 1
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer no-such-peer --reason "不存在"
+cr_rc "peer exclude for an unregistered peer is refused" 1
+cr_eq "refused peer exclude wrote nothing" "$b4" "$(cat "$RUN_DIR/facts.tsv"; cat "$RUN_DIR/seal")"
+
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p02 --reason "同业费用含节点分账毛额，主体为净回购销毁，口径不可比"
+cr_rc "peer exclude exits 0" 0
+cr_has "peer_excluded_p02 row booked with value 1" "$RUN_DIR/facts.tsv" '^peer_excluded_p02\t1\t'
+cr_has "peer_excluded_p02 note keeps the verbatim reason" "$RUN_DIR/facts.tsv" '口径不可比'
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer peer-b --reason "同业费用含节点分账毛额，主体为净回购销毁，口径不可比"
+cr_rc "repeating peer exclude by coingecko id is idempotent and exits 0" 0
+cr_eq "idempotent peer exclude leaves one marker row" "1" \
+    "$(grep -c '^peer_excluded_p02	' "$RUN_DIR/facts.tsv" || true)"
+cr_eq "seal still verifies after peer exclude" "ok" \
+    "$(perl -I"$CR_ROOT/scripts/ledger" -MLedger -e 'print Ledger::seal_status($ARGV[0])' "$RUN_DIR")"
+cr_eq "peers.tsv still has four columns" "4" \
+    "$(awk -F'\t' 'NR==1 { print NF }' "$RUN_DIR/peers.tsv")"
+
+cr_run bash "$ctl" peer "$RUN_ID" include --peer p02
+cr_rc "peer include exits 0" 0
+cr_has "peer include flips marker value to 0" "$RUN_DIR/facts.tsv" '^peer_excluded_p02\t0\t'
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p02 --reason "同业费用含节点分账毛额，主体为净回购销毁，口径不可比"
+cr_rc "re-exclude for valuation effect" 0
+
+cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "bear：自带中文冒号前缀的假设" --revenue 0.8 --multiple 0.8 --facts market_cap
+cr_rc "scenario with repeated bear prefix exits 0" 0
+cr_eq "ledger stores one bear： prefix, not bear：bear：" "bear：自带中文冒号前缀的假设" \
+    "$(awk -F'\t' '$2=="scenario" && $3=="-" && $12=="-" { print $4; exit }' "$RUN_DIR/judgments.tsv")"
+cr_run bash "$ctl" scenario "$RUN_ID" add --name bull --text "bull: 自带英文冒号前缀的假设" --revenue 1.2 --multiple 1.2 --facts market_cap
+cr_rc "scenario with bull: prefix exits 0" 0
+cr_has "ASCII colon prefix stripped and normalized to one fullwidth prefix" "$RUN_DIR/judgments.tsv" \
+    'scenario\t-\tbull：自带英文冒号前缀的假设\t'
+
+# a batch missing two CoinGecko ids names BOTH ids in one refusal; a batch with two unconfirmed
+# llama slugs names BOTH slugs — the caller does not have to retry one id at a time.
+export STUB_PEER_MARKETS="$tmp/markets4.json"
+b4="$(cat "$RUN_DIR/peers.tsv"; cat "$RUN_DIR/facts.tsv"; cat "$RUN_DIR/seal")"
+cr_run bash "$ctl" peer "$RUN_ID" add \
+    --coingecko peerc --llama peer-c --basis "有效的 c" \
+    --coingecko nosuch-alpha --llama nosuch-slug-a --basis "无效 a" \
+    --coingecko nosuch-beta --llama nosuch-slug-b --basis "无效 b"
+cr_rc "batch with two unknown CoinGecko ids exits 3" 3
+cr_out "batch refusal names the first missing CoinGecko id" 'nosuch-alpha'
+cr_out "batch refusal names the second missing CoinGecko id" 'nosuch-beta'
+
+STUB_PEER_NO_CHARTS=1 cr_run bash "$ctl" peer "$RUN_ID" add \
+    --coingecko peerc --llama bad-slug-a --basis "无 TVL 与图 a" \
+    --coingecko peerd --llama bad-slug-b --basis "无 TVL 与图 b"
+cr_rc "batch with two unconfirmable slugs exits 3" 3
+cr_out "batch refusal names the first bad slug" 'bad-slug-a'
+cr_out "batch refusal names the second bad slug" 'bad-slug-b'
+cr_eq "failed batches left ledger and seal untouched" "$b4" "$(cat "$RUN_DIR/peers.tsv"; cat "$RUN_DIR/facts.tsv"; cat "$RUN_DIR/seal")"
+

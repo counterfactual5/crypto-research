@@ -28,6 +28,7 @@ usage: crypto_research_ctl.sh init "<问题>" --asset <ticker>
        crypto_research_ctl.sh signpost <运行编号> add (--thesis <t 编号> | --scenario <b 编号>) --observe "<观测量>" --threshold "<阈值>" --at "<时点>"
        crypto_research_ctl.sh catalyst <运行编号> add --date <YYYY-MM-DD> --source "<URL 或文档名>" --text "<事件>" --impact <high|medium|low>
        crypto_research_ctl.sh peer <运行编号> add --coingecko <id> --llama <协议标识> --basis "<依据>" [--paprika <CoinPaprika id>]   (the three options repeat, in that order, for several peers)
+       crypto_research_ctl.sh peer <运行编号> exclude --peer <编号或id> --reason "<口径不可比原因>" | include --peer <编号或id> [--reason "<原因>"]
        crypto_research_ctl.sh assumption <运行编号> add --key <supply_12m|revenue_growth|holder_share|discount_rate> --value <数> --basis "<依据>" [--evidence <事实 key 或 c 编号>]
        crypto_research_ctl.sh scenario <运行编号> add --name <bear|base|bull> --text "<经营假设>" --revenue <比例> --multiple <比例> (--facts <事实 key,…> | --claims <c 编号,…>)
        crypto_research_ctl.sh ruling <运行编号> add --follow <1|2> --reason "<另一法为什么折价>"
@@ -447,6 +448,24 @@ case "$sub" in
                 exec bash "$here/scripts/thesis/thesis.sh" "$RUN_DIR" catalyst --date "$cdate" --source "$source" --text "$text" --impact "$impact" --progress "$progress" --evidence "$evidence" --observe "$observe" ;;
             peer)
                 action="${1:-}"; shift
+                if [[ "$action" == exclude || "$action" == include ]]; then
+                    p_args=() rsn="" have_rsn=0
+                    while [[ $# -gt 0 ]]; do
+                        case "$1" in
+                            --peer) [[ $# -ge 2 ]] || die_usage; p_args+=(--peer "$2"); shift 2 ;;
+                            --peer=*) p_args+=(--peer "${1#--peer=}"); shift ;;
+                            --reason) [[ $# -ge 2 ]] || die_usage; rsn="$2"; have_rsn=1; shift 2 ;;
+                            --reason=*) rsn="${1#--reason=}"; have_rsn=1; shift ;;
+                            *) die_usage ;;
+                        esac
+                    done
+                    [[ ${#p_args[@]} -gt 0 ]] || die_usage
+                    if [[ "$action" == exclude ]]; then [[ "$have_rsn" -eq 1 ]] || die_usage; fi
+                    if [[ "$have_rsn" -eq 1 ]]; then
+                        exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" peer "$action" "${p_args[@]}" --reason "$rsn"
+                    fi
+                    exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" peer "$action" "${p_args[@]}"
+                fi
                 [[ "$action" == add ]] || die_usage
                 # several peers in one command: --coingecko <id> --llama <协议标识> --basis "<依据>" repeated in
                 # that order, and one /coins/markets request carries every id. Pairing by position would

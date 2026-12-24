@@ -26,6 +26,8 @@
 
 没有表头，制表符分隔。时刻都是 `YYYY-MM-DDTHH:MM:SSZ`。`n.d.` 行的 value 写 `n.d.`，source 与 endpoint 写试过的来源与端点，理由在 note。测算行 source=`测算`、endpoint=`-`、note=`inputs:` 加用到的 key。
 
+`facts.tsv` 中由估值脚本维护、供报告核对的专用 key（不手改）：`peer_excluded_<pid>`（`peer exclude` 写 `1` 并在 note 记 `exclude_reason=<原因>`，`peer include` 写 `0`；被排除同业不进中位/市值加权/`peer_flow_n`/`--done` 极端检查，报告标「未入样」）与 `valuation_primary_deviation`（短窗主窗相对 365d 中位偏离 >5× 时：365d 有效同业 `n365>=2` 记 `n.d.` 并把目标价与评级改为 `n.d.`/无法评级；`n365<2` 记 `warn` 保留目标价但 BRIEF 强制披露「不宜作强结论」；无偏离记 `-`）。
+
 ## judgments.tsv 的行形
 
 按类型分配号：论点 `t`、路标 `s`、催化 `e`、假设 `a`、情景 `b`、裁定 `r`、评级 `v`、执行卡 `x`，各记各的两位序列。除编号与类型外的十二列：
