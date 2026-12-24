@@ -276,19 +276,23 @@ sub peer_display_name { # peers.tsv CoinGecko id -> short uppercase label for ta
     return uc($s);
 }
 
-sub peer_cap_weighted_mult { # <fees|revenue|tvl> -> weighted multiple or undef (display-only)
+sub peer_aggregate_mult { # <fees|revenue|tvl> -> aggregate sum(mcap)/sum(denominator) over valid peers
+    # Each peer with valid mcap and multiple m has leg denominator mcap/m (annual flow or TVL). Dividing
+    # summed mcap by summed denominators over the SAME peer set gives the group aggregate multiple for
+    # that leg without touching window-specific flow keys. A mcap-weighted mean of multiples (old formula)
+    # instead weights by mcap twice and pushed 市值加权 above peers just because one giant had a huge P/S.
     my ($leg) = @_;
-    my ($wsum, $mcsum) = (0, 0);
+    my ($mcsum, $dsum) = (0, 0);
     for my $p (peers_rows($run)) {
         my $pid = $p->[0];
         my $mc = num_of(($FACT{"${pid}_market_cap"} // [])->[1]);
         my $m  = num_of(($FACT{"${pid}_mult_$leg"} // [])->[1]);
         next unless defined $mc && $mc > 0 && defined $m && $m > 0;
-        $wsum += $m * $mc;
         $mcsum += $mc;
+        $dsum += $mc / $m;
     }
-    return undef unless $mcsum > 0;
-    return $wsum / $mcsum;
+    return undef unless $mcsum > 0 && $dsum > 0;
+    return $mcsum / $dsum;
 }
 
 sub leg_peer_n { # <fees|revenue|tvl> -> peers behind peer_median_mult_<leg> (its note's peer list; else non-n.d. non-stale rows)
@@ -367,9 +371,9 @@ sub peer_comps_table { # subject + peers + median (with leg sample counts) + cap
             brief_leg_median('revenue'),
             brief_leg_median('tvl'),
         ];
-        my $wf = peer_cap_weighted_mult('fees');
-        my $wr = peer_cap_weighted_mult('revenue');
-        my $wt = peer_cap_weighted_mult('tvl');
+        my $wf = peer_aggregate_mult('fees');
+        my $wr = peer_aggregate_mult('revenue');
+        my $wt = peer_aggregate_mult('tvl');
         push @rows, [
             '市值加权',
             '—',
@@ -391,7 +395,7 @@ sub peer_comps_brief_section { # BRIEF ## 同业对照
         push @out,
             "- 对照集：$names（$n 家，按短名单登记，非市值榜）。",
             "- 口径：市值 ÷ 近一年费用 / 收入 / TVL（主窗）。",
-            "- 主结论第一法用同业中位；市值加权仅对照（样本少时中位更稳，加权易被大体量同业牵走）。";
+            "- 主结论第一法用同业中位；市值加权是同组有效同业「市值合计 ÷ 分母合计」的整体倍数对照（分子分母同一组有效同业，非各倍数的加权平均）。";
         push @out, "- 样本偏少（n=$n）：以个股倍数为主，聚合行只作摘要。" if $n < 5;
     }
     else {
@@ -1187,7 +1191,9 @@ sub multi_horizon_lines { # ch1 block after the rating table: default labeled + 
     return (
         $def_line,
         $main,
+        '',
         multi_horizon_table(),
+        '',
         "主结论跟默认窗 $def；表内其它窗口只作对照（窗口为业绩统计口径，非持有期），不作主结论。",
     );
 }
@@ -1210,6 +1216,24 @@ sub plain_fact_disp { # <fact key> <money|pct> -> plain_money / plain_pct displa
     return ($kind eq 'money' ? plain_money($r) : plain_pct($r)) // 'n.d.';
 }
 
+sub brief_why_rows { # the <=3 non-withdrawn thesis rows printed under BRIEF ## 为何如此
+    my @rows = grep { ($_->[1] // '') eq 'thesis' && ($_->[11] // '') !~ /\A已撤回（/ } judgments_rows($run);
+    return @rows > 3 ? @rows[0 .. 2] : @rows;
+}
+
+sub thesis_unverified_claims { # claim ids cited by brief_why_rows still marked 未核验 (deduped, ordered)
+    my %seen;
+    my @out;
+    for my $t (brief_why_rows()) {
+        for my $tok (split /[\s,，;；]+/, ($t->[10] // '')) {
+            next unless $tok =~ /\Ac[0-9]{2}\z/ && $CLAIM{$tok};
+            next if $seen{$tok}++;
+            push @out, $tok if ($CLAIM{$tok}->[5] // '') eq '未核验';
+        }
+    }
+    return @out;
+}
+
 sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not process log
     my $as_of = scope_value('as_of') // '-';
     my $def = default_window();
@@ -1217,10 +1241,13 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
     my ($band, $tp, $up) = main_conclusion_fields();
     my $tv = state_get($run, 'thesis_verify');
     $tv = '未核验' unless defined $tv && $tv ne '';
-    my $nd = grep { ($_->[1] // '') eq 'n.d.' } facts_rows($run);
-    my @why = map { $_->[3] // '' }
-        grep { ($_->[1] // '') eq 'thesis' && ($_->[11] // '') !~ /\A已撤回（/ } judgments_rows($run);
-    @why = @why[0 .. 2] if @why > 3;
+    my ($nd_total, $nd_src, $nd_derived) = (0, 0, 0);
+    for my $f (facts_rows($run)) {
+        next unless ($f->[1] // '') eq 'n.d.';
+        $nd_total++;
+        if (($f->[3] // '') eq '测算') { $nd_derived++ } else { $nd_src++ }
+    }
+    my @why = map { $_->[3] // '' } brief_why_rows();
     my @sign;
     for my $t (grep { ($_->[1] // '') eq 'thesis' && ($_->[11] // '') !~ /\A已撤回（/ } judgments_rows($run)) {
         for my $s (current_of_type('signpost')) {
@@ -1240,6 +1267,9 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
     my @must = ("核验：$tv");
     push @must, $NON_INDEP_LINE if $tv =~ /\A源不可用/ || $tv eq 'ok（非独立）';
     push @must, verify_dispute_bullets();
+    my @unv_claims = thesis_unverified_claims();
+    push @must, '「为何如此」引用主张中 ' . scalar(@unv_claims) . ' 条未独立核验：'
+        . join('、', @unv_claims) . '（未过反驳核验，明细见 REPORT 第 3 章）' if @unv_claims;
     push @must, $forced if $forced ne '';
     push @must, unsuitable_compare_bullets();
     {
@@ -1251,7 +1281,9 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
         my $sn = structure_peer_flow_n();
         push @must, "结构窗单同业情景（365d 有效同业 n=$sn）：不作实绩并列" if defined $sn && $sn < 2;
     }
-    push @must, '缺数或源不可用的事实 ' . ($nd + 0) . ' 项';
+    my $nd_line = '缺数或源不可用的事实 ' . $nd_total . ' 项';
+    $nd_line .= "（其中直接取数 $nd_src 项、派生测算 $nd_derived 项）" if $nd_derived > 0 && $nd_src > 0;
+    push @must, $nd_line;
     push @must, emotion_coverage_sentence();
     # 证伪条件 = what would withdraw the main rating — not “continue watching the risk thesis”
     my $falsify_intro = "- 以下门槛若触及，当前主结论（$band）不再成立：";
@@ -1355,6 +1387,12 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
         my @disp = verify_dispute_bullets();
         if (@disp && index($content, '核验争议') < 0) {
             push @out, 'BRIEF 未披露核验争议票';
+        }
+    }
+    {
+        my @unv = thesis_unverified_claims();
+        if (@unv && index($content, '未独立核验：' . join('、', @unv)) < 0) {
+            push @out, 'BRIEF 未披露「为何如此」论点引用了未核验主张';
         }
     }
     {

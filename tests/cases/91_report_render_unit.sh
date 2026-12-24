@@ -123,6 +123,8 @@ chap_has "a rating renders its short 内容" 1 '买入（目标空间 20%）'
 chap_has "ch1 carries the band legend as its own row" 1 '评级口径'
 chap_has "ch1 labels the default valuation window" 1 '默认窗口：365d'
 chap_has "ch1 carries the multi-horizon table header" 1 '\| 对照项 \| 业绩窗口 \| 目标价 \| 较现价 \| 评级 \|'
+cr_eq "REPORT ch1 horizon table has blank lines before and after (not glued to text)" "1" \
+    "$(chap "$RUN_DIR/REPORT.md" 1 | awk 'BEGIN{p=0;q=0} /^$/{b=1; next} /^\| 对照项 \| 业绩窗口 \|/{if(b) p=1} /^主结论跟默认窗/{if(b) q=1} {b=0} END{print (p&&q)?"1":"0"}')"
 chap_has "ch1 short row uses compare_30d method1 against spot" 1 '\| 短期 \| 30d 年化 \| 54\.00 美元 \| -1\.82% \| 中性 \|'
 chap_has "ch1 medium row uses compare_90d method1 against spot" 1 '\| 中期 \| 90d 年化 \| 60\.00 美元 \| 9\.09% \| 增持 \|'
 chap_has "ch1 structure row follows the default window" 1 '\| 结构 \| 365d 实绩 \| 66\.00 美元 \| 20\.00% \| 买入 \|'
@@ -280,6 +282,19 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
         ["render-network-bme", "render-network-bme", "RENDER 燃烧结算；Fees 由燃烧额反推毛支出（中置信度）"],
         ["morpheusai", "morpheusai", "费用腿记 stETH 存款收益而非推理扣费（低置信度）"]);
     facts_upsert($run,
+        # hand-picked mcap / multiples: implied denominators are clean integers (fees: 10,10,10; rev: 5,5,16;
+        # tvl: only p01=50). Aggregate fees = 700/30 = 23.33 -> 23.3 (NOT multiple-weighted 21000/700 = 30.0);
+        # aggregate rev = 700/26 = 26.92 -> 26.9; aggregate tvl = 100/50 = 2.0 (p01 mcap only in both sums).
+        ["p01_market_cap", 100, "USD", "CoinGecko", "-", $TS, $TS, ""],
+        ["p02_market_cap", 200, "USD", "CoinGecko", "-", $TS, $TS, ""],
+        ["p03_market_cap", 400, "USD", "CoinGecko", "-", $TS, $TS, ""],
+        ["p01_mult_fees", 10, "倍", "测算", "-", $TS, $TS, ""],
+        ["p02_mult_fees", 20, "倍", "测算", "-", $TS, $TS, ""],
+        ["p03_mult_fees", 40, "倍", "测算", "-", $TS, $TS, ""],
+        ["p01_mult_revenue", 20, "倍", "测算", "-", $TS, $TS, ""],
+        ["p02_mult_revenue", 40, "倍", "测算", "-", $TS, $TS, ""],
+        ["p03_mult_revenue", 25, "倍", "测算", "-", $TS, $TS, ""],
+        ["p01_mult_tvl", 2, "倍", "测算", "-", $TS, $TS, ""],
         ["peer_median_mult_fees", 45.3938, "倍", "测算", "-", $TS, $TS,
          "inputs: p01_mult_fees,p02_mult_fees,p03_mult_fees；同业 3 个（p01,p02,p03）；离群: 无"],
         ["peer_median_mult_revenue", 95.0923, "倍", "测算", "-", $TS, $TS,
@@ -294,6 +309,8 @@ cr_rc "peer-basis fixture renders" 0
 # expected cells from brief_mult (%.1f): 45.3938 -> 45.4, 95.0923 -> 95.1, 1.02 -> 1.0; n from each median's peer list (3, 2, 1)
 chap_has "chapter 5 median row carries each leg's sample count" 5 \
     '\| 同业中位 \| — \| 45\.4 倍（n=3） \| 95\.1 倍（n=2） \| 1\.0 倍（n=1） \|'
+chap_has "chapter 5 市值加权 row is aggregate sum(mcap)/sum(denominator), not weighted mean of multiples" 5 \
+    '\| 市值加权 \| — \| 23\.3 倍 \| 26\.9 倍 \| 2\.0 倍 \|'
 chap_has "chapter 5 prints p01 basis verbatim" 5 \
     '^- p01 AKASH-NETWORK basis：按量出售 GPU 算力租赁市场；Llama 费用记用户 lease 支出（低置信度）$'
 chap_has "chapter 5 prints p02 basis verbatim" 5 \

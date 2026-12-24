@@ -234,9 +234,18 @@ cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{
 # inject a known annual revenue base (10,000,000 USD/yr = 1000 万/年) so scenario implied revenue has an
 # independent hand-computed value: bear 0.8 -> 8,000,000 (800.00 万), base 1 -> 1000.00 万, bull 1.25 -> 1250.00 万
 perl -I"$CR_ROOT/scripts/ledger" -e '
-    use Ledger qw(facts_upsert reseal);
+    use Ledger qw(facts_upsert claims_append judgments_append reseal);
     my ($run) = @ARGV;
-    facts_upsert($run, ["revenue_1y", 10000000, "USD", "DefiLlama", "-", "2026-12-09T00:00:00Z", "2026-12-09T00:00:00Z", "fixture: annual revenue base"]);
+    my $TS = "2026-12-09T00:00:00Z";
+    facts_upsert($run,
+        ["revenue_1y", 10000000, "USD", "DefiLlama", "-", $TS, $TS, "fixture: annual revenue base"],
+        ["price_llama", "n.d.", "USD", "CoinGecko", "-", $TS, $TS, "源不可用（无响应）"],
+        ["mult_tvl", "n.d.", "倍", "测算", "-", $TS, $TS, "检索范围内未发现（TVL 缺失）"]);
+    claims_append($run, ["burn", "回购销毁改为固定比例承诺", "https://docs.example/burn", "-", "未核验"]);
+    my ($tid) = judgments_append($run,
+        ["thesis", "-", "论点二：销毁机制扩张", "-", "-", "-", "-", "-", "-", "c01;c02", "-", $TS]);
+    judgments_append($run,
+        ["signpost", $tid, "-", "年化销毁额", "超过 2000 万美元", "季度披露后", "-", "-", "-", $tid, "-", $TS]);
     reseal($run);
 ' "$RUN_DIR"
 cr_run bash "$ctl" report "$RUN_ID" --done
@@ -264,6 +273,15 @@ cr_has "BRIEF scenario bullet states the annual revenue base it scales" "$RUN_DI
 cr_has "BRIEF has 证伪条件" "$RUN_DIR/BRIEF.md" '## 证伪条件'
 cr_has "BRIEF 证伪 opens with withdraw-main-conclusion" "$RUN_DIR/BRIEF.md" '当前主结论.*不再成立'
 cr_has "BRIEF has 必须知道" "$RUN_DIR/BRIEF.md" '## 必须知道'
+cr_has "BRIEF 必须知道 names the unverified claim cited by 为何如此 (c02)" "$RUN_DIR/BRIEF.md" \
+    '未独立核验：c02'
+unv_line="$(grep '未独立核验：' "$RUN_DIR/BRIEF.md" || true)"
+cr_eq "unverified disclosure cites only unverified c02 and omits confirmed c01" "1" \
+    "$([[ "$unv_line" == *"未独立核验：c02"* && "$unv_line" != *"c01"* ]] && echo 1 || echo 0)"
+read -r nd_t nd_s nd_m <<< "$(awk -F'\t' '$2=="n.d."{t++; if($4=="测算")m++; else s++} END{print t+0, s+0, m+0}' "$RUN_DIR/facts.tsv")"
+read -r b_t b_s b_m <<< "$(sed -n 's/.*缺数或源不可用的事实 \([0-9][0-9]*\) 项（其中直接取数 \([0-9][0-9]*\) 项、派生测算 \([0-9][0-9]*\) 项）.*/\1 \2 \3/p' "$RUN_DIR/BRIEF.md")"
+cr_eq "BRIEF 缺数 line splits direct-source vs derived 测算 n.d. rows matching facts.tsv" \
+    "$nd_t $nd_s $nd_m" "${b_t:-missing} ${b_s:-missing} ${b_m:-missing}"
 cr_eq "BRIEF drops old 翻盘条件 heading" "0" "$(grep -c '## 翻盘条件' "$RUN_DIR/BRIEF.md" || true)"
 cr_has "BRIEF names the default-window main conclusion" "$RUN_DIR/BRIEF.md" '主结论（默认窗 365d'
 cr_has "BRIEF carries the multi-horizon table" "$RUN_DIR/BRIEF.md" '\| 对照项 \| 业绩窗口 \| 目标价 \| 较现价 \| 评级 \|'
