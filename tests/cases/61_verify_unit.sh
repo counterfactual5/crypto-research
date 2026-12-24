@@ -4,7 +4,9 @@
 # added after the verdict joining the ten-column shape, the 源不可用 forms (absent entry, refusing export,
 # crashing export) with the 未独立核验 flag they leave on every open claim and the install hint the absent
 # entry prints, the flag's removal once research answers afterwards, the 无已确认主张 exit 3, the
-# no-unverified-claims short circuit, and the gate under an ok verdict. Expected values are hand-copied
+# no-unverified-claims short circuit, and the gate under an ok verdict. Also: a non-empty export confirming
+# zero ledger claims is 核验未完成 (not ok) and names the still-unverified ledger ids; repeat verifies compute
+# independence and dispute summaries over all confirmed rows; reference docs state the verbatim-text rule. Expected values are hand-copied
 # from the fixture rows below. Offline: a temp research home, no fetches, no real research skill.
 ctl="$(cr_root)/scripts/crypto_research_ctl.sh"
 tmp="$(cr_tmp)"
@@ -243,3 +245,89 @@ cr_run bash "$ctl" verify "$RUN_ID"
 cr_rc "verify without any unverified claim exits 3" 3
 cr_eq "no claim means research is never called" "0" "$(grep -c . "$STUB_LOG")"
 cr_eq "nothing was written into state" "" "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
+
+# ---- ledger-matching invariants: a non-empty export confirming ZERO ledger claims is 核验未完成 (never a
+# vacuous ok), names the still-unverified ledger ids and keeps next/wave on verify; a repeat with zero NEW
+# matches recomputes verdict and disputes from all confirmed rows instead of an empty %updates. Expected
+# strings below are derived by hand from the fixture rows at the top of this file.
+
+# (1) zero matches against non-empty export-refs.tsv (none of its three texts appear in these two claims)
+export CRYPTO_RESEARCH_RESEARCH="bash $tmp/stub.sh" STUB_FIXTURE="$tmp/export-refs.tsv" STUB_VMODE=ok
+RUN_ID="$(new_run "核验单测 零匹配")"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "账本长段一：初始供应 100M 且年排放 14M" --source "https://docs.example/a"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic value_capture --text "账本长段二：回购规模由公司裁量" --source "https://docs.example/b"
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_rc "zero-match verify exits 0" 0
+cr_eq "zero-match verdict is 核验未完成 naming 0 条" "1" \
+    "$(awk -F'\t' '$1 == "thesis_verify" && $2 ~ /^核验未完成（.*0 条/ { n++ } END { print n + 0 }' "$home/$RUN_ID/state.tsv")"
+cr_eq "zero-match keeps disputes at dash" "-" \
+    "$(awk -F'\t' '$1 == "thesis_verify_disputes" { print $2 }' "$home/$RUN_ID/state.tsv")"
+cr_eq "zero-match leaves open claims 未核验 with no degrade flag" "未核验|-|未核验|-" \
+    "$(claim_col c01 6)|$(claim_col c01 10)|$(claim_col c02 6)|$(claim_col c02 10)"
+cr_out "zero-match names the still-unverified ledger ids" "^未核验账本主张（未匹配原文）：c01、c02\$"
+cr_out "zero-match prints NEXT verify for the main run id" "^NEXT: bash scripts/crypto_research_ctl.sh verify $RUN_ID\$"
+cr_run bash "$ctl" next "$RUN_ID"
+cr_out "zero-match next offers verify, not thesis --done" "^NEXT: bash scripts/crypto_research_ctl.sh verify $RUN_ID\$"
+cr_run bash "$ctl" wave "$RUN_ID"
+cr_out "zero-match wave stays on W_thesis_verify" '^READY: W_thesis_verify$'
+
+# (2) ok（非独立） on the board, then an unmatched claim is added and verify repeats with zero new matches:
+# %updates is empty, but the confirmed self claim still makes the verdict ok（非独立）
+RUN_ID="$(new_run "核验单测 重复自核")"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "HIP 是供应量有上限的标准" --source "https://docs.example/hip"
+export STUB_FIXTURE="$tmp/export-self.tsv"
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_eq "setup records ok（非独立） for the self claim" "ok（非独立）" \
+    "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic unlocks --text "账本里另一条未匹配的解锁句" --source "https://docs.example/c" --date 2027-03
+export STUB_FIXTURE="$tmp/export-refs.tsv"
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_rc "repeat with zero new matches exits 0" 0
+cr_eq "repeat with zero new matches keeps ok（非独立）" "ok（非独立）" \
+    "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
+cr_out "repeat lists only c02 among still-unverified ledger ids" "^未核验账本主张（未匹配原文）：c02\$"
+cr_no_out "repeat does not put confirmed c01 on the unverified line" "^未核验账本主张（未匹配原文）：.*c01"
+
+# (3) partial first match with disputes: ok stands despite open c03, and after adding c04 a zero-new-match
+# repeat keeps ok and keeps c02's thesis_verify_disputes summary rather than wiping it to `-`.
+# c02 text `OKX 称 97% 的手续费用于回购` is 18 characters (< 24), so no ellipsis is appended.
+RUN_ID="$(new_run "核验单测 重复争议")"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "HIP 是供应量有上限的标准" --source "https://docs.example/hip"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic value_capture --text "OKX 称 97% 的手续费用于回购" --source "https://docs.example/okx"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic unlocks --text "解锁四百万枚的账本独有表述" --source "https://docs.example/u" --date 2027-03
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_eq "partial match with two confirmed claims records ok" "ok" \
+    "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
+cr_eq "partial match books c02 dispute summary" "c02（OKX 称 97% 的手续费用于回购；争议:1refuted/2upheld）" \
+    "$(awk -F'\t' '$1 == "thesis_verify_disputes" { print $2 }' "$home/$RUN_ID/state.tsv")"
+cr_out "partial match lists still-unverified c03" "^未核验账本主张（未匹配原文）：c03\$"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic unlocks --text "第三条新增未匹配短句" --source "https://docs.example/u2" --date 2027-04
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_eq "zero-new-match repeat keeps ok (not 核验未完成)" "ok" \
+    "$(awk -F'\t' '$1 == "thesis_verify" { print $2 }' "$home/$RUN_ID/state.tsv")"
+cr_eq "zero-new-match repeat keeps the earlier dispute summary" "c02（OKX 称 97% 的手续费用于回购；争议:1refuted/2upheld）" \
+    "$(awk -F'\t' '$1 == "thesis_verify_disputes" { print $2 }' "$home/$RUN_ID/state.tsv")"
+cr_out "repeat lists both still-unverified ids c03、c04" "^未核验账本主张（未匹配原文）：c03、c04\$"
+cr_run bash "$ctl" next "$RUN_ID"
+cr_out "repeat with ok still offers the thesis gate on next" '^NEXT: bash scripts/crypto_research_ctl.sh thesis .* --done$'
+
+# ---- the rule docs pin the cause of zero-match imports: light claims copy the ledger's column 3 verbatim
+# (no scout paraphrase/translation as new light claims), claim add writes atomic claims with $ protected
+# by single quotes, and zero-match imports stay 核验未完成. Checked on tracked reference files only.
+printf '%s\n' "$(cat "$CR_ROOT/references/thesis.md")" > "$tmp/doc-thesis.md"
+printf '%s\n' "$(cat "$CR_ROOT/references/waves/W_thesis_verify.md")" > "$tmp/doc-wave.md"
+printf '%s\n' "$(cat "$CR_ROOT/references/fundamentals.md")" > "$tmp/doc-fund.md"
+cr_has "thesis.md requires verbatim ledger text in light claims" \
+    "$tmp/doc-thesis.md" '第 3 列.*逐字|逐字.*第 3 列'
+cr_has "thesis.md says zero-match non-empty export stays 核验未完成" \
+    "$tmp/doc-thesis.md" '0 条.*核验未完成|核验未完成.*0 条'
+cr_has "thesis.md warns $ in claim add --text needs single quotes" \
+    "$tmp/doc-thesis.md" '单引号'
+cr_has "wave W_thesis_verify requires verbatim ledger claim text" \
+    "$tmp/doc-wave.md" '逐字'
+cr_has "wave W_thesis_verify mentions the light central-claim budget" \
+    "$tmp/doc-wave.md" 'central.*6|6.*central'
+cr_has "fundamentals.md claim add asks for atomic claims with single-quoted $" \
+    "$tmp/doc-fund.md" '原子'
+cr_has "fundamentals.md claim add warns single quotes around text with $" \
+    "$tmp/doc-fund.md" '单引号'

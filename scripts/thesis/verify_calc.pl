@@ -4,13 +4,15 @@
 # imports the export: a claim whose text matches an exported row byte for byte becomes 已确认 with the
 # research reference, the quote check and independence kept as given, and a 标注 naming whatever is not
 # clean; the whole table is widened to the ten-column shape. The verdict lands in state.tsv as
-# thesis_verify: ok (every matched claim independence is attested), ok（非独立） (any matched claim is
-# not attested), 源不可用（…） (research absent, init or export failed — then the command still
-# exits 0) or 核验未完成（…） when export is empty after init (exit 0 with NEXT steps — not a
-# hard fail of the first verify). A repeat overwrites the previous verdict.
+# thesis_verify: ok (every confirmed claim in the ledger has independence attested), ok（非独立） (any
+# confirmed claim is not attested), 源不可用（…） (research absent, init or export failed — then the command
+# still exits 0) or 核验未完成（…） when export is empty after init or no ledger claim ends up 已确认
+# (exit 0 with NEXT steps — not a hard fail of the first verify). A repeat recomputes the verdict and
+# dispute summary over all confirmed ledger rows, never over this pass's new matches alone.
 # Exit: 0 ok / 源不可用 / 核验未完成 | 3 nothing to verify or thesis already done. One write, one reseal.
 use strict;
 use warnings;
+use Encode ();
 use Ledger qw(claims_rows claims_import_verify state_get state_set reseal);
 
 my $usage = "usage: verify_calc.pl <run dir>\n";
@@ -154,7 +156,6 @@ my $rid = ($export_rows[0][0] // '') =~ /\Ar[0-9a-z]+\z/ ? $export_rows[0][0] : 
 my %updates;
 my %reset; # an open claim research did not confirm goes back to dashes: a 未独立核验 flag left by an earlier
            # degrade must not outlive the verdict it belonged to
-my @dispute_summaries;
 for my $cr (@open_rows) {
     my ($m) = grep { ( $_->[7] // '' ) eq ( $cr->[2] // '' ) } @export_rows;
     if ($m) {
@@ -164,9 +165,6 @@ for my $cr (@open_rows) {
         my $dispute = $m->[9] // '';
         if ($dispute ne '' && $dispute ne '-' && $dispute =~ /争议/) {
             push @flag, "核验有争议票（$dispute）";
-            my $snip = $cr->[2] // '';
-            $snip = length($snip) > 24 ? substr($snip, 0, 24) . '…' : $snip;
-            push @dispute_summaries, ($cr->[0] // '') . "（$snip；$dispute）";
         }
         $updates{ $cr->[0] } = [
             '已确认',
@@ -188,12 +186,47 @@ my @unmatched = grep { !exists $known_texts{ $_->[7] // '' } } @export_rows;
 # ---------------------------------------------------------------- write once, reseal once
 
 claims_import_verify($run, %updates, %reset);
-# any matched claim whose independence is not attested makes the verdict non-independent; the thesis
-# gate still accepts it, but chapter 9 and BRIEF must disclose the self-check
+my @confirmed_after = grep { ( $_->[5] // '' ) eq '已确认' } claims_rows($run);
+# summaries and independence come from the persisted post-import table: a repeat that matches no NEW open
+# claim must neither flip ok（非独立） to ok nor wipe a dispute summary BRIEF has to surface
 my $all_attested = 1;
-for my $u (values %updates) {
-    $all_attested = 0 unless ($u->[3] // '') eq 'attested';
+my @dispute_summaries;
+for my $r (@confirmed_after) {
+    $all_attested = 0 unless ( $r->[8] // '' ) eq 'attested';
+    # the script runs in byte semantics: avoid negated CJK character classes, and cut the snippet on
+    # decoded characters so substr never splits a multi-byte glyph
+    if (( $r->[9] // '' ) =~ /核验有争议票（(.+?)）/) {
+        my $dispute = $1;
+        my $snip = Encode::decode( 'UTF-8', $r->[2] // '' );
+        $snip = substr( $snip, 0, 24 ) . '…' if length($snip) > 24;
+        $snip = Encode::encode( 'UTF-8', $snip );
+        push @dispute_summaries, ( $r->[0] // '' ) . "（$snip；$dispute）";
+    }
 }
+my %confirmed_id = map { ( $_->[0] // '' ) => 1 } @confirmed_after;
+my @still_open_ids = map { $_->[0] // '' } grep { !exists $confirmed_id{ $_->[0] // '' } } @open_rows;
+
+# no confirmed claim anywhere in the ledger: even with non-empty export rows (e.g. the light run verified
+# rewritten paraphrases instead of ledger claim texts) the verification is not done — next/wave key on
+# 核验未完成 to keep routing back to verify
+if (!@confirmed_after) {
+    my $main_id = ( $run =~ m{([^/]+)\z} )[0];
+    state_set($run, 'thesis_verify',
+              '核验未完成（导出非空但 0 条主张与账本原文匹配：轻档须逐字登记账本 claims.tsv 第 3 列原文）');
+    state_set($run, 'thesis_verify_disputes', '-');
+    reseal($run);
+
+    print "核验来源：research:$rid\n" if $rid ne '';
+    print "核验未完成：导出非空，但主账本没有任何一条主张被标为已确认\n";
+    print "未核验账本主张（未匹配原文）：" . join('、', @still_open_ids) . "\n";
+    for my $m (@unmatched) {
+        print "未匹配 research:" . ( $m->[0] // '' ) . '/' . ( $m->[1] // '' ) . '：账本里没有这条原文的主张' . "\n";
+    }
+    print "下一步：在轻档 research/ 里把上面主账本主张的第 3 列原文逐字登记为待核验主张（不要登记 scout 改写句或译文），完成检索、verify plan 与两票核验并 verify done 后重跑 verify\n";
+    print "NEXT: bash scripts/crypto_research_ctl.sh verify $main_id\n";
+    exit 0;
+}
+
 state_set($run, 'thesis_verify', $all_attested ? 'ok' : 'ok（非独立）');
 state_set($run, 'thesis_verify_disputes', @dispute_summaries ? join('；', @dispute_summaries) : '-');
 reseal($run);
@@ -204,6 +237,7 @@ for my $cr (@open_rows) {
     print "已确认 $cr->[0]：$u->[1]（引句核对 $u->[2]，独立性 $u->[3]，标注 $u->[4]）\n";
 }
 print "核验争议：" . join('；', @dispute_summaries) . "\n" if @dispute_summaries;
+print "未核验账本主张（未匹配原文）：" . join('、', @still_open_ids) . "\n" if @still_open_ids;
 for my $m (@unmatched) {
     print "未匹配 research:" . ( $m->[0] // '' ) . '/' . ( $m->[1] // '' ) . '：账本里没有这条原文的主张' . "\n";
 }
