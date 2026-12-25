@@ -74,6 +74,9 @@ if [[ "$host" == api.llama.fi ]]; then
             if [[ "${STUB_PEER_NO_CHARTS:-}" == 1 || "$path" == *nosuch* ]]; then
                 printf '%s\n' 404; printf '%s' '{"error":"no chart"}' > "$out"; exit 0
             fi
+            if [[ "${STUB_PEER_NO_HR:-}" == 1 && "$q" == dataType=dailyHoldersRevenue ]]; then
+                printf '%s\n' 404; printf '%s' '{"error":"no holders chart"}' > "$out"; exit 0
+            fi
             printf '%s\n' 200; cat "${STUB_PEER_CHART:-/dev/null}" > "$out" 2>/dev/null || exit 1; exit 0 ;;
     esac
 fi
@@ -562,7 +565,7 @@ f_log4="$tmp/retry_404_urls.log"
 STUB_PEER_LOG="$f_log4" STUB_PEER_NO_CHARTS=1 \
 cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama peer-a --basis "404 不重试"
 cr_rc "a peer whose charts are 404 still registers on its TVL" 0
-cr_eq "a 404 (not_found) chart is requested once per dataType, never retried" "2" \
+cr_eq "a 404 (not_found) chart is requested once per dataType, never retried (fees, revenue, holders_revenue = 3)" "3" \
     "$(grep -c 'summary/fees/peer-a' "$f_log4" || true)"
 
 # ---- peer exclude / include and scenario prefix de-duplication
@@ -662,3 +665,28 @@ cr_rc "assumption refuses an n.d. fact as --evidence" 1
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 105 --basis "按流通量与解锁表推算" --evidence circ_supply
 cr_rc "assumption accepts a valued --evidence fact" 0
 
+
+# ---- peer add also books holders_revenue (dailyHoldersRevenue) windows; 404 on holders chart never blocks registration
+hr_fcol() { awk -F'\t' -v k="$1" -v c="${2:-2}" '$1 == k { print $c; exit }' "$RUN_DIR/facts.tsv"; }
+
+export STUB_PEER_TVL=250 STUB_PEER_CHART="$tmp/chart.json"
+export STUB_PEER_NO_HR=""
+seed "同业持币人收入正常入账" "HR-ok " HR-ok
+export STUB_PEER_LOG="$tmp/hr_peer_log.txt"
+: > "$STUB_PEER_LOG"
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama peer-a --basis "按量推理计费，费用与持币人回购口径相近"
+cr_rc "peer add with holders_revenue chart exits 0" 0
+cr_eq "p01_holders_revenue_30d sums the dailyHoldersRevenue chart (30×2 = 60)" "60" "$(hr_fcol p01_holders_revenue_30d)"
+cr_eq "p01_holders_revenue_30d source is DefiLlama" "DefiLlama" "$(hr_fcol p01_holders_revenue_30d 4)"
+cr_eq "p01_holders_revenue_30d endpoint names dailyHoldersRevenue" "/summary/fees/peer-a?dataType=dailyHoldersRevenue" "$(hr_fcol p01_holders_revenue_30d 5)"
+cr_eq "peer add requested dailyHoldersRevenue chart once for the one peer" "1" "$(grep -c 'dataType=dailyHoldersRevenue' "$STUB_PEER_LOG")"
+
+export STUB_PEER_NO_HR=1
+seed "同业持币人收入图 404 容错" "HR-404 " HR-404
+cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peera --llama peer-a --basis "按量推理计费，费用与持币人回购口径相近"
+cr_rc "peer add still exits 0 when dailyHoldersRevenue chart returns 404" 0
+cr_eq "p01_fees_30d is still booked when holders chart 404s" "60" "$(hr_fcol p01_fees_30d)"
+cr_eq "p01_holders_revenue_30d is n.d. when holders chart 404s" "n.d." "$(hr_fcol p01_holders_revenue_30d)"
+cr_has "p01_holders_revenue_30d n.d. reason records not-found" "$RUN_DIR/facts.tsv" \
+    '^p01_holders_revenue_30d\tn\.d\..*检索范围内未发现'
+unset STUB_PEER_NO_HR STUB_PEER_LOG

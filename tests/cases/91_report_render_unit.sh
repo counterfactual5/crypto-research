@@ -302,7 +302,12 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
         ["peer_median_mult_revenue", 95.0923, "倍", "测算", "-", $TS, $TS,
          "inputs: p02_mult_revenue,p03_mult_revenue；同业 2 个（p02,p03）；离群: 无"],
         ["peer_median_mult_tvl", 1.02, "倍", "测算", "-", $TS, $TS,
-         "inputs: p03_mult_tvl；同业 1 个（p03）；离群: 无"]);
+         "inputs: p03_mult_tvl；同业 1 个（p03）；离群: 无"],
+        ["peer_median_mult_holders_revenue", 12.5, "倍", "测算", "-", $TS, $TS,
+         "inputs: p01_mult_holders_revenue；同业 1 个（p01）；离群: 无"],
+        ["mult_holders_revenue_fdv", 20.5, "倍", "测算", "-", $TS, $TS,
+         "inputs: fdv,holders_revenue_30d"],
+        ["valuation_window_days", 365, "天", "测算", "-", $TS, $TS, ""]);
     state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
     reseal($run);
 ' "$RUN_DIR"
@@ -322,6 +327,12 @@ chap_has "chapter 5 prints p02 basis verbatim" 5 \
     '^- p02 RENDER-NETWORK-BME basis：RENDER 燃烧结算；Fees 由燃烧额反推毛支出（中置信度）$'
 chap_has "chapter 5 prints p03 basis verbatim" 5 \
     '^- p03 MORPHEUSAI basis：费用腿记 stETH 存款收益而非推理扣费（低置信度）$'
+chap_has "chapter 5 multiple register labels holders_revenue median in Chinese" 5 \
+    '^\| 同业中位 · 持币人收入 \|'
+chap_has "chapter 5 multiple register labels holders_revenue_fdv in Chinese" 5 \
+    '· 持币人收入\(FDV\) \|'
+chap_has "chapter 5 valuation basis line states method 2 uses holder-share economic flow and holders_revenue multiple" 5 \
+    '估值历史口径：近 365 天.*第二法用 holder_share 折算的持有人经济流与同业持币人收入倍数'
 
 # ---- excluded peers and stale legs are labelled 未入样 on the peer's own rows without touching basis bullets
 perl -I"$CR_ROOT/scripts/ledger" -e '

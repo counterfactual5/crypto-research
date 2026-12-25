@@ -588,7 +588,8 @@ sub mult_row_label { # facts key for a multiple -> human label (REPORT ch5)
     return $k unless defined $k;
     if ($k =~ /\Apeer_median_mult_(.+)\z/) {
         my %leg = (fees => '费用', revenue => '收入', tvl => 'TVL',
-                   fees_fdv => '费用(FDV)', revenue_fdv => '收入(FDV)', tvl_fdv => 'TVL(FDV)');
+                   fees_fdv => '费用(FDV)', revenue_fdv => '收入(FDV)', tvl_fdv => 'TVL(FDV)',
+                   holders_revenue => '持币人收入', holders_revenue_fdv => '持币人收入(FDV)');
         return '同业中位 · ' . ($leg{$1} // $1);
     }
     if ($k =~ /\A(p[0-9]{2})_mult_(.+)\z/) {
@@ -596,13 +597,15 @@ sub mult_row_label { # facts key for a multiple -> human label (REPORT ch5)
         my ($peer) = grep { ($_->[0] // '') eq $pid } peers_rows($run);
         my $name = $peer ? peer_display_name($peer->[1]) : $pid;
         my %leg = (fees => '费用', revenue => '收入', tvl => 'TVL',
-                   fees_fdv => '费用(FDV)', revenue_fdv => '收入(FDV)', tvl_fdv => 'TVL(FDV)');
+                   fees_fdv => '费用(FDV)', revenue_fdv => '收入(FDV)', tvl_fdv => 'TVL(FDV)',
+                   holders_revenue => '持币人收入', holders_revenue_fdv => '持币人收入(FDV)');
         return "$name · " . ($leg{$leg} // $leg);
     }
     if ($k =~ /\Amult_(.+)\z/) {
         my $subj = peer_display_name(scope_value('ticker') // scope_value('coingecko_id') // '主体');
         my %leg = (fees => '费用', revenue => '收入', tvl => 'TVL',
-                   fees_fdv => '费用(FDV)', revenue_fdv => '收入(FDV)', tvl_fdv => 'TVL(FDV)');
+                   fees_fdv => '费用(FDV)', revenue_fdv => '收入(FDV)', tvl_fdv => 'TVL(FDV)',
+                   holders_revenue => '持币人收入', holders_revenue_fdv => '持币人收入(FDV)');
         return "$subj · " . ($leg{$1} // $1);
     }
     return $k;
@@ -760,7 +763,7 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
             my $days = $FACT{valuation_window_days} ? $FACT{valuation_window_days}[1] : '';
             if (my $suffix = {30 => '30d', 90 => '90d', 365 => '1y'}->{$days}) {
                 my $basis = $days == 365 ? '近 365 天实绩' : "近 $days 天之和 × 365 / $days（年化）";
-                push @lines, '', "估值历史口径：$basis；目标期限：未来 12 个月。第一法用费用、收入和 TVL（截面）；第二法用收入。";
+                push @lines, '', "估值历史口径：$basis；目标期限：未来 12 个月。第一法用费用、收入和 TVL（截面）；第二法用 holder_share 折算的持有人经济流与同业持币人收入倍数。";
                 my @inputs;
                 my %dates;
                 for my $who (['主体', ''], map { ["$_->[0]（$_->[1]）", "$_->[0]_"] } peers_rows($run)) {

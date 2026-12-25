@@ -179,7 +179,7 @@ sub subject_flow_as_of { # <fact map> <fees_30d|…> -> best as_of for the subje
 
 sub peer_metric_stale_p { # <fact map> <peer id> <denom key e.g. fees_30d> -> 1 when peer as_of is too old
     my ($fm, $pid, $dkey) = @_;
-    return 0 unless $dkey =~ /\A(?:fees|revenue)_/; # TVL is a cross-section; stale rule is for flow series
+    return 0 unless $dkey =~ /\A(?:fees|revenue|holders_revenue)_/; # TVL is a cross-section; stale rule is for flow series
     my $peer_as = fact_as_of($fm, "${pid}_$dkey");
     return 0 unless defined $peer_as;
     my $subj_as = subject_flow_as_of($fm, $dkey);
@@ -430,10 +430,10 @@ if ($action eq 'peer') {
         # confirmed below via fees/revenue charts when TVL is missing (an earlier live run hit this).
         push @tv, $t;
     }
-    my @charts; # per group: the fees chart and the revenue chart, fetched before anything is written
+    my @charts; # per group: the fees, revenue and holders_revenue charts, fetched before anything is written
     for my $g (@groups) {
         my @pair;
-        for my $pair (['fees', 'dailyFees'], ['revenue', 'dailyRevenue']) {
+        for my $pair (['fees', 'dailyFees'], ['revenue', 'dailyRevenue'], ['holders_revenue', 'dailyHoldersRevenue']) {
             my ($k, $dt) = @$pair;
             push @pair, chart_points($run, $g->{slug}, $dt, 'p_' . $k . '_' . raw_name($g->{slug}));
         }
@@ -481,8 +481,8 @@ if ($action eq 'peer') {
             push @rows, ["${pid}_tvl", 'n.d.', 'USD', 'DefiLlama', $t->{endpoint}, $NOW, $NOW,
                          $t->{reason} ne '' ? $t->{reason} : '检索范围内未发现（TVL 响应不是数字）'];
         }
-        for my $j (0, 1) {
-            my ($k, $p) = (('fees', 'revenue')[$j], $ch->[$j]);
+        for my $j (0, 1, 2) {
+            my ($k, $p) = (('fees', 'revenue', 'holders_revenue')[$j], $ch->[$j]);
             my $asof = defined $p->{as_of} ? $p->{as_of} : $NOW;
             for my $w (['30d', 30], ['90d', 90], ['1y', 365]) {
                 my ($suf, $need) = @$w;
@@ -647,8 +647,10 @@ our %MDEF = (
     fees_fdv    => ['fdv',          'fees_30d',   '完全稀释估值', '年化费用', 1],
     revenue_fdv => ['fdv',          'revenue_30d', '完全稀释估值', '年化收入', 1],
     tvl_fdv     => ['fdv',          'tvl',        '完全稀释估值', 'TVL',      0],
+    holders_revenue     => ['market_cap', 'holders_revenue_30d', '市值', '年化持币人收入', 1],
+    holders_revenue_fdv => ['fdv',        'holders_revenue_30d', '完全稀释估值', '年化持币人收入', 1],
 );
-my @MKEYS = qw(fees revenue tvl fees_fdv revenue_fdv tvl_fdv);
+my @MKEYS = qw(fees revenue tvl fees_fdv revenue_fdv tvl_fdv holders_revenue holders_revenue_fdv);
 
 sub mult_of { # <map> <peer id or ''> <key> -> (value or undef, reason or undef)
     # the reason follows the input row's own reason when that row is n.d. (a short window stays
@@ -948,11 +950,11 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     }
     push @rows, ['tp_method1_fdv', 'n.d.', 'USD', '测算', '-', $NOW, $NOW, $tp1f_why] if !defined $tp1f;
 
-    # method 2: one-period discount of holder accrual (not treasury), terminal at peer median
-    # market-cap-over-annualized-revenue multiple
-    my $medrev = $med{revenue};
+    # method 2 (plan A): one-period discount of holder economic flow (not treasury) and terminal capitalized
+    # at the peer median market-cap-over-holders_revenue multiple, so holder_share scales both terms
+    my $medhr = $med{holders_revenue};
+    my $nhr = $sample{holders_revenue} // 0;
     my @missing2 = ( map { defined $ass{$_} ? () : $_ } qw(supply_12m revenue_growth holder_share discount_rate) );
-    push @missing2, 'peer_median_mult_revenue' unless defined $medrev;
     push @missing2, $revenue unless defined $ar;
     my ($tp2, $tp2_why);
     my $no_path = !@missing2 ? holder_path_missing_reason($HS) : undef;
@@ -968,11 +970,18 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     elsif (defined $no_path) {
         $tp2_why = $no_path;
     }
+    elsif (!defined $medhr) {
+        $tp2_why = '源不可用（缺：peer_median_mult_holders_revenue）';
+    }
+    elsif ($nhr < 2) {
+        $tp2_why = "源不可用（同业持币人收入有效样本不足，n=$nhr）";
+    }
     else {
         my $rev12 = $ar * (1 + $G / 100);
-        $tp2 = ($rev12 * ($HS / 100) + $rev12 * $medrev) / (1 + $R / 100) / $S;
+        my $hrev12 = $rev12 * ($HS / 100);
+        $tp2 = ($hrev12 + $hrev12 * $medhr) / (1 + $R / 100) / $S;
         push @rows, ['tp_method2', fmt($tp2), 'USD', '测算', '-', $NOW, $NOW,
-                     "inputs: supply_12m,revenue_growth,holder_share,discount_rate,$revenue,peer_median_mult_revenue"];
+                     "inputs: supply_12m,revenue_growth,holder_share,discount_rate,$revenue,peer_median_mult_holders_revenue"];
     }
     push @rows, ['tp_method2', 'n.d.', 'USD', '测算', '-', $NOW, $NOW, $tp2_why] if !defined $tp2;
 
@@ -1131,14 +1140,14 @@ my $COMPARE_MEDIAN_RATIO_MAX = 5;
 
 sub median_deviation_detail { # <\%ref> <\%cmp> -> '费用中位 B× / A× ≈ r[；收入中位 ...]' or ''
     my ($ref, $cmp) = @_;
+    my %lbl = (fees => '费用', revenue => '收入', holders_revenue => '持币人收入');
     my @bits;
-    for my $leg (qw(fees revenue)) {
+    for my $leg (qw(fees revenue holders_revenue)) {
         my $a = $ref->{$leg}; my $b = $cmp->{$leg};
         next unless defined $a && defined $b && $a > 0 && $b > 0;
         my $ratio = $b > $a ? $b / $a : $a / $b;
         next unless $ratio > $COMPARE_MEDIAN_RATIO_MAX;
-        push @bits, sprintf('%s中位 %s× / %s× ≈ %.1f',
-            ($leg eq 'fees' ? '费用' : '收入'), fmt($b), fmt($a), $ratio);
+        push @bits, sprintf('%s中位 %s× / %s× ≈ %.1f', $lbl{$leg}, fmt($b), fmt($a), $ratio);
     }
     return join('；', @bits);
 }
@@ -1204,7 +1213,7 @@ sub compute_with_comparison {
         $side_by_w{$cmp_w} = $side;
         my $weak = ($side->{peer_flow_n} // 0) < 2;
         for my $r (@{ $side->{rows} }) {
-            next unless $r->[0] =~ /\A(?:tp_method[12]|single_peer_ref_price|peer_median_mult_(?:fees|revenue)|valuation_peer_flow_n)\z/;
+            next unless $r->[0] =~ /\A(?:tp_method[12]|single_peer_ref_price|peer_median_mult_(?:fees|revenue|holders_revenue)|valuation_peer_flow_n)\z/;
             my @cell = @{$r}[1 .. 7];
             if ($weak && $r->[0] =~ /\Atp_method[12]\z/) {
                 $cell[0] = 'n.d.';
@@ -1212,14 +1221,14 @@ sub compute_with_comparison {
             }
             # compare medians are computed in $cmp_w, so their inputs: must cite $cmp_w window keys,
             # never the 365d-multiple keys pXX_mult_fees copied verbatim from main-window wording.
-            if ($r->[0] =~ /\Apeer_median_mult_(fees|revenue)\z/ && ($side->{peer_flow_n} // 0) >= 1) {
+            if ($r->[0] =~ /\Apeer_median_mult_(fees|revenue|holders_revenue)\z/) {
                 my $kind = $1;
                 my $suf = $cmp_w eq '365d' ? '1y' : $cmp_w;
                 if ($cell[6] =~ /同业 \d+ 个（([^）]+)）/) {
                     my @ids = sort split /,/, $1;
                     my @in;
                     for my $id (@ids) {
-                        push @in, "${id}_market_cap", ($kind eq 'fees' ? "${id}_fees_${suf}" : "${id}_revenue_${suf}");
+                        push @in, "${id}_market_cap", "${id}_${kind}_${suf}";
                     }
                     $cell[6] =~ s/\Ainputs: [^；]+/'inputs: ' . join(',', @in) . "（${cmp_w} 年化倍数分子分母）"/e;
                 }
@@ -1233,6 +1242,7 @@ sub compute_with_comparison {
     if ($ref_side) {
         $ref_med{fees} = $ref_side->{med}{fees};
         $ref_med{revenue} = $ref_side->{med}{revenue};
+        $ref_med{holders_revenue} = $ref_side->{med}{holders_revenue};
     }
     if (defined $ref_med{fees} || defined $ref_med{revenue}) {
         for my $cmp_w (qw(30d 90d)) {
@@ -1242,6 +1252,7 @@ sub compute_with_comparison {
             my %cmp_med = (
                 fees => $side->{med}{fees},
                 revenue => $side->{med}{revenue},
+                holders_revenue => $side->{med}{holders_revenue},
             );
             my $why = compare_median_unsuitable_reason($cmp_w, \%ref_med, \%cmp_med);
             next if $why eq '';
@@ -1259,7 +1270,9 @@ sub compute_with_comparison {
     my $main_detail = '';
     if ($window ne '365d' && (defined $ref_med{fees} || defined $ref_med{revenue})
         && ($c->{peer_flow_n} // 0) >= 2) {
-        $main_detail = median_deviation_detail(\%ref_med, { fees => $c->{med}{fees}, revenue => $c->{med}{revenue} });
+        $main_detail = median_deviation_detail(\%ref_med, {
+            fees => $c->{med}{fees}, revenue => $c->{med}{revenue}, holders_revenue => $c->{med}{holders_revenue},
+        });
     }
     my $pact = primary_deviation_action($window, $n365_ref, $main_detail);
     if ($pact eq 'nd') {
@@ -1284,7 +1297,7 @@ sub ruling_prose_mismatch { # <ruling row> <compute hash> -> GATE text or undef
     return undef unless $rul;
     my $reason = $rul->[3] // '';
     my @meds;
-    for my $k (qw(fees revenue tvl fees_fdv revenue_fdv tvl_fdv)) {
+    for my $k (@MKEYS) {
         push @meds, $c->{med}{$k} if defined $c->{med}{$k};
     }
     my @cited;

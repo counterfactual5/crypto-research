@@ -1,5 +1,5 @@
 # 71_valuation_calc_unit.sh — the valuation script part on ledgers seeded with small numbers chosen for
-# hand arithmetic: the six multiples per peer and for the subject, the peer medians with the MAD outlier
+# hand arithmetic: the eight multiples per peer and for the subject, the peer medians with the MAD outlier
 # rule (a planted outlier flagged and kept in the table, MAD = 0 and fewer than three peers not
 # flagged), the even-count median, method 1 (three medians, median of the implied caps), the one-period
 # DCF of method 2, the target price (lower of the two, then "only one method"), the divergence rounded
@@ -42,16 +42,16 @@ seed_thesis_done() { # <question> <seed perl file>: init, the seed, then finish_
     finish_thesis
 }
 
-# the peer rows of run A: mults fees 10 / 11 / 100, revenue 5 / 5.5 / 100, tvl 10 / 11 / 10
+# the peer rows of run A: mults fees 10 / 11 / 100, revenue 5 / 5.5 / 100, tvl 10 / 11 / 10, holders_revenue 10 / 11 / 20
 cat > "$tmp/seedA.pl" <<'SEED'
 my @peers = (
-    ['peera', 'peer-a', 730, 1095, 73, 6, 12],
-    ['peerb', 'peer-b', 1606, 2409, 146, 12, 24],
-    ['peerc', 'peer-c', 7300, 10950, 730, 6, 6],
+    ['peera', 'peer-a', 730, 1095, 73, 6, 12, 6],
+    ['peerb', 'peer-b', 1606, 2409, 146, 12, 24, 12],
+    ['peerc', 'peer-c', 7300, 10950, 730, 6, 6, 30],
 );
 my ($i, @rows) = (0);
 for my $p (@peers) {
-    my ($id, $slug, $mc, $fd, $tvl, $f, $r) = @$p; $i++;
+    my ($id, $slug, $mc, $fd, $tvl, $f, $r, $hr) = @$p; $i++;
     my $n = sprintf('p%02d', $i);
     # 90d = 3 × 30d so the annualized peer multiples match across short windows
     push @rows, ["${n}_market_cap", $mc, "USD", "CoinGecko", "/api/v3/coins/markets", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
@@ -60,7 +60,9 @@ for my $p (@peers) {
                 ["${n}_fees_30d", $f, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
                 ["${n}_fees_90d", $f * 3, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
                 ["${n}_revenue_30d", $r, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
-                ["${n}_revenue_90d", $r * 3, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+                ["${n}_revenue_90d", $r * 3, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_holders_revenue_30d", $hr, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                ["${n}_holders_revenue_90d", $hr * 3, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
 }
 push @rows,
     ["price", 10, "USD", "测算", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "inputs: price_binance"],
@@ -72,7 +74,9 @@ push @rows,
     ["fees_30d", 6, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
     ["fees_90d", 18, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
     ["revenue_30d", 12, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
-    ["revenue_90d", 36, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+    ["revenue_90d", 36, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["holders_revenue_30d", 6, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+    ["holders_revenue_90d", 18, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
 facts_upsert($run, @rows);
 peers_append($run, map { [$_->[0], $_->[1], '同赛道'] } @peers);
 state_set($run, $_, 'done') for qw(scope market fundamentals);
@@ -128,12 +132,20 @@ cr_has "the tvl median has MAD 0 so no outlier" "$RUN_DIR/facts.tsv" 'peer_media
 cr_has "the fdv fees median flags p03 too" "$RUN_DIR/facts.tsv" 'peer_median_mult_fees_fdv.*离群: p03'
 cr_eq "the outlier stays in the table (p03_mult_fees kept)" "$(g 100)" "$(fcol p03_mult_fees)"
 
+# holders_revenue leg: peer annualized hr = 73, 146, 365 -> mults 730/73=10, 1606/146=11, 7300/365=20 -> median 11
+cr_eq "peer_median_mult_holders_revenue = median(10, 11, 20) = 11" "11" "$(fcol peer_median_mult_holders_revenue)"
+cr_eq "mult_holders_revenue = 1000 / (6×365/30) = 1000/73" "$(g 1000/73)" "$(fcol mult_holders_revenue)"
+cr_eq "compare_90d holders_revenue peer median is also 11" "11" "$(fcol compare_90d_peer_median_mult_holders_revenue)"
+cr_has "compare_90d holders_revenue median note cites 90d holders_revenue upstream keys" "$RUN_DIR/facts.tsv" \
+    '^compare_90d_peer_median_mult_holders_revenue\t[^\t]+\t[^\t]+\t[^\t]+\t[^\t]+\t[^\t]+\t[^\t]+\tinputs: p01_market_cap,p01_holders_revenue_90d'
+
 # method 1: median(11×73, 5.5×146, 10×250) = median(803, 803, 2500) = 803, / supply 3
 cr_eq "tp_method1 = 803 / 3" "$(g 803/3)" "$(fcol tp_method1)"
 cr_eq "tp_method1_fdv = median(16.5×73, 8.25×146, 15×250) / 3" "$(g 1204.5/3)" "$(fcol tp_method1_fdv)"
 cr_has "tp_method1's note starts with inputs:" "$RUN_DIR/facts.tsv" '^tp_method1\t267.*inputs:'
-# method 2: rev12 = 146 × (1 + G/100) = 60; cash 60×0.5; terminal 60×5.5; (30+330)/1.2/3
-cr_eq "tp_method2 = (60×0.5 + 60×5.5) / 1.2 / 3" "$(g 100)" "$(fcol tp_method2)"
+# method 2 (plan A): rev12 = 146 × (1 + G/100) = 60; hrev12 = 60×0.5 = 30; holder median is 11 (not revenue median 5.5):
+# (hrev12 + hrev12×11) / 1.2 / 3 = 30×12 / 3.6 = 100. Using the revenue median would wrongly give 30×6.5/3.6 = 54.1667.
+cr_eq "tp_method2 = (30 + 30×11)/1.2/3 = 100 (uses holders_revenue median, not revenue median)" "100" "$(fcol tp_method2)"
 # the target price takes the lower method, the divergence is rounded to four decimals
 cr_eq "tp_target is the lower of 267.66… and 100" "$(g 100)" "$(fcol tp_target)"
 cr_has "the note says it follows the lower one" "$RUN_DIR/facts.tsv" '^tp_target\t100.*取两法中较低者'
@@ -358,7 +370,7 @@ cr_has "the revenue median is n.d. when no peer has it" "$RUN_DIR/facts.tsv" '^p
 # fees 10×73=730, tvl 10×250=2500; even median of two legs = 1615; / supply 3
 cr_eq "method 1 drops the revenue leg and medians the two valid caps" "$(g 1615/3)" "$(fcol tp_method1)"
 cr_has "method 1 remarks the two valid legs" "$RUN_DIR/facts.tsv" '^tp_method1\t.*有效腿: 2（fees,tvl）'
-cr_has "method 2 is n.d. without the revenue median, all four assumptions given" "$RUN_DIR/facts.tsv" '^tp_method2\tn\.d\..*源不可用（缺：peer_median_mult_revenue）'
+cr_has "method 2 is n.d. without the holders_revenue median, all four assumptions given" "$RUN_DIR/facts.tsv" '^tp_method2\tn\.d\..*源不可用（缺：peer_median_mult_holders_revenue）'
 cr_eq "the target follows the only method with a result (run F)" "$(g 1615/3)" "$(fcol tp_target)"
 cr_eq "the rating content has no embedded band legend" "-" \
     "$(printf '%s\n' "$(cur_rating)" | cut -f4 | grep -o '评级口径' || echo '-')"
@@ -450,24 +462,27 @@ cr_has "method 2 names 价值捕获主张为检索范围内未发现" "$RUN_DIR/
 # method 1 caps = median(20*100, 10*200, 2*250) = median(2000,2000,500) = 2000, / supply_12m=5 -> 400.
 # exclude p01 -> remaining peers p02,p03: fees med = median(20,30) = 25, rev med = median(10,15) = 12.5;
 # method 1 caps = median(25*100, 12.5*200, 2*250) = median(2500,2500,500) = 2500, /5 -> 500.
-# method 2 with G=10, HS=50, R=10: rev12 = 200*1.1 = 220; (220*0.5 + 220*12.5)/1.1/5 = 2860/5.5 = 520.
+# method 2 with G=10, HS=50, R=10: rev12 = 200*1.1 = 220, hrev12 = 220*0.5 = 110;
+# peer holders_revenue_1y = 5, 10, 10 -> holder mults 100/5=20, 200/10=20, 300/10=30 -> median 20 before exclude.
+# after excluding p01 -> holder median over p02,p03 is median(20,30) = 25; tp2 = 20*(1+25) = 520 (4% from tp1=500, no ruling).
 cat > "$tmp/seedJ.pl" <<'SEED'
 my $ts = "2026-12-07T00:00:00Z";
 my @peers = (
-    ['pa', 'pa-s', 100, 200, 50, 10, 20],
-    ['pb', 'pb-s', 200, 400, 100, 10, 20],
-    ['pc', 'pc-s', 300, 600, 150, 10, 20],
+    ['pa', 'pa-s', 100, 200, 50, 10, 20, 5],
+    ['pb', 'pb-s', 200, 400, 100, 10, 20, 10],
+    ['pc', 'pc-s', 300, 600, 150, 10, 20, 10],
 );
 my (@rows, $i);
 for my $p (@peers) {
-    my ($cg, $slug, $mc, $fd, $tvl, $f, $r) = @$p;
+    my ($cg, $slug, $mc, $fd, $tvl, $f, $r, $hr) = @$p;
     my $id = sprintf('p%02d', ++$i);
     push @rows,
         ["${id}_market_cap", $mc, "USD", "CoinGecko", "/api/v3/coins/markets", $ts, $ts, ""],
         ["${id}_fdv", $fd, "USD", "CoinGecko", "/api/v3/coins/markets", $ts, $ts, ""],
         ["${id}_tvl", $tvl, "USD", "DefiLlama", "/tvl/$slug", $ts, $ts, ""],
         ["${id}_fees_1y", $f, "USD", "DefiLlama", "-", $ts, $ts, ""],
-        ["${id}_revenue_1y", $r, "USD", "DefiLlama", "-", $ts, $ts, ""];
+        ["${id}_revenue_1y", $r, "USD", "DefiLlama", "-", $ts, $ts, ""],
+        ["${id}_holders_revenue_1y", $hr, "USD", "DefiLlama", "-", $ts, $ts, ""];
 }
 push @rows,
     ["price", 10, "USD", "测算", "-", $ts, $ts, "inputs: price_binance"],
@@ -496,6 +511,8 @@ cr_run bash "$ctl" valuation "$RUN_ID"
 cr_rc "baseline 365d calc before exclude exits 0" 0
 cr_eq "baseline fees median is 20" "20" "$(fcol peer_median_mult_fees)"
 cr_eq "baseline method 1 target is 400" "400" "$(fcol tp_method1)"
+cr_eq "baseline holders_revenue median is 20 (mults 20, 20, 30)" "20" "$(fcol peer_median_mult_holders_revenue)"
+cr_eq "baseline method 2 = hrev12×(1+20)/1.1/5 = 110×21/5.5 = 420" "420" "$(fcol tp_method2)"
 
 cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "同业费用为毛服务费，与主体回购销毁口径不可比"
 cr_rc "peer exclude p01 exits 0" 0
@@ -513,7 +530,9 @@ cr_eq "revenue median recomputes to 12.5" "12.5" "$(fcol peer_median_mult_revenu
 cr_eq "peer_flow_n drops to 2 after excluding one peer" "2" "$(fcol valuation_peer_flow_n)"
 cr_has "median note lists excluded peer ids" "$RUN_DIR/facts.tsv" '^peer_median_mult_fees\t.*排除未入样.*p01'
 cr_eq "method 1 recomputes to 500" "500" "$(fcol tp_method1)"
-cr_eq "method 2 recomputes to 520" "520" "$(fcol tp_method2)"
+cr_eq "holders_revenue median recomputes over remaining p02,p03 to 25" "25" "$(fcol peer_median_mult_holders_revenue)"
+cr_eq "excluded peer keeps its per-peer holders_revenue multiple for disclosure" "20" "$(fcol p01_mult_holders_revenue)"
+cr_eq "method 2 recomputes with holder median 25 to 110×26/5.5 = 520" "520" "$(fcol tp_method2)"
 cr_eq "target price is min(500,520)=500" "500" "$(fcol tp_target)"
 
 cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "下滑两成" --revenue 0.8 --multiple 0.8 --facts fees_1y
@@ -564,12 +583,14 @@ facts_upsert($run,
     ["p01_tvl", 100, "USD", "DefiLlama", "-", $ts, $ts, ""],
     ["p01_fees_90d", 22.5, "USD", "DefiLlama", "-", $ts, $ts, ""],
     ["p01_revenue_90d", 45, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["p01_holders_revenue_90d", 22.5, "USD", "DefiLlama", "-", $ts, $ts, ""],
     ["p01_fees_1y", 730, "USD", "DefiLlama", "-", $ts, $ts, ""],
     ["p02_market_cap", 14600, "USD", "CoinGecko", "-", $ts, $ts, ""],
     ["p02_fdv", 29200, "USD", "CoinGecko", "-", $ts, $ts, ""],
     ["p02_tvl", 200, "USD", "DefiLlama", "-", $ts, $ts, ""],
     ["p02_fees_90d", 45, "USD", "DefiLlama", "-", $ts, $ts, ""],
     ["p02_revenue_90d", 90, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["p02_holders_revenue_90d", 45, "USD", "DefiLlama", "-", $ts, $ts, ""],
     ["price", 10, "USD", "测算", "-", $ts, $ts, "inputs: price_binance"],
     ["market_cap", 1000, "USD", "CoinGecko", "-", $ts, $ts, ""],
     ["fdv", 1500, "USD", "CoinGecko", "-", $ts, $ts, ""],
@@ -592,9 +613,10 @@ cr_rc "90d forced short-window calc (365d n=1) exits 0" 0
 cr_eq "90d fees median is 80" "80" "$(fcol peer_median_mult_fees)"
 cr_eq "365d compare fees median is 10" "10" "$(fcol compare_365d_peer_median_mult_fees)"
 cr_eq "warn path keeps numeric method 1 target 1168" "1168" "$(fcol tp_method1)"
-# hand-computed from fees median 80: (80*1.1*0.5 + 80*1.1*40)/1.1/5? No: tp2 uses tp_method1 path
-# method 2 = tp_method2 legs; check exact ledger value produced by compute for method 2
-cr_eq "warn path keeps numeric method 2 target 1182.6" "1182.6" "$(fcol tp_method2)"
+# method 2 (plan A): holder median = 80 (same annualized hr as fees); rev12 = 146×1.1 = 160.6, hrev12 = 160.6×0.5 = 80.3;
+# tp2 = hrev12×(1+80) / (1+10/100) / S = 80.3×81 / 1.1 / 5 = 6504.3 / 5.5 = 1182.6.
+cr_eq "90d holders_revenue median is 80" "80" "$(fcol peer_median_mult_holders_revenue)"
+cr_eq "warn path keeps numeric method 2 target 1182.6 = 80.3×81/5.5" "1182.6" "$(fcol tp_method2)"
 cr_eq "warn path keeps numeric tp_target 1168" "1168" "$(fcol tp_target)"
 cr_eq "valuation_primary_deviation books warn" "warn" "$(fcol valuation_primary_deviation)"
 cr_has "valuation_primary_deviation note names deviation and n=1 anchor" "$RUN_DIR/facts.tsv" \
@@ -764,3 +786,97 @@ cr_run bash "$ctl" valuation "$RUN_ID" --done
 cr_rc "single-peer valuation --done passes reconciliation including single_peer_ref_price" 0
 cr_out "single-peer valuation --done still reports 无法评级" '^评级: 无法评级'
 
+
+# ---- run L: plan A properties — holder_share scales method 2 proportionally, method 2 uses the holders_revenue
+# median (not the revenue median or fees), n_hr < 2 blocks method 2 while method 1 survives, and a missing revenue
+# median no longer blocks method 2 when the holders_revenue median is available.
+# Shared seed L: 3 peers mc = 100, 200, 300; fees_1y = 10 (mults 10,20,30, med 20); revenue_1y = 10 (mults 10,20,30, med 20);
+# holders_revenue_1y = 20, 20, 10 (mults 5, 10, 30 -> median 10, MAD = 5, no outlier: z of 30 is 0.6745*20/5 = 2.698 < 3.5);
+# peer tvl = 50, 100, 150 (tvl mults all 2 -> median 2).
+# Subject fees_1y = 50 (annual 50), revenue_1y = 200 (annual 200), tvl = 250:
+#   method 1 implied caps = (20×50, 20×200, 2×250) = (1000, 4000, 500) -> median 1000 -> tp_method1 = 1000 / S(10) = 100.
+# Method 2 (S = 10, G = 0, R = 10, rev12 = 200): divisor (1+R/100)*S = 1.1*10 = 11 = (1+med_hr):
+#   HS = 50 -> hrev12 = 100 -> tp2 = 100*11/11 = 100; HS = 100 -> hrev12 = 200 -> tp2 = 200 (= 2 × 100).
+cat > "$tmp/seedL.pl" <<'SEED'
+my $ts = "2026-12-07T00:00:00Z";
+my $mode = $ENV{SEED_L_MODE} // '';
+my @peers = (
+    ['la', 'la-s', 100, 200, 50, 10, 10, 20],
+    ['lb', 'lb-s', 200, 400, 100, 10, 10, 20],
+    ['lc', 'lc-s', 300, 600, 150, 10, 10, 10],
+);
+my (@rows, $i);
+for my $p (@peers) {
+    my ($cg, $slug, $mc, $fd, $tvl, $f, $r, $hr) = @$p;
+    my $id = sprintf('p%02d', ++$i);
+    my ($rv, $hv) = ($r, $hr);
+    $hv = 'n.d.' if $mode eq 'one_hr' && $id ne 'p01';
+    $rv = 'n.d.' if $mode eq 'no_rev';
+    push @rows,
+        ["${id}_market_cap", $mc, "USD", "CoinGecko", "-", $ts, $ts, ""],
+        ["${id}_fdv", $fd, "USD", "CoinGecko", "-", $ts, $ts, ""],
+        ["${id}_tvl", $tvl, "USD", "DefiLlama", "-", $ts, $ts, ""],
+        ["${id}_fees_1y", $f, "USD", "DefiLlama", "-", $ts, $ts, ""],
+        ["${id}_revenue_1y", $rv, "USD", "DefiLlama", "-", $ts, $ts, ""],
+        ["${id}_holders_revenue_1y", $hv, "USD", "DefiLlama", "-", $ts, $ts, ""];
+}
+push @rows,
+    ["price", 10, "USD", "测算", "-", $ts, $ts, "inputs: price_binance"],
+    ["market_cap", 1000, "USD", "CoinGecko", "-", $ts, $ts, ""],
+    ["fdv", 1500, "USD", "CoinGecko", "-", $ts, $ts, ""],
+    ["circ_supply", 10, "枚", "CoinGecko", "-", $ts, $ts, ""],
+    ["tvl", 250, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["fees_1y", 50, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["revenue_1y", 200, "USD", "DefiLlama", "-", $ts, $ts, ""];
+facts_upsert($run, @rows);
+peers_append($run, map { [$_->[0], $_->[1], '同赛道'] } @peers);
+state_set($run, $_, 'done') for qw(scope market fundamentals);
+reseal($run);
+SEED
+
+add_l_assumptions() { # <holder_share>
+    cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 10 --basis "12 个月流通" --evidence circ_supply
+    cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value 0 --basis "持平"
+    cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value "$1" --basis "持币人分配比例"
+    cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 10 --basis "一成折现率"
+}
+
+# L1a: HS = 50 -> tp_method2 = 100
+SEED_L_MODE="" seed_thesis_done "估值算术单测 L1a：第 2 法用持币人收入倍数" "$tmp/seedL.pl"
+add_l_assumptions 50
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "L1a valuation calc exits 0" 0
+cr_eq "L1a revenue median is 20 (deliberately different from holder median 10)" "20" "$(fcol peer_median_mult_revenue)"
+cr_eq "L1a holders_revenue median is 10 (mults 5, 10, 30)" "10" "$(fcol peer_median_mult_holders_revenue)"
+cr_eq "L1a tp_method2 = 100×(1+10)/1.1/10 = 100" "100" "$(fcol tp_method2)"
+cr_eq "L1a tp_method1 = median(1000,4000,500)/10 = 100" "100" "$(fcol tp_method1)"
+cr_eq "L1a tp_target is 100" "100" "$(fcol tp_target)"
+
+# L1b: HS = 100 (double L1a) -> tp_method2 = 200 (exactly 2 × 100; old formula barely moved when HS changed)
+SEED_L_MODE="" seed_thesis_done "估值算术单测 L1b：holder_share 翻倍第 2 法同比翻倍" "$tmp/seedL.pl"
+add_l_assumptions 100
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "L1b valuation calc exits 0" 0
+cr_eq "L1b tp_method2 = 200×(1+10)/1.1/10 = 200 = 2 × L1a 100" "200" "$(fcol tp_method2)"
+
+# L2: only p01 has holders_revenue (n_hr = 1) while fees/revenue sample n = 3 -> method 2 n.d., method 1 numeric
+SEED_L_MODE="one_hr" seed_thesis_done "估值算术单测 L2：同业持币人收入仅 1 家" "$tmp/seedL.pl"
+add_l_assumptions 50
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "L2 valuation calc exits 0" 0
+cr_eq "L2 overall peer_flow_n stays 3 (not thin)" "3" "$(fcol valuation_peer_flow_n)"
+cr_eq "L2 holders_revenue median over 1 valid peer is numeric 5" "5" "$(fcol peer_median_mult_holders_revenue)"
+cr_eq "L2 tp_method2 is n.d. with n_hr=1" "n.d." "$(fcol tp_method2)"
+cr_has "L2 tp_method2 reason names insufficient holders_revenue sample n=1" "$RUN_DIR/facts.tsv" \
+    '^tp_method2\tn\.d\..*源不可用（同业持币人收入有效样本不足，n=1）'
+cr_eq "L2 tp_method1 is still numeric 100" "100" "$(fcol tp_method1)"
+cr_eq "L2 tp_target follows the only numeric method = 100" "100" "$(fcol tp_target)"
+
+# L3: no peer has revenue (revenue median n.d., peer_flow_n = 3 from fees_1y) but 3 have holders_revenue -> method 2 computes
+SEED_L_MODE="no_rev" seed_thesis_done "估值算术单测 L3：收入中位缺但持币人收入中位有" "$tmp/seedL.pl"
+add_l_assumptions 50
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "L3 valuation calc exits 0" 0
+cr_eq "L3 peer_median_mult_revenue is n.d." "n.d." "$(fcol peer_median_mult_revenue)"
+cr_eq "L3 peer_flow_n is still 3 from fees" "3" "$(fcol valuation_peer_flow_n)"
+cr_eq "L3 tp_method2 still computes to 100 without revenue median" "100" "$(fcol tp_method2)"

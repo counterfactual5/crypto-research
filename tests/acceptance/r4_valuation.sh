@@ -91,7 +91,7 @@ check_val() { # <tag> <run dir> <expectations of oracle4>: every expected row wi
         $1 ~ /^tp_(method1|method1_fdv|method2|target|bear|base|bull)$/ && $3 != "USD" { print $1 }
         ($1 == "tp_divergence" || $1 == "upside_base") && $3 != "%" { print $1 }' "$f" | paste -sd, -)"
     check_eq "$tag 倍数的单位是倍、目标价是 USD、两个比例是 %" "" "$bad"
-    bad="$(awk -F'\t' '$1 ~ /^p[0-9][0-9]_(market_cap|fdv|tvl|fees_30d|fees_1y|revenue_30d|revenue_1y)$/ && $2 != "n.d." && ($4 !~ /^(CoinGecko|DefiLlama)$/ || $5 == "-" || $5 == "") { print $1 }' "$f" | paste -sd, -)"
+    bad="$(awk -F'\t' '$1 ~ /^p[0-9][0-9]_(market_cap|fdv|tvl|fees_30d|fees_1y|revenue_30d|revenue_1y|holders_revenue_30d|holders_revenue_1y)$/ && $2 != "n.d." && ($4 !~ /^(CoinGecko|DefiLlama)$/ || $5 == "-" || $5 == "") { print $1 }' "$f" | paste -sd, -)"
     check_eq "$tag 同业的原始行带数据提供方与端点" "" "$bad"
     while IFS=$'\t' read -r k want; do
         case "$k" in plan|outliers_*|sample_*|rating|needs_ruling) continue ;; esac
@@ -179,7 +179,7 @@ for my $p (@peers) {
         circulating_supply => 1}]) . "\n");
     put("$d2/tvl_$slug.json", "$tvl\n");
     next unless $days;
-    for my $c (['fees', $fees], ['revenue', $rev]) {
+    for my $c (['fees', $fees], ['revenue', $rev], ['holders_revenue', $rev * 0.4]) {
         next unless $c->[1];
         my $chart = [map { [$d_last - ($days - 1 - $_) * $DAY, $c->[1]] } 0 .. $days - 1];
         # the provider's own aggregates are wrong on purpose, as in gen2.pl: the pipeline sums the chart
@@ -224,11 +224,12 @@ sub outliers { # the indexes beyond the modified z score: 0.6745 * (x - median) 
 sub div { my ($a, $b) = @_; return undef unless defined $a && defined $b && $b != 0; return $a / $b }
 sub fmt { my ($x) = @_; return 'n.d.' unless defined $x; return sprintf('%.12g', $x) }
 my $ann = sub { my ($x) = @_; return defined $x ? $x * 365 / 30 : undef };
-sub mults { # market cap, fdv, tvl, fees over 30 days, revenue over 30 days -> the six multiples, undef where an input is missing
-    my ($mc, $fd, $tv, $f30, $r30) = @_;
-    my ($af, $ar) = ($ann->($f30), $ann->($r30));
+sub mults { # market cap, fdv, tvl, fees/30d, revenue/30d, holders_revenue/30d -> the eight multiples, undef where an input is missing
+    my ($mc, $fd, $tv, $f30, $r30, $hr30) = @_;
+    my ($af, $ar, $ah) = ($ann->($f30), $ann->($r30), $ann->($hr30));
     return {fees => div($mc, $af), revenue => div($mc, $ar), tvl => div($mc, $tv),
-            fees_fdv => div($fd, $af), revenue_fdv => div($fd, $ar), tvl_fdv => div($fd, $tv)};
+            fees_fdv => div($fd, $af), revenue_fdv => div($fd, $ar), tvl_fdv => div($fd, $tv),
+            holders_revenue => div($mc, $ah), holders_revenue_fdv => div($fd, $ah)};
 }
 sub tail_sum { # <chart file> <days>: the sum of the last <days> points, undef without a chart long enough
     my ($file, $n) = @_;
@@ -255,10 +256,12 @@ for my $i (0 .. $#peers) { # in registration order: p01, p02, ...
     my $tv = -f "$fx2/tvl_$slug.json" ? num(slurp("$fx2/tvl_$slug.json") =~ s/\s+\z//r) : undef;
     my ($f30, $f1y) = (tail_sum("$fx2/fees_$slug.json", 30), tail_sum("$fx2/fees_$slug.json", 365));
     my ($r30, $r1y) = (tail_sum("$fx2/revenue_$slug.json", 30), tail_sum("$fx2/revenue_$slug.json", 365));
+    my ($hr30, $hr1y) = (tail_sum("$fx2/holders_revenue_$slug.json", 30), tail_sum("$fx2/holders_revenue_$slug.json", 365));
     $e{"${p}_market_cap"} = fmt($mc); $e{"${p}_fdv"} = fmt($fd); $e{"${p}_tvl"} = fmt($tv);
     $e{"${p}_fees_30d"} = fmt($f30); $e{"${p}_fees_1y"} = fmt($f1y);
     $e{"${p}_revenue_30d"} = fmt($r30); $e{"${p}_revenue_1y"} = fmt($r1y);
-    my $mu = mults($mc, $fd, $tv, $f30, $r30);
+    $e{"${p}_holders_revenue_30d"} = fmt($hr30); $e{"${p}_holders_revenue_1y"} = fmt($hr1y);
+    my $mu = mults($mc, $fd, $tv, $f30, $r30, $hr30);
     $e{"${p}_mult_$_"} = fmt($mu->{$_}) for sort keys %$mu;
     push @pm, $mu;
 }
@@ -267,7 +270,7 @@ for my $i (0 .. $#peers) { # in registration order: p01, p02, ...
 my ($PR, $MC, $FD) = (num($m->{price}), num($m->{market_cap}), num($m->{fdv}));
 my ($F30, $R30, $TV) = (num($f->{fees_30d}), num($f->{revenue_30d}), num($f->{tvl}));
 ($F30, $R30) = (undef, undef) if $variant eq 'nofee';
-my $own = mults($MC, $FD, $TV, $F30, $R30);
+my $own = mults($MC, $FD, $TV, $F30, $R30, undef); # subject holders_revenue chart is not in the stub fixtures (404 -> n.d.)
 $e{"mult_$_"} = fmt($own->{$_}) for sort keys %$own;
 
 my (%med, %out, %sample);
@@ -297,10 +300,10 @@ die "oracle4: variant $variant needs method 1 to be computable\n"
     if (exists $k{$variant} || $variant =~ /\Aband[0-9]+\z/) && !defined $medimp;
 if (exists $k{$variant}) {
     # method 1 lands on 100 by the choice of supply_12m; method 2 on k * 100 by the choice of the growth rate
-    # (holder share 100, discount rate 8): rev12 * (1 + med_rev) / 1.08 / S
+    # (holder share 100, discount rate 8): hrev12 * (1 + med_hr) / 1.08 / S where hrev12 = rev12 * HS / 100
     $S = $medimp / 100;
     ($HS, $R) = (100, 8);
-    $G = (($k{$variant} * $medimp * (1 + $R / 100)) / ($ann->($R30) * ($HS / 100 + $med{revenue})) - 1) * 100;
+    $G = (($k{$variant} * $medimp * (1 + $R / 100)) / ($ann->($R30) * ($HS / 100) * (1 + $med{holders_revenue})) - 1) * 100;
 }
 elsif ($variant =~ /\Aband([0-9]+)\z/) { $S = $medimp / ($PR * ($1 / 100)) }
 my @plan;
@@ -317,9 +320,11 @@ $e{plan} = join(';', @plan);
 my $tp1 = defined $S && defined $medimp ? $medimp / $S : undef;
 my $tp1f = defined $S && defined $medimpf ? $medimpf / $S : undef;
 my $tp2;
-if (defined $S && defined $G && defined $R30 && defined $med{revenue}) {
+if (defined $S && defined $G && defined $HS && defined $R && defined $R30
+        && ($sample{holders_revenue} // 0) >= 2 && defined $med{holders_revenue}) {
     my $rev12 = $ann->($R30) * (1 + $G / 100);
-    $tp2 = ($rev12 * ($HS / 100) + $rev12 * $med{revenue}) / (1 + $R / 100) / $S;
+    my $hrev12 = $rev12 * ($HS / 100);
+    $tp2 = ($hrev12 + $hrev12 * $med{holders_revenue}) / (1 + $R / 100) / $S;
 }
 my @have = sort { $a <=> $b } grep { defined } ($tp1, $tp2);
 my $tg = @have ? $have[0] : undef; # the lower method without a ruling; method 1, the lower one, after the ruling of V1
@@ -501,10 +506,14 @@ selftest4() { # this probe's own machinery must be right before its red can mean
     check_num "自检：oracle 的同业中位「市值 / 年化费用」与手算一致" 54.79452054794521 "$(xv peer_median_mult_fees)"
     check_num "自检：oracle 的同业中位「市值 / 年化收入」与手算一致" 80.36529680365297 "$(xv peer_median_mult_revenue)"
     check_num "自检：oracle 的同业中位「市值 / TVL」与手算一致" 26.666666666666668 "$(xv peer_median_mult_tvl)"
+    # holder daily revenue is 40% of revenue daily, so each peer's holder multiple is 2.5x its revenue multiple:
+    # peers A/B/C give 195.694716242…, 200.913242009… (22e9 / (300000*365)), 1956.947… -> median = 44000/219, outlier p03
+    check_num "自检：oracle 的同业中位「市值 / 年化持币人收入」与手算一致" 200.91324200913243 "$(xv peer_median_mult_holders_revenue)"
+    check_eq "自检：持币人收入倍数上离群的是 p03" "p03" "$(xv outliers_mult_holders_revenue)"
     check_eq "自检：十倍的那个同业在费用倍数上标了离群" "p03" "$(xv outliers_mult_fees)"
     check_eq "自检：十倍的那个同业在收入倍数上标了离群" "p03" "$(xv outliers_mult_revenue)"
     check_eq "自检：TVL 倍数正常，没有离群" "无" "$(xv outliers_mult_tvl)"
-    check_eq "自检：中位数的样本数是三个" "3 3 3" "$(xv sample_mult_fees) $(xv sample_mult_revenue) $(xv sample_mult_tvl)"
+    check_eq "自检：中位数的样本数是三个" "3 3 3 3" "$(xv sample_mult_fees) $(xv sample_mult_revenue) $(xv sample_mult_tvl) $(xv sample_mult_holders_revenue)"
     check_num "自检：同业的 TVL 抄自夹具" 750000000 "$(xv p01_tvl)"
     check_eq "自检：没有假设时两法都是 n.d." "n.d. n.d." "$(xv tp_method1) $(xv tp_method2)"
     exp4 main "$WORK/self4_main.tsv" peera:peer-a peerb:peer-b peerc:peer-c
@@ -671,6 +680,7 @@ v1_main() {
     check_eq "V1 脚本部分算过之后 state 记着" "ok" "$(srow "$f" valuation_calc)"
     check_re "V1 写入 compare_30d 同业收入倍数对照" '^[0-9]' "$(ff "$f" compare_30d_peer_median_mult_revenue 2)"
     check_re "V1 写入 compare_90d 同业收入倍数对照" '^[0-9]' "$(ff "$f" compare_90d_peer_median_mult_revenue 2)"
+    check_re "V1 写入 compare_30d 同业持币人收入倍数对照" '^[0-9]' "$(ff "$f" compare_30d_peer_median_mult_holders_revenue 2)"
     check_eq "V1 短窗主测仍写入 compare_365d 对照键" "compare_365d_tp_method1" "$(ff "$f" compare_365d_tp_method1 1)"
     check_has "V1 没有 supply_12m 时第一法的理由点名它" "supply_12m" "$(ff "$f" tp_method1 8)"
     check_has "V1 输出给出登记假设的命令" "assumption $RUN add --key supply_12m" "$CR_OUT"

@@ -361,7 +361,8 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
                     ["${n}_fdv", $fd, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
                     ["${n}_tvl", $tvl, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
                     ["${n}_fees_30d", $f, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
-                    ["${n}_revenue_30d", $r, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+                    ["${n}_revenue_30d", $r, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                    ["${n}_holders_revenue_30d", $r, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
     }
     push @rows,
         ["price", 10, "USD", "测算", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "inputs: price_binance"],
@@ -369,7 +370,8 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
         ["fdv", 1500, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
         ["tvl", 250, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
         ["fees_30d", 6, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
-        ["revenue_30d", 12, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+        ["revenue_30d", 12, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+        ["holders_revenue_30d", 12, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
     facts_upsert($run, @rows);
     peers_append($run, map { [$_->[0], $_->[1], "同赛道"] } @peers);
     state_set($run, $_, "done") for qw(scope market fundamentals);
@@ -401,6 +403,72 @@ cr_rc "stale-ruling recalc exits 0" 0
 cr_run bash "$ctl" valuation "$RUN_ID" --done
 cr_rc "stale-ruling gate exits 3" 3
 cr_out "stale-ruling gate names the cited multiple" '裁定理由引用的倍数 346'
+
+# ---- ruling prose citing the holders_revenue median multiple must match it, not only fees/rev/tvl
+# Expected independently: peer mc=1460, fdv=2920, tvl=292, fees_1y=73, rev_1y=73, hr_1y=730 ->
+# peer mults fees=20, rev=20, tvl=5, holders_revenue=2 (fdv: 40,40,10,4); medians unchanged across 3 peers.
+# Subject mc=fdv=1460, tvl=292, fees_1y=73, rev_1y=146 (no holders_1y) -> subject mults {20,10,5}; none near 2x.
+# With G=20, HS=50, R=20, S=8.03: hrev12 = 146*1.2*0.5 = 87.6 -> tp2 = 87.6*(1+2)/1.2/8.03 = 219/8.03.
+cr_run bash "$ctl" init "估值闸门裁定持币人收入中位" --asset HYPE
+cr_rc "holder-median ruling init exits 0" 0
+RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"; RUN_DIR="$home/$RUN_ID"
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert peers_append state_set reseal);
+    my ($run) = @ARGV;
+    my @peers = (
+        ["peera", "peer-a"],
+        ["peerb", "peer-b"],
+        ["peerc", "peer-c"],
+    );
+    my ($i, @rows) = (0);
+    for my $p (@peers) {
+        my ($id, $slug) = @$p; $i++;
+        my $n = sprintf("p%02d", $i);
+        push @rows, ["${n}_market_cap", 1460, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                    ["${n}_fdv", 2920, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                    ["${n}_tvl", 292, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                    ["${n}_fees_1y", 73, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                    ["${n}_revenue_1y", 73, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+                    ["${n}_holders_revenue_1y", 730, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+    }
+    push @rows,
+        ["price", 10, "USD", "测算", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "inputs: price_binance"],
+        ["market_cap", 1460, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+        ["fdv", 1460, "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+        ["tvl", 292, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+        ["fees_1y", 73, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""],
+        ["revenue_1y", 146, "USD", "DefiLlama", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", ""];
+    facts_upsert($run, @rows);
+    peers_append($run, map { [$_->[0], $_->[1], "同赛道"] } @peers);
+    state_set($run, $_, "done") for qw(scope market fundamentals);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" claim "$RUN_ID" add --topic inflation --text "年化排放约 2.7%" --source "https://docs.example/t"
+cr_run bash "$ctl" verify "$RUN_ID"
+cr_run bash "$ctl" thesis "$RUN_ID" add --text "论点一" --claims c01
+cr_run bash "$ctl" signpost "$RUN_ID" add --thesis t01 --observe "费用" --threshold "低于 1 亿" --at "月初"
+cr_run bash "$ctl" thesis "$RUN_ID" --done
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 8.03 --basis "12 个月后的流通量"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value 20 --basis "增长两成"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "一半"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 20 --basis "二成"
+cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "下滑两成" --revenue 0.8 --multiple 0.8 --facts tvl
+cr_run bash "$ctl" scenario "$RUN_ID" add --name base --text "延续" --revenue 1 --multiple 1 --facts tvl
+cr_run bash "$ctl" scenario "$RUN_ID" add --name bull --text "各增两成" --revenue 1.25 --multiple 1.2 --facts tvl
+cr_run bash "$ctl" signpost "$RUN_ID" add --scenario b01 --observe "费用" --threshold "低于 1 亿" --at "月初"
+cr_run bash "$ctl" signpost "$RUN_ID" add --scenario b02 --observe "费用" --threshold "低于 1 亿" --at "月初"
+cr_run bash "$ctl" signpost "$RUN_ID" add --scenario b03 --observe "费用" --threshold "低于 1 亿" --at "月初"
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "holder-median ruling calc exits 0" 0
+cr_eq "holder-median ruling fixture method 2 uses holders_revenue median" "$(perl -e 'printf "%.12g", 219/8.03')" "$(fcol tp_method2)"
+cr_eq "holder-median ruling fixture holder median is 2" "2" "$(fcol peer_median_mult_holders_revenue)"
+cr_run bash "$ctl" ruling "$RUN_ID" add --follow 2 --reason "采用第 2 法：同业持币人收入倍数中位为 2 倍，按持币人经济流折算更直接"
+cr_rc "holder-median ruling add exits 0" 0
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "holder-median ruling recalc exits 0" 0
+cr_run bash "$ctl" valuation "$RUN_ID" --done
+cr_rc "ruling citing holder median multiple passes the gate" 0
+cr_out "holder-median ruling gate prints 估值完成" '^估值完成$'
 
 # ---- stale peer as_of excluded from median (Chutes-style)
 # Expected independently: subject as_of 2026-12-07; p03 as_of 2026-09-01 (>14d older).

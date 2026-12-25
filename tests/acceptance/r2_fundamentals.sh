@@ -207,7 +207,7 @@ if [[ "\$host" == api.llama.fi ]]; then
         /tvl/*) f="\$STUB_FX2/tvl_\${path#/tvl/}.json" ;;
         /summary/fees/*)
             slug="\${path#/summary/fees/}"
-            case "\$q" in dataType=dailyFees) f="\$STUB_FX2/fees_\$slug.json" ;; dataType=dailyRevenue) f="\$STUB_FX2/revenue_\$slug.json" ;; esac ;;
+            case "\$q" in dataType=dailyFees) f="\$STUB_FX2/fees_\$slug.json" ;; dataType=dailyRevenue) f="\$STUB_FX2/revenue_\$slug.json" ;; dataType=dailyHoldersRevenue) f="\$STUB_FX2/holders_revenue_\$slug.json" ;; esac ;;
     esac
     if [[ -n "\$f" && -f "\$f" ]]; then printf '%s\\n' 200; cat "\$f" > "\$out"; exit 0; fi
     printf '%s\\n' 404
