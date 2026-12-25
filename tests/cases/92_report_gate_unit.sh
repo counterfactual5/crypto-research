@@ -804,3 +804,63 @@ cr_run bash "$ctl" brief "$RUN_ID"
 cr_rc "ctl brief passes and prints BRIEF carrying spread and counterfactual disclosures" 0
 cr_out "ctl brief stdout carries the spread warning" '入样同业倍数跨度 >10×'
 cr_out "ctl brief stdout carries the counterfactual target line" '排除前后对照·目标价'
+
+# ---- holder_share tier soft-band warning lines in BRIEF 结论 / 必须知道 and REPORT ch5, and peer exclude
+# reason_code display in BRIEF/REPORT exclusion bullet (legacy notes without reason_code covered above).
+seed_tier_code_fixture() { # <valuation_holder_share_tier value> <peer_excluded_p03 note>
+    seed with
+    perl -I"$CR_ROOT/scripts/ledger" -e '
+        use Ledger qw(peers_append facts_upsert reseal);
+        my ($run, $hsw_v, $excl_note) = @ARGV;
+        my $TS = "2026-12-09T00:00:00Z";
+        peers_append($run,
+            ["akash-network", "akash", "按量出售 GPU 算力租赁市场"],
+            ["render-network-bme", "render-network-bme", "RENDER 燃烧结算"],
+            ["morpheusai", "morpheusai", "费用腿记 stETH 存款收益而非推理扣费"]);
+        facts_upsert($run,
+            ["tp_method1", 66, "USD", "测算", "-", $TS, $TS, "inputs: mult_fees"],
+            ["tp_selected_method", 1, "-", "测算", "-", $TS, $TS, "inputs: tp_target"],
+            ["p01_market_cap", 100, "USD", "CoinGecko", "-", $TS, $TS, ""],
+            ["p02_market_cap", 200, "USD", "CoinGecko", "-", $TS, $TS, ""],
+            ["p03_market_cap", 400, "USD", "CoinGecko", "-", $TS, $TS, ""],
+            ["p01_mult_fees", 10, "倍", "测算", "-", $TS, $TS, ""],
+            ["p02_mult_fees", 20, "倍", "测算", "-", $TS, $TS, ""],
+            ["p03_mult_fees", 40, "倍", "测算", "-", $TS, $TS, ""],
+            ["peer_median_mult_fees", 15, "倍", "测算", "-", $TS, $TS,
+             "inputs: p01_mult_fees,p02_mult_fees；同业 2 个（p01,p02）；离群: 无"],
+            ["holder_share_tier", "B", "-", "测算", "-", $TS, $TS, "tier=B; band=40-75"],
+            ["valuation_holder_share_tier", $hsw_v, "-", "测算", "-", $TS, $TS,
+             $hsw_v eq "warn"
+                ? "holder_share 档位区间偏离提示：所选 B 档（承诺比例但可调）允许区间 40%–75%，但当前 holder_share=20% 超出该区间（软约束不拒写，不改公式与目标价）"
+                : "holder_share 档位核对：50% 在所选 B 档（承诺比例但可调）允许区间 40%–75% 内"],
+            ["peer_excluded_p03", 1, "-", "测算", "-", $TS, $TS, $excl_note]);
+        reseal($run);
+    ' "$RUN_DIR" "$1" "$2"
+    cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
+}
+bsec_count() { # <section title> <ERE>: matching lines inside BRIEF "## <section title>"
+    awk -v s="## $1" -v pat="$2" 'index($0, s) == 1 { on = 1; next } on && /^## / { on = 0 } on && $0 ~ pat { n++ } END { print n + 0 }' "$RUN_DIR/BRIEF.md"
+}
+
+seed_tier_code_fixture "warn" "reason_code=yield_interest; refs=p03_fees_1y; exclude_reason=费用为质押收益而非推理扣费，与主体口径不可比"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "tier warn and coded exclusion fixture passes report --done (incl. brief_gate_checks)" 0
+cr_eq "BRIEF 结论 carries holder_share tier band deviation line when warn" "1" "$(bsec_count 结论 'holder_share 档位区间偏离')"
+cr_eq "BRIEF 必须知道 also carries holder_share tier band deviation line when warn" "1" "$(bsec_count 必须知道 'holder_share 档位区间偏离')"
+cr_eq "REPORT ch5 carries holder_share tier band deviation line when warn" "1" \
+    "$(chap "$RUN_DIR/REPORT.md" 5 | grep -c 'holder_share 档位区间偏离' || true)"
+exp_excl_line="- 同业未入样（口径排除）：p03（理由码 yield_interest：费用为质押收益而非推理扣费，与主体口径不可比）（不进入同业中位、市值加权与第一法倍数样本，单家倍数仅作展示）。"
+cr_eq "BRIEF exclusion bullet prints reason_code inline with verbatim reason" "1" \
+    "$(grep -cF -- "$exp_excl_line" "$RUN_DIR/BRIEF.md" || true)"
+cr_run bash "$ctl" brief "$RUN_ID"
+cr_rc "ctl brief exits 0 on warn and coded exclusion ledger" 0
+cr_out "ctl brief stdout includes holder_share tier warning" 'holder_share 档位区间偏离'
+cr_out "ctl brief stdout includes coded exclusion bullet" '理由码 yield_interest：费用为质押收益而非推理扣费'
+
+seed_tier_code_fixture "ok" "reason_code=other; refs=p03_fees_1y; exclude_reason=跨链结算与链下批发收入混合口径不同于链上按量付费"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "in-band ok plus other-code exclusion passes report --done on fresh run" 0
+cr_eq "other reason_code carries 兜底待人工复核 marker in BRIEF exclusion bullet" "1" \
+    "$(grep -cF -- 'p03（理由码 other·兜底待人工复核：跨链结算与链下批发收入混合口径不同于链上按量付费）' "$RUN_DIR/BRIEF.md" || true)"
+cr_eq "in-band ok removes holder_share tier warning from BRIEF 结论" "0" "$(bsec_count 结论 'holder_share 档位区间偏离')"
+cr_eq "in-band ok removes holder_share tier warning from BRIEF 必须知道" "0" "$(bsec_count 必须知道 'holder_share 档位区间偏离')"

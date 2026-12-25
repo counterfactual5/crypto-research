@@ -428,7 +428,14 @@ peer_add() { # <coingecko id> <slug> <expected id>
     check_eq "$SCN 登记同业 $2 打印编号" "$3" "$(last_line "$CR_OUT")"
 }
 assump() { # <key> <value> <basis> [evidence]: one assumption; without evidence it is the one flagged 待证据
-    if [[ $# -ge 4 ]]; then cr assumption "$RUN" add --key "$1" --value "$2" --basis "$3" --evidence "$4"
+    # holder_share requires a --tier band tag; map value into the band it falls inside so this
+    # arithmetic probe does not mix tier-band soft warnings into its plan expectations.
+    if [[ "$1" == holder_share ]]; then
+        local t
+        t="$(awk -v v="$2" 'BEGIN { if (v == 0) print "D"; else if (v <= 40) print "C"; else if (v <= 75) print "B"; else print "A" }')"
+        if [[ $# -ge 4 ]]; then cr assumption "$RUN" add --key "$1" --value "$2" --basis "$3" --evidence "$4" --tier "$t"
+        else cr assumption "$RUN" add --key "$1" --value "$2" --basis "$3" --tier "$t"; fi
+    elif [[ $# -ge 4 ]]; then cr assumption "$RUN" add --key "$1" --value "$2" --basis "$3" --evidence "$4"
     else cr assumption "$RUN" add --key "$1" --value "$2" --basis "$3"; fi
     check_eq "$SCN 登记假设 $1 退出 0" 0 "$CR_RC"
 }
@@ -699,7 +706,7 @@ v1_main() {
     check_eq "V1 假设的值不是数是用法错误" 2 "$CR_RC"
     cr assumption "$RUN" add --key supply_12m --value 0 --basis "随手写的"
     check_eq "V1 12 个月后的流通量不大于 0 是用法错误" 2 "$CR_RC"
-    cr assumption "$RUN" add --key holder_share --value 101 --basis "随手写的"
+    cr assumption "$RUN" add --key holder_share --value 101 --basis "随手写的" --tier A
     check_eq "V1 分配比例超出 0 到 100 是用法错误" 2 "$CR_RC"
     cr assumption "$RUN" add --key discount_rate --value 0 --basis "随手写的"
     check_eq "V1 折现率不大于 0 是用法错误" 2 "$CR_RC"

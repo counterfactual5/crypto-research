@@ -49,7 +49,7 @@ description: 加密资产投研模式：对用户点名的代币或协议，由�
 - 范围/行情：`scope`、`market` → [market.md](references/market.md)
 - 基本面：`fundamentals [--llama … --basis …]`、`claim add`、`fundamentals --done` → [fundamentals.md](references/fundamentals.md)
 - 论点：`verify`（建档/导入；主张核验在轻档内完成后再导入）→ `thesis`/`signpost`/`catalyst`/`thesis --done` → [thesis.md](references/thesis.md)
-- 估值：`peer add`/`peer exclude`（口径排除）/`peer include`、`assumption`、`scenario`、`ruling`、`valuation`/`--done` → [valuation.md](references/valuation.md)
+- 估值：`peer add`/`peer exclude`（须 `--reason-code` 5 码 + `--facts`/`--claims` 证据）/`peer include`、`assumption`（`holder_share` 须 `--tier A|B|C|D` 软档）、`scenario`、`ruling`、`valuation`/`--done` → [valuation.md](references/valuation.md)
 - 风险：`risk add`/`cover`/`--done` → [risk.md](references/risk.md)
 - 报告：`narrative set`（数字用 `{{facts:…}}`）、`execution set`、`report --done`；`brief` 只重打经 `--done` 且与账本一致者（手改即拒） → [report.md](references/report.md)
 

@@ -142,7 +142,7 @@ valuation_registered() {
     fi
     step assumption "$run_id" add --key supply_12m --value "$supply_12m" --basis "$NOTE"
     step assumption "$run_id" add --key revenue_growth --value 30 --basis "$NOTE" # +30%: far enough from method 1 to need the canned ruling
-    step assumption "$run_id" add --key holder_share --value 50 --basis "$NOTE"
+    step assumption "$run_id" add --key holder_share --value 50 --tier B --basis "$NOTE"
     step assumption "$run_id" add --key discount_rate --value 0.1 --basis "$NOTE"
     step scenario "$run_id" add --name bear --text "冒烟固定情景：收入与倍数都降两成" --revenue 0.8 --multiple 0.8 --facts price
     step scenario "$run_id" add --name base --text "冒烟固定情景：延续现状" --revenue 1 --multiple 1 --facts price

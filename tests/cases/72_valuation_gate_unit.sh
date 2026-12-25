@@ -384,7 +384,7 @@ cr_run bash "$ctl" signpost "$RUN_ID" add --thesis t01 --observe "费用" --thre
 cr_run bash "$ctl" thesis "$RUN_ID" --done
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 8.03 --basis "12 个月后的流通量"
 cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value 0 --basis "持平"
-cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "一半"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "一半" --tier B
 cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 20 --basis "二成"
 cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "下滑两成" --revenue 0.8 --multiple 0.8 --facts tvl
 cr_run bash "$ctl" scenario "$RUN_ID" add --name base --text "延续" --revenue 1 --multiple 1 --facts tvl
@@ -450,7 +450,7 @@ cr_run bash "$ctl" signpost "$RUN_ID" add --thesis t01 --observe "费用" --thre
 cr_run bash "$ctl" thesis "$RUN_ID" --done
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 8.03 --basis "12 个月后的流通量"
 cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value 20 --basis "增长两成"
-cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "一半"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "一半" --tier B
 cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 20 --basis "二成"
 cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "下滑两成" --revenue 0.8 --multiple 0.8 --facts tvl
 cr_run bash "$ctl" scenario "$RUN_ID" add --name base --text "延续" --revenue 1 --multiple 1 --facts tvl
@@ -514,7 +514,7 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
 ' "$RUN_DIR"
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 8.03 --basis "12 个月后的流通量"
 cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value 0 --basis "持平"
-cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "一半"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "一半" --tier B
 cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 20 --basis "二成"
 cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "下滑两成" --revenue 0.8 --multiple 0.8 --facts tvl
 cr_run bash "$ctl" scenario "$RUN_ID" add --name base --text "延续" --revenue 1 --multiple 1 --facts tvl
@@ -608,7 +608,7 @@ cr_run bash "$ctl" signpost "$RUN_ID" add --thesis t01 --observe "费用" --thre
 cr_run bash "$ctl" thesis "$RUN_ID" --done
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 100 --basis "误抄流通量"
 cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value 0 --basis "持平"
-cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "一半"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "一半" --tier B
 cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 20 --basis "二成"
 cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "下滑两成" --revenue 0.8 --multiple 0.8 --facts tvl
 cr_run bash "$ctl" scenario "$RUN_ID" add --name base --text "延续" --revenue 1 --multiple 1 --facts tvl

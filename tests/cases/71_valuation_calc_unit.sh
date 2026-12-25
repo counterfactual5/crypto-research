@@ -88,7 +88,7 @@ seed_thesis_done "估值算术单测 A" "$tmp/seedA.pl"
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 3 --basis "12 个月后的流通量" --evidence circ_supply
 cr_eq "a01" "a01" "$CR_OUT"
 cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value -58.9041095890411 --basis "近一年趋势"
-cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "回购用掉一半"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "回购用掉一半" --tier B
 cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 20 --basis "折现率"
 cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "下滑两成" --revenue 0.8 --multiple 0.8 --facts tvl
 cr_run bash "$ctl" scenario "$RUN_ID" add --name base --text "延续" --revenue 1 --multiple 1 --facts tvl
@@ -360,7 +360,7 @@ SEED
 seed_thesis_done "估值算术单测 F" "$tmp/seedF.pl"
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 3 --basis "12 个月后的流通量"
 cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value 0 --basis "持平"
-cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 100 --basis "全部分给持有者"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 100 --basis "全部分给持有者" --tier A
 cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 10 --basis "折现率"
 cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
 cr_rc "the script part exits 0 on run F" 0
@@ -435,7 +435,7 @@ cr_eq "the rating row does not embed 评级口径" "-" \
 seed_thesis_done "估值算术单测 H" "$tmp/seedA.pl"
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 3 --basis "12 个月后的流通量" --evidence circ_supply
 cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value -58.9041095890411 --basis "近一年趋势"
-cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 0 --basis "无持币人分配"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 0 --basis "无持币人分配" --tier D
 cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 20 --basis "折现率"
 cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
 cr_rc "holder_share=0 calc exits 0" 0
@@ -448,7 +448,7 @@ seed_thesis_done "估值算术单测 I" "$tmp/seedA.pl"
 cr_run bash "$ctl" claim "$RUN_ID" add --topic value_capture --text "检索范围内未发现" --source "https://docs.example/vc"
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 3 --basis "12 个月后的流通量" --evidence circ_supply
 cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value -58.9041095890411 --basis "近一年趋势"
-cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "回购用掉一半"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "回购用掉一半" --tier B
 cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 20 --basis "折现率"
 cr_run bash "$ctl" valuation "$RUN_ID" --window 30d
 cr_rc "no-capture-path calc exits 0" 0
@@ -501,7 +501,7 @@ SEED
 add_j_assumptions() {
     cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 5 --basis "12 个月流通" --evidence circ_supply
     cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value 10 --basis "增速"
-    cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "回购比例"
+    cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "回购比例" --tier B
     cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 10 --basis "折现率"
 }
 
@@ -517,7 +517,7 @@ cr_eq "J baseline valuation_peer_spread is '-' when fee spread 30/10=3 (<10x)" "
 cr_eq "J baseline books all 5 no_exclude keys as inactive '-'" "5" \
     "$(awk -F'\t' '$1 ~ /^no_exclude_/ && $2 == "-" {n++} END {print n+0}' "$RUN_DIR/facts.tsv")"
 
-cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "同业费用为毛服务费，与主体回购销毁口径不可比"
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "同业费用为毛服务费，与主体回购销毁口径不可比" --reason-code gross_vs_burn --claims c01
 cr_rc "peer exclude p01 exits 0" 0
 # before recomputing, gate must notice booked valuation facts no longer match registration
 cr_run bash "$ctl" valuation "$RUN_ID" --done
@@ -564,7 +564,7 @@ cr_run bash "$ctl" valuation "$RUN_ID" --done
 cr_rc "valuation --done passes with one peer excluded via peer exclude" 0
 cr_out "valuation --done NOTE discloses excluded peer and reason" '^NOTE: .*口径排除.*p01.*毛服务费'
 
-cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p02 --reason "封盘后尝试排除"
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p02 --reason "封盘后尝试排除" --reason-code gross_vs_burn --claims c01
 cr_rc "peer exclude after valuation --done exits 3" 3
 cr_run bash "$ctl" peer "$RUN_ID" include --peer p01
 cr_rc "peer include after valuation --done exits 3" 3
@@ -572,8 +572,8 @@ cr_rc "peer include after valuation --done exits 3" 3
 # exclude two of three peers -> peer_flow_n 1 -> relative methods n.d.; peer include restores
 seed_thesis_done "估值算术单测 J2：排除到只剩一家同业" "$tmp/seedJ.pl"
 add_j_assumptions
-cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "口径排除一"
-cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p02 --reason "口径排除二"
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "口径排除一" --reason-code gross_vs_burn --claims c01
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p02 --reason "口径排除二" --reason-code gross_vs_burn --claims c01
 cr_run bash "$ctl" valuation "$RUN_ID"
 cr_rc "J2 calc with only one remaining peer exits 0" 0
 cr_eq "J2 peer_flow_n is 1" "1" "$(fcol valuation_peer_flow_n)"
@@ -662,7 +662,7 @@ cr_rc "JspreadA valuation --done passes despite >10x spread warning (pure warnin
 
 seed_thesis_done "估值算术单测 JspreadB：排除 p02 后 n=2 跨度与排除前后对照" "$tmp/seedJspread.pl"
 add_j_assumptions
-cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p02 --reason "测试排除中间倍数同业后的均值退化与对照"
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p02 --reason "测试排除中间倍数同业后的均值退化与对照" --reason-code gross_vs_burn --claims c01
 cr_run bash "$ctl" valuation "$RUN_ID"
 cr_rc "JspreadB recalc after excluding p02 exits 0" 0
 cr_eq "JspreadB formal fees median over (8,90) degenerates to mean 49" "49" "$(fcol peer_median_mult_fees)"
@@ -752,7 +752,7 @@ SEED
 seed_thesis_done "估值算术单测 K：短窗主窗偏离但 365d 锚 n=1" "$tmp/seedK.pl"
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 5 --basis "12 个月流通" --evidence circ_supply
 cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value 10 --basis "增速"
-cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "回购比例"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "回购比例" --tier B
 cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 10 --basis "折现率"
 cr_run bash "$ctl" valuation "$RUN_ID" --window 90d
 cr_rc "90d forced short-window calc (365d n=1) exits 0" 0
@@ -859,7 +859,11 @@ cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 1000000000 
 cr_rc "unproven supply_12m registers as 待证据" 0
 for spec in "revenue_growth 20" "holder_share 80" "discount_rate 20"; do
     set -- $spec
-    cr_run bash "$ctl" assumption "$RUN_ID" add --key "$1" --value "$2" --basis "估值阶段参数"
+    if [[ "$1" == holder_share ]]; then
+        cr_run bash "$ctl" assumption "$RUN_ID" add --key "$1" --value "$2" --basis "估值阶段参数" --tier A
+    else
+        cr_run bash "$ctl" assumption "$RUN_ID" add --key "$1" --value "$2" --basis "估值阶段参数"
+    fi
 done
 reg_full_stage_inputs
 cr_run bash "$ctl" valuation "$RUN_ID"
@@ -912,7 +916,11 @@ seed_thesis_done "单同业参照折算价与对照窗 inputs" "$tmp/seed_single
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 105 --basis "流通量加线性解锁尾段" --evidence circ_supply
 for spec in "revenue_growth 20" "holder_share 80" "discount_rate 20"; do
     set -- $spec
-    cr_run bash "$ctl" assumption "$RUN_ID" add --key "$1" --value "$2" --basis "估值阶段参数"
+    if [[ "$1" == holder_share ]]; then
+        cr_run bash "$ctl" assumption "$RUN_ID" add --key "$1" --value "$2" --basis "估值阶段参数" --tier A
+    else
+        cr_run bash "$ctl" assumption "$RUN_ID" add --key "$1" --value "$2" --basis "估值阶段参数"
+    fi
 done
 reg_full_stage_inputs
 cr_run bash "$ctl" valuation "$RUN_ID"
@@ -981,9 +989,11 @@ reseal($run);
 SEED
 
 add_l_assumptions() { # <holder_share>
+    local hs_t
+    hs_t="$(awk -v v="$1" 'BEGIN { if (v == 0) print "D"; else if (v <= 40) print "C"; else if (v <= 75) print "B"; else print "A" }')"
     cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 10 --basis "12 个月流通" --evidence circ_supply
     cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value 0 --basis "持平"
-    cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value "$1" --basis "持币人分配比例"
+    cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value "$1" --basis "持币人分配比例" --tier "$hs_t"
     cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 10 --basis "一成折现率"
 }
 
@@ -1026,3 +1036,70 @@ cr_rc "L3 valuation calc exits 0" 0
 cr_eq "L3 peer_median_mult_revenue is n.d." "n.d." "$(fcol peer_median_mult_revenue)"
 cr_eq "L3 peer_flow_n is still 3 from fees" "3" "$(fcol valuation_peer_flow_n)"
 cr_eq "L3 tp_method2 still computes to 100 without revenue median" "100" "$(fcol tp_method2)"
+
+# ---- LT: holder_share --tier soft band writes valuation_holder_share_tier fact (warn/ok/-), never alters
+# tp_method2 numbers, and tier/value edits without recalculation fail `valuation --done`.
+# Independent hand arithmetic on seedL (same fixture as L1a): revenue_base = 200, revenue_growth = 0,
+# discount_rate = 10, supply_12m = 10, holder median M_hr = 10 -> multiplier factor (1+10)/1.1/10 = 1,
+# so tp_method2 = 200 * (HS/100) * 1 = 2*HS (HS=50 -> 100, HS=20 -> 40), independent of whether HS is in band.
+SEED_L_MODE="" seed_thesis_done "估值算术单测 LT1：holder_share B 档区间外软提示不改公式" "$tmp/seedL.pl"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 10 --basis "12 个月流通" --evidence circ_supply
+cr_run bash "$ctl" assumption "$RUN_ID" add --key revenue_growth --value 0 --basis "持平"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 20 --basis "按 B 档登记的低于区间测试值" --tier B
+cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 10 --basis "一成折现率"
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "LT1 valuation calc with out-of-band holder_share exits 0" 0
+cr_eq "LT1 tp_method2 still equals exact formula 200*(20/100)*1 = 40" "40" "$(fcol tp_method2)"
+cr_eq "LT1 valuation_holder_share_tier fact is warn" "warn" "$(fcol valuation_holder_share_tier)"
+cr_has "LT1 warn note names tier B, band 40-75 and actual 20" "$RUN_DIR/facts.tsv" \
+    '^valuation_holder_share_tier\twarn\t.*B.*40%.*75%.*20%'
+
+cr_run bash "$ctl" valuation "$RUN_ID" --done
+cr_no_out "LT1 recalculated ledger does not report stale tier mismatch on --done" '估值没有重算'
+
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --tier B --basis "移回 B 档区间内但故意不重算"
+cr_rc "LT1 re-registering in-band holder_share 50 exits 0 before recalc" 0
+cr_run bash "$ctl" valuation "$RUN_ID" --done
+cr_rc "LT1 changing holder_share value after calc without recalc fails --done (exit 3)" 3
+cr_out "LT1 stale mismatch names valuation_holder_share_tier" '估值没有重算.*valuation_holder_share_tier'
+
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_eq "LT1 after recalc holder_share_tier is ok for 50 in B band" "ok" "$(fcol valuation_holder_share_tier)"
+cr_eq "LT1 after recalc tp_method2 returns to 2*50 = 100" "100" "$(fcol tp_method2)"
+
+# Change ONLY --tier (value stays 50; A band 75-100 vs B band 40-75): tier-only edit must also fail --done.
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --tier A --basis "只改档位不改数值也要重算"
+cr_rc "LT2 changing only --tier after calc exits 0 on registration" 0
+cr_run bash "$ctl" valuation "$RUN_ID" --done
+cr_rc "LT2 tier-only edit without recalc also fails --done (exit 3)" 3
+cr_out "LT2 stale mismatch from tier-only edit names valuation_holder_share_tier" '估值没有重算.*valuation_holder_share_tier'
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_eq "LT2 holder_share 50 outside A band 75-100 becomes warn" "warn" "$(fcol valuation_holder_share_tier)"
+
+# Inclusive band boundaries: A lower 75 -> ok, C upper 40 -> ok, D 0 -> ok (D 0 makes method 2 n.d. by holder_share=0 rule)
+for edge in "75 A" "40 C"; do
+    set -- $edge
+    SEED_L_MODE="" seed_thesis_done "估值算术单测 LT3 边界：$1 在 $2 档闭区间端点" "$tmp/seedL.pl"
+    cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 10 --basis "12 个月流通" --evidence circ_supply
+    cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value "$1" --basis "区间闭端点测试" --tier "$2"
+    cr_run bash "$ctl" valuation "$RUN_ID"
+    cr_rc "LT3 calc exits 0 for boundary HS=$1 tier=$2" 0
+    cr_eq "LT3 boundary HS=$1 at tier $2 inclusive endpoint is ok not warn" "ok" "$(fcol valuation_holder_share_tier)"
+done
+
+SEED_L_MODE="" seed_thesis_done "估值算术单测 LT4：D 档非零偏离与旧账本兼容" "$tmp/seedL.pl"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 10 --basis "12 个月流通" --evidence circ_supply
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 5 --basis "D 档应为 0 的偏离测试" --tier D
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_eq "LT4 holder_share 5 in D tier (band 0) is warn" "warn" "$(fcol valuation_holder_share_tier)"
+
+# Legacy ledger: holder_share assumption seeded straight into judgments.tsv without holder_share_tier fact
+SEED_L_MODE="" seed_thesis_done "估值算术单测 LT5：旧账本未记档位时不误报 warn" "$tmp/seedL.pl"
+perl -I"$CR_ROOT/scripts/ledger" -MLedger=judgments_append,reseal -e '
+    my ($r) = @ARGV;
+    judgments_append($r, ["assumption", "-", "holder_share=50（旧格式无档位）", "holder_share", "50", "-", "-", "-", "-", "-", "待证据", "2026-12-07T00:00:00Z"]);
+    reseal($r);
+' "$RUN_DIR"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 10 --basis "12 个月流通" --evidence circ_supply
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_eq "LT5 legacy ledger without holder_share_tier fact gets '-' (no warning)" "-" "$(fcol valuation_holder_share_tier)"

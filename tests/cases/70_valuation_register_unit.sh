@@ -263,9 +263,9 @@ cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 0 --basis "
 cr_rc "supply_12m of zero is a usage error" 2
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value -1 --basis "随手写的"
 cr_rc "a negative supply_12m is a usage error" 2
-cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 101 --basis "随手写的"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 101 --basis "随手写的" --tier A
 cr_rc "holder_share above 100 is a usage error" 2
-cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value -1 --basis "随手写的"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value -1 --basis "随手写的" --tier A
 cr_rc "a negative holder_share is a usage error" 2
 cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 0 --basis "随手写的"
 cr_rc "discount_rate of zero is a usage error" 2
@@ -573,7 +573,7 @@ cr_eq "a 404 (not_found) chart is requested once per dataType, never retried (fe
 # exclusion itself is inside the sealed ledger; peers.tsv stays four columns.
 cr_run bash "$ctl" init "估值登记单测：peer exclude 闸门前" --asset HYPE
 early_id="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
-cr_run bash "$ctl" peer "$early_id" exclude --peer p01 --reason "测试"
+cr_run bash "$ctl" peer "$early_id" exclude --peer p01 --reason "测试" --reason-code yield_interest --facts market_cap
 cr_rc "peer exclude before thesis done exits 3" 3
 
 seed "估值登记单测：peer exclude 与情景前缀" "the peer-exclude run's "
@@ -583,20 +583,50 @@ cr_rc "exclude fixture peer 1 registers" 0
 cr_run bash "$ctl" peer "$RUN_ID" add --coingecko peerb --llama peer-b --basis "推理消费"
 cr_rc "exclude fixture peer 2 registers" 0
 
-b4="$(cat "$RUN_DIR/facts.tsv"; cat "$RUN_DIR/seal")"
+b4="$(cat "$RUN_DIR/facts.tsv"; cat "$RUN_DIR/peers.tsv"; cat "$RUN_DIR/seal")"
 cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01
 cr_rc "peer exclude without --reason is a usage error" 2
-cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason ""
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "同业费用含节点分账毛额口径不可比" --facts market_cap
+cr_rc "peer exclude without --reason-code is a usage error" 2
+cr_out "missing --reason-code message names the allowed codes" 'yield_interest.*gross_vs_burn.*subsidy.*double_count.*other'
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "同业费用含节点分账毛额口径不可比" --reason-code gross_vs_burn
+cr_rc "peer exclude without --facts and without --claims is a usage error" 2
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "同业费用含节点分账毛额口径不可比" --reason-code bogus_code --facts market_cap
+cr_rc "peer exclude with a reason-code outside the closed set is a usage error" 2
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "" --reason-code gross_vs_burn --facts market_cap
 cr_rc "peer exclude with an empty reason is refused" 1
-cr_run bash "$ctl" peer "$RUN_ID" exclude --peer no-such-peer --reason "不存在"
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer no-such-peer --reason "不存在" --reason-code yield_interest --facts market_cap
 cr_rc "peer exclude for an unregistered peer is refused" 1
-cr_eq "refused peer exclude wrote nothing" "$b4" "$(cat "$RUN_DIR/facts.tsv"; cat "$RUN_DIR/seal")"
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "同业金库收益口径不同" --reason-code yield_interest --facts no_such_fact
+cr_rc "peer exclude --facts naming an unregistered fact key is refused" 1
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "同业分配依赖补贴" --reason-code subsidy --claims c99
+cr_rc "peer exclude --claims naming an unregistered claim id is refused" 1
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "同业金库收益口径不同" --reason-code yield_interest --facts "market_cap,"
+cr_rc "peer exclude --facts with an empty item after comma is refused" 1
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "凑不够字数" --reason-code other --facts market_cap
+cr_rc "peer exclude --reason-code other with reason shorter than 20 non-space chars is refused" 1
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "   只有十个字的兜底理由         " --reason-code other --facts market_cap
+cr_rc "peer exclude --reason-code other counts non-space characters only" 1
+cr_run bash "$ctl" peer "$RUN_ID" include --peer p01 --reason-code yield_interest --facts market_cap
+cr_rc "peer include rejects --reason-code with a usage error" 2
+cr_run perl -I"$CR_ROOT/scripts/ledger" "$CR_ROOT/scripts/valuation/valuation_calc.pl" "$RUN_DIR" peer exclude \
+    --peer p01 --reason "直接调脚本也必须有理由码" --facts market_cap
+cr_rc "valuation_calc.pl itself enforces --reason-code on peer exclude" 2
+cr_eq "refused peer exclude wrote nothing" "$b4" "$(cat "$RUN_DIR/facts.tsv"; cat "$RUN_DIR/peers.tsv"; cat "$RUN_DIR/seal")"
 
-cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p02 --reason "同业费用含节点分账毛额，主体为净回购销毁，口径不可比"
-cr_rc "peer exclude exits 0" 0
+ex_reason="同业费用含节点分账毛额，主体为净回购销毁，口径不可比"
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p02 --reason "$ex_reason" --reason-code gross_vs_burn --facts market_cap --claims c01
+cr_rc "peer exclude with valid reason-code and facts/claims exits 0" 0
 cr_has "peer_excluded_p02 row booked with value 1" "$RUN_DIR/facts.tsv" '^peer_excluded_p02\t1\t'
-cr_has "peer_excluded_p02 note keeps the verbatim reason" "$RUN_DIR/facts.tsv" '口径不可比'
-cr_run bash "$ctl" peer "$RUN_ID" exclude --peer peer-b --reason "同业费用含节点分账毛额，主体为净回购销毁，口径不可比"
+cr_eq "peer_excluded_p02 note stores reason_code and refs without polluting peer_excluded_reason" "ok" \
+    "$(perl -I"$CR_ROOT/scripts/ledger" -MLedger=facts_rows -e '
+        my $run = $ARGV[0];
+        my ($r) = grep { $_->[0] eq "peer_excluded_p02" } facts_rows($run);
+        my $n = $r ? ($r->[7] // "") : "";
+        print(($n =~ /^reason_code=gross_vs_burn; refs=market_cap,c01; exclude_reason=(.+)\z/s
+            && $1 eq $ARGV[1]) ? "ok" : "bad:$n");
+    ' "$RUN_DIR" "$ex_reason")"
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer peer-b --reason "$ex_reason" --reason-code gross_vs_burn --facts market_cap --claims c01
 cr_rc "repeating peer exclude by coingecko id is idempotent and exits 0" 0
 cr_eq "idempotent peer exclude leaves one marker row" "1" \
     "$(grep -c '^peer_excluded_p02	' "$RUN_DIR/facts.tsv" || true)"
@@ -608,8 +638,9 @@ cr_eq "peers.tsv still has four columns" "4" \
 cr_run bash "$ctl" peer "$RUN_ID" include --peer p02
 cr_rc "peer include exits 0" 0
 cr_has "peer include flips marker value to 0" "$RUN_DIR/facts.tsv" '^peer_excluded_p02\t0\t'
-cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p02 --reason "同业费用含节点分账毛额，主体为净回购销毁，口径不可比"
-cr_rc "re-exclude for valuation effect" 0
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p02 --reason "$ex_reason" --reason-code other --facts circ_supply,market_cap --claims c01
+cr_rc "peer exclude with controlled other code and >=20-char specific reason exits 0" 0
+cr_run bash "$ctl" peer "$RUN_ID" include --peer p02 --reason "复核后恢复入样"
 
 cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "bear：自带中文冒号前缀的假设" --revenue 0.8 --multiple 0.8 --facts market_cap
 cr_rc "scenario with repeated bear prefix exits 0" 0
@@ -654,7 +685,7 @@ cr_rc "peer add accepts a mechanism-specific basis" 0
 # ---- assumption basis placeholders and n.d. evidence facts are refused at registration
 cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 1000000000 --basis "数据不可用，占位符"
 cr_rc "assumption refuses 占位符/数据不可用 basis" 1
-cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "先按占位比例填"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "先按占位比例填" --tier B
 cr_rc "assumption refuses 占位 in holder_share basis too" 1
 perl -I"$CR_ROOT/scripts/ledger" -MLedger=facts_upsert,reseal -e '
     facts_upsert($ARGV[0], ["nd_evid_fact", "n.d.", "USD", "CoinGecko", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "源不可用（HTTP 429）"]);
@@ -690,3 +721,56 @@ cr_eq "p01_holders_revenue_30d is n.d. when holders chart 404s" "n.d." "$(hr_fco
 cr_has "p01_holders_revenue_30d n.d. reason records not-found" "$RUN_DIR/facts.tsv" \
     '^p01_holders_revenue_30d\tn\.d\..*检索范围内未发现'
 unset STUB_PEER_NO_HR STUB_PEER_LOG
+
+# ---- holder_share --tier registration rules: --tier required only for holder_share, A/B/C/D closed set,
+# value inside/outside band NEVER changes the exit code of assumption add (soft band), tier stored in facts.tsv
+# key holder_share_tier while judgments.tsv row keeps the verbatim basis.
+seed "holder_share --tier 登记规则" "tier-reg-"
+treg_dir="$RUN_DIR"
+treg_j0="$(cat "$RUN_DIR/judgments.tsv")"
+treg_f0="$(cat "$RUN_DIR/facts.tsv")"
+treg_s0="$(cat "$RUN_DIR/seal")"
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "回购用掉一半收入"
+cr_rc "holder_share without --tier is a usage error" 2
+cr_out "missing --tier message lists tiers A B C D" 'A.*B.*C.*D'
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "回购用掉一半收入" --tier ""
+cr_rc "holder_share with empty --tier is a usage error" 2
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "回购用掉一半收入" --tier E
+cr_rc "holder_share with --tier E is a usage error" 2
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --basis "回购用掉一半收入" --tier b
+cr_rc "holder_share with lowercase --tier b is a usage error" 2
+cr_run bash "$ctl" assumption "$RUN_ID" add --key supply_12m --value 120 --basis "按解锁表推算" --tier B
+cr_rc "supply_12m rejects --tier with a usage error" 2
+cr_run bash "$ctl" assumption "$RUN_ID" add --key discount_rate --value 10 --basis "一成折现率" --tier A
+cr_rc "discount_rate rejects --tier with a usage error" 2
+cr_run perl -I"$CR_ROOT/scripts/ledger" "$CR_ROOT/scripts/valuation/valuation_calc.pl" "$RUN_DIR" assumption add \
+    --key holder_share --value 50 --basis "直接调脚本也必须有档位"
+cr_rc "valuation_calc.pl itself enforces --tier on holder_share assumption" 2
+cr_eq "rejected --tier registrations left judgments.tsv untouched" "$treg_j0" "$(cat "$RUN_DIR/judgments.tsv")"
+cr_eq "rejected --tier registrations left facts.tsv untouched" "$treg_f0" "$(cat "$RUN_DIR/facts.tsv")"
+cr_eq "rejected --tier registrations left seal untouched" "$treg_s0" "$(cat "$RUN_DIR/seal")"
+
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 50 --tier B \
+    --basis "官方公布固定比例购毁但治理可调整，分母为已入账链上收入" --evidence fees_30d
+cr_rc "holder_share 50 with in-band --tier B exits 0" 0
+cr_eq "in-band registration books holder_share_tier=B in facts.tsv" "B" \
+    "$(awk -F'\t' '$1 == "holder_share_tier" { print $2 }' "$treg_dir/facts.tsv")"
+cr_eq "holder_share basis text in judgments.tsv stays verbatim without tier suffix" "0" \
+    "$(awk -F'\t' '$2 == "assumption" && $5 == "holder_share" && $12 !~ /^已被 / { print $4 }' "$treg_dir/judgments.tsv" | grep -c 'tier=' || true)"
+
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 20 --tier B \
+    --basis "团队自由裁量回购且无固定比例承诺，但暂按 B 档登记测试软约束"
+cr_rc "holder_share 20 outside tier B 40-75 band is NOT refused (soft band, exit 0)" 0
+cr_eq "out-of-band soft registration still updates holder_share_tier=B" "B" \
+    "$(awk -F'\t' '$1 == "holder_share_tier" { print $2 }' "$treg_dir/facts.tsv")"
+cr_eq "out-of-band soft registration stores value 20 as current assumption" "20" \
+    "$(awk -F'\t' '$2 == "assumption" && $5 == "holder_share" && $12 !~ /^已被 / { print $6 }' "$treg_dir/judgments.tsv")"
+
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 75 --tier A --basis "硬编码自动回购下限测试"
+cr_rc "holder_share 75 is inside tier A inclusive lower bound (75-100)" 0
+cr_run bash "$ctl" assumption "$RUN_ID" add --key holder_share --value 0 --tier D --basis "无价值捕获路径，D 档固定为 0"
+cr_rc "holder_share 0 with --tier D exits 0" 0
+cr_eq "holder_share_tier follows the latest registration to D" "D" \
+    "$(awk -F'\t' '$1 == "holder_share_tier" { print $2 }' "$treg_dir/facts.tsv")"
+cr_eq "seal still verifies after tier assumption updates" "ok" \
+    "$(perl -I"$CR_ROOT/scripts/ledger" -MLedger -e 'print Ledger::seal_status($ARGV[0])' "$treg_dir")"

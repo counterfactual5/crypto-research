@@ -28,8 +28,8 @@ usage: crypto_research_ctl.sh init "<问题>" --asset <ticker>
        crypto_research_ctl.sh signpost <运行编号> add (--thesis <t 编号> | --scenario <b 编号>) --observe "<观测量>" --threshold "<阈值>" --at "<时点>"
        crypto_research_ctl.sh catalyst <运行编号> add --date <YYYY-MM-DD> --source "<URL 或文档名>" --text "<事件>" --impact <high|medium|low>
        crypto_research_ctl.sh peer <运行编号> add --coingecko <id> --llama <协议标识> --basis "<依据>" [--paprika <CoinPaprika id>]   (the three options repeat, in that order, for several peers)
-       crypto_research_ctl.sh peer <运行编号> exclude --peer <编号或id> --reason "<口径不可比原因>" | include --peer <编号或id> [--reason "<原因>"]
-       crypto_research_ctl.sh assumption <运行编号> add --key <supply_12m|revenue_growth|holder_share|discount_rate> --value <数> --basis "<依据>" [--evidence <事实 key 或 c 编号>]
+       crypto_research_ctl.sh peer <运行编号> exclude --peer <编号或id> --reason "<口径不可比原因>" --reason-code <yield_interest|gross_vs_burn|subsidy|double_count|other> (--facts <事实 key,…> | --claims <c 编号,…>) | include --peer <编号或id> [--reason "<原因>"]
+       crypto_research_ctl.sh assumption <运行编号> add --key <supply_12m|revenue_growth|holder_share|discount_rate> --value <数> --basis "<依据>" [--evidence <事实 key 或 c 编号>] [--tier <A|B|C|D>，holder_share 必填]
        crypto_research_ctl.sh scenario <运行编号> add --name <bear|base|bull> --text "<经营假设>" --revenue <比例> --multiple <比例> (--facts <事实 key,…> | --claims <c 编号,…>)
        crypto_research_ctl.sh ruling <运行编号> add --follow <1|2> --reason "<另一法为什么折价>"
        crypto_research_ctl.sh valuation <运行编号> [--window <30d|90d|365d>] | --done
@@ -462,22 +462,48 @@ case "$sub" in
             peer)
                 action="${1:-}"; shift
                 if [[ "$action" == exclude || "$action" == include ]]; then
-                    p_args=() rsn="" have_rsn=0
+                    p_args=() rsn="" have_rsn=0 rc="" have_rc=0 efacts="" have_efacts=0 eclaims="" have_eclaims=0
                     while [[ $# -gt 0 ]]; do
                         case "$1" in
                             --peer) [[ $# -ge 2 ]] || die_usage; p_args+=(--peer "$2"); shift 2 ;;
                             --peer=*) p_args+=(--peer "${1#--peer=}"); shift ;;
                             --reason) [[ $# -ge 2 ]] || die_usage; rsn="$2"; have_rsn=1; shift 2 ;;
                             --reason=*) rsn="${1#--reason=}"; have_rsn=1; shift ;;
+                            --reason-code) [[ $# -ge 2 ]] || die_usage; [[ "$have_rc" -eq 0 ]] || die_usage; rc="$2"; have_rc=1; shift 2 ;;
+                            --reason-code=*) [[ "$have_rc" -eq 0 ]] || die_usage; rc="${1#--reason-code=}"; have_rc=1; shift ;;
+                            --facts) [[ $# -ge 2 ]] || die_usage; [[ "$have_efacts" -eq 0 ]] || die_usage; efacts="$2"; have_efacts=1; shift 2 ;;
+                            --facts=*) [[ "$have_efacts" -eq 0 ]] || die_usage; efacts="${1#--facts=}"; have_efacts=1; shift ;;
+                            --claims) [[ $# -ge 2 ]] || die_usage; [[ "$have_eclaims" -eq 0 ]] || die_usage; eclaims="$2"; have_eclaims=1; shift 2 ;;
+                            --claims=*) [[ "$have_eclaims" -eq 0 ]] || die_usage; eclaims="${1#--claims=}"; have_eclaims=1; shift ;;
                             *) die_usage ;;
                         esac
                     done
                     [[ ${#p_args[@]} -gt 0 ]] || die_usage
-                    if [[ "$action" == exclude ]]; then [[ "$have_rsn" -eq 1 ]] || die_usage; fi
-                    if [[ "$have_rsn" -eq 1 ]]; then
-                        exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" peer "$action" "${p_args[@]}" --reason "$rsn"
+                    if [[ "$action" == include ]]; then
+                        if [[ "$have_rc" -eq 1 || "$have_efacts" -eq 1 || "$have_eclaims" -eq 1 ]]; then
+                            echo "error: --reason-code/--facts/--claims 只用于 peer exclude，include 不收" >&2; exit 2
+                        fi
+                        if [[ "$have_rsn" -eq 1 ]]; then
+                            exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" peer include "${p_args[@]}" --reason "$rsn"
+                        fi
+                        exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" peer include "${p_args[@]}"
                     fi
-                    exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" peer "$action" "${p_args[@]}"
+                    if [[ "$have_rc" -eq 0 || -z "$rc" ]]; then
+                        echo "error: peer exclude 须指定 --reason-code <yield_interest|gross_vs_burn|subsidy|double_count|other>" >&2; exit 2
+                    fi
+                    case "$rc" in
+                        yield_interest|gross_vs_burn|subsidy|double_count|other) ;;
+                        *) echo "error: 未知 --reason-code $rc（只限 yield_interest|gross_vs_burn|subsidy|double_count|other）" >&2; exit 2 ;;
+                    esac
+                    if [[ "$have_efacts" -eq 0 && "$have_eclaims" -eq 0 ]]; then
+                        echo "error: peer exclude 须挂证据：--facts <事实 key,...> 或 --claims <c 编号,...> 至少给一个" >&2; exit 2
+                    fi
+                    [[ "$have_rsn" -eq 1 ]] || { echo "error: peer exclude 须写明 --reason 口径不可比原因" >&2; exit 2; }
+                    x_args=(--reason "$rsn" --reason-code "$rc")
+                    [[ "$have_efacts" -eq 1 ]] && x_args+=(--facts "$efacts")
+                    [[ "$have_eclaims" -eq 1 ]] && x_args+=(--claims "$eclaims")
+                    # p_args is non-empty, so the combined array expansion is safe under bash 3.2 set -u
+                    exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" peer exclude "${p_args[@]}" "${x_args[@]}"
                 fi
                 [[ "$action" == add ]] || die_usage
                 # several peers in one command: --coingecko <id> --llama <协议标识> --basis "<依据>" repeated in
@@ -557,7 +583,7 @@ case "$sub" in
             assumption)
                 action="${1:-}"; shift
                 [[ "$action" == add ]] || die_usage
-                key="" value="" basis="" ev=""
+                key="" value="" basis="" ev="" tier="" have_tier=0
                 while [[ $# -gt 0 ]]; do
                     case "$1" in
                         --key) [[ $# -ge 2 ]] || die_usage; key="$2"; shift 2 ;;
@@ -568,6 +594,8 @@ case "$sub" in
                         --basis=*) basis="${1#--basis=}"; shift ;;
                         --evidence) [[ $# -ge 2 ]] || die_usage; ev="$2"; shift 2 ;;
                         --evidence=*) ev="${1#--evidence=}"; shift ;;
+                        --tier) [[ $# -ge 2 ]] || die_usage; [[ "$have_tier" -eq 0 ]] || die_usage; tier="$2"; have_tier=1; shift 2 ;;
+                        --tier=*) [[ "$have_tier" -eq 0 ]] || die_usage; tier="${1#--tier=}"; have_tier=1; shift ;;
                         *) die_usage ;;
                     esac
                 done
@@ -589,7 +617,18 @@ case "$sub" in
                 if [[ "$rc" -eq 1 ]]; then echo "error: --value 不是数: $value" >&2; exit 2
                 elif [[ "$rc" -eq 2 ]]; then echo "error: --value 超出 $key 的取值范围: $value" >&2; exit 2
                 fi
+                if [[ "$key" == holder_share ]]; then
+                    case "$tier" in
+                        A|B|C|D) [[ "$have_tier" -eq 1 ]] || { echo "error: holder_share 必须带 --tier A|B|C|D（A 合约硬约束 75%–100% / B 承诺比例但可调 40%–75% / C 纯自由裁量 10%–40% / D 无捕获路径 0%）" >&2; exit 2; } ;;
+                        *) echo "error: holder_share 必须带 --tier A|B|C|D（A 合约硬约束 75%–100% / B 承诺比例但可调 40%–75% / C 纯自由裁量 10%–40% / D 无捕获路径 0%）" >&2; exit 2 ;;
+                    esac
+                elif [[ "$have_tier" -eq 1 ]]; then
+                    echo "error: --tier 只用于 --key holder_share，$key 不收" >&2; exit 2
+                fi
                 case "$basis" in ''|*$'\t'*|*$'\n'*) refused "缺依据，或依据带制表符/换行，拒绝登记" ;; esac
+                if [[ "$have_tier" -eq 1 ]]; then
+                    exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" assumption add --key "$key" --value "$value" --basis "$basis" --evidence "$ev" --tier "$tier"
+                fi
                 exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" assumption add --key "$key" --value "$value" --basis "$basis" --evidence "$ev" ;;
             scenario)
                 action="${1:-}"; shift

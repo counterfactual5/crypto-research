@@ -322,12 +322,32 @@ sub peer_aggregate_mult { # <fees|revenue|tvl> -> ($value, $n) of sum(mcap)/sum(
     return ($mcsum / $dsum, $n);
 }
 
+sub peer_exclusion_code { # <$pid> -> reason_code from peer_excluded_<pid> note when recorded, else ''
+    my ($pid) = @_;
+    my $r = $FACT{"peer_excluded_$pid"};
+    return '' unless $r && ($r->[1] // '') eq '1';
+    my $note = $r->[7] // '';
+    return $1 if $note =~ /\Areason_code=([^;]+);/;
+    return '';
+}
+
 sub peer_exclusion_bullets { # script bullets naming excluded peers (with reasons) and stale legs
     my (@ex, @st);
     for my $p (peers_rows($run)) {
         my $pid = $p->[0];
         my $why = peer_excluded_reason($pid);
-        push @ex, "$pid（$why）" if $why ne '';
+        if ($why ne '') {
+            my $code = peer_exclusion_code($pid);
+            if ($code eq 'other') {
+                push @ex, "$pid（理由码 other·兜底待人工复核：$why）";
+            }
+            elsif ($code ne '') {
+                push @ex, "$pid（理由码 $code：$why）";
+            }
+            else {
+                push @ex, "$pid（$why）"; # legacy marker rows without reason_code keep their format
+            }
+        }
         next if $why ne '';
         for my $leg (qw(fees revenue)) {
             next unless peer_leg_stale($pid, $leg);
@@ -836,6 +856,14 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
             }
             my $spw = peer_spread_warning();
             push @lines, "- $spw" if $spw ne '';
+            my $hsw = holder_share_tier_warning();
+            push @lines, "- $hsw" if $hsw ne '';
+            {
+                my $hstr = $FACT{valuation_holder_share_tier};
+                if ($hstr && ($hstr->[1] // '') eq 'ok' && ($hstr->[7] // '') ne '') {
+                    push @lines, '- ' . $hstr->[7];
+                }
+            }
             my @cf = exclusion_counterfactual_table_rows();
             if (@cf) {
                 push @lines, '', '排除前后对照（假设 peer exclude 未生效，仅披露排除裁量影响，不作正式目标价）：',
@@ -1416,6 +1444,12 @@ sub peer_spread_warning { # -> mandatory spread warning text when valuation_peer
     return $r->[7] // '';
 }
 
+sub holder_share_tier_warning { # -> holder_share tier soft-band deviation note when warn, else ''
+    my $r = $FACT{valuation_holder_share_tier};
+    return '' unless $r && ($r->[1] // '') eq 'warn';
+    return $r->[7] // '';
+}
+
 sub counter_active { # -> 1 when no_exclude_* holds a real counterfactual (a peer is excluded), else 0
     my $r = $FACT{no_exclude_tp_method1};
     return ($r && ($r->[1] // '') ne '-') ? 1 : 0;
@@ -1524,6 +1558,8 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
         . join('、', @su_claims) . '（不充当论点「已确认」支撑，明细见 REPORT 第 3 章）' if @su_claims;
     push @must, $pdw if $pdw ne '';
     push @must, $spw if $spw ne '';
+    my $hsw = holder_share_tier_warning();
+    push @must, $hsw if $hsw ne '';
     push @must, $forced if $forced ne '';
     push @must, unsuitable_compare_bullets();
     {
@@ -1573,6 +1609,7 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
         "- 主结论跟默认窗 $def；表内其它窗口只作对照（窗口为业绩统计口径，非持有期），不作主结论。",
         ($pdw ne '' ? "- $pdw" : ()),
         ($spw ne '' ? "- $spw" : ()),
+        ($hsw ne '' ? "- $hsw" : ()),
         '',
         peer_comps_brief_section(),
         '',
@@ -1668,6 +1705,9 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
         next if $why eq '';
         push @out, "BRIEF 漏了同业口径排除（未入样）的原因披露：$pid"
             if index($content, '未入样') < 0 || index($content, $why) < 0;
+        my $rcode = peer_exclusion_code($pid);
+        push @out, "BRIEF 漏了同业口径排除的理由码：$pid（$rcode）"
+            if $rcode ne '' && index($content, $rcode) < 0;
         my $disp = peer_display_name($p->[1]);
         my $n_need = 0;
         for my $leg (qw(fees revenue tvl)) {
@@ -1699,6 +1739,17 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
             if !defined $comp_sec || index($comp_sec, '倍数跨度') < 0;
         push @out, 'BRIEF 必须知道缺同业倍数跨度 >10× 提示'
             if !defined $must_sec || index($must_sec, '倍数跨度') < 0;
+    }
+    {
+        my $hsw = holder_share_tier_warning();
+        if ($hsw ne '') {
+            my ($conc_sec) = $content =~ /## 结论\n(.*?)(?:\n## |\z)/s;
+            my ($must_sec) = $content =~ /## 必须知道\n(.*?)(?:\n## |\z)/s;
+            push @out, 'BRIEF 结论漏了 holder_share 档位区间偏离提示'
+                if !defined $conc_sec || index($conc_sec, 'holder_share 档位区间偏离') < 0;
+            push @out, 'BRIEF 必须知道缺 holder_share 档位区间偏离提示'
+                if !defined $must_sec || index($must_sec, 'holder_share 档位区间偏离') < 0;
+        }
     }
     if ($FACT{no_exclude_tp_method1} && ($FACT{no_exclude_tp_method1}->[1] // '') ne '-') {
         my ($comp_sec) = $content =~ /## 同业对照\n(.*?)(?:\n## |\z)/s;

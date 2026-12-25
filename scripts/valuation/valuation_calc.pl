@@ -1,7 +1,7 @@
 #!/usr/bin/perl
 # valuation_calc.pl <run dir> peer add --coingecko <id> --llama <slug> --basis "<basis>" [--paprika <CoinPaprika id>]
 #               (the three options repeat, in that order, to register several peers with one /coins/markets request)
-#               | valuation_calc.pl <run dir> assumption add --key <k> --value <v> --basis "<basis>" [--evidence <fact key or claim id>]
+#               | valuation_calc.pl <run dir> assumption add --key <k> --value <v> --basis "<basis>" [--evidence <fact key or claim id>] [--tier <A|B|C|D>，holder_share 必填]
 #               | valuation_calc.pl <run dir> scenario add --name <bear|base|bull> --text "<text>" --revenue <ratio> --multiple <ratio> [--facts <keys>] [--claims <ids>]
 #               | valuation_calc.pl <run dir> ruling add --follow <1|2> --reason "<reason>"
 #               | valuation_calc.pl <run dir> calc [--window <30d|90d|365d>]
@@ -13,6 +13,7 @@
 # refusal writes nothing. Exit: 0 ok | 1 refused | 2 usage | 3 gate not met.
 use strict;
 use warnings;
+use Encode ();
 use Ledger qw(facts_rows facts_upsert claims_rows judgments_rows judgments_append judgments_set_state
               peers_rows peers_append state_get state_set reseal utc_now table_get);
 use Fetch qw(fetch_json retry_down);
@@ -20,7 +21,7 @@ use DefiLlama qw(tvl_probe chart_points window_sum);
 
 my $usage = <<'EOF';
 usage: valuation_calc.pl <run dir> peer add --coingecko <id> --llama <slug> --basis "<basis>" [--paprika <CoinPaprika id>]   (repeat the three options for several peers)
-       valuation_calc.pl <run dir> assumption add --key <supply_12m|revenue_growth|holder_share|discount_rate> --value <v> --basis "<basis>" [--evidence <ref>]
+       valuation_calc.pl <run dir> assumption add --key <supply_12m|revenue_growth|holder_share|discount_rate> --value <v> --basis "<basis>" [--evidence <ref>] [--tier <A|B|C|D>，holder_share 必填]
        valuation_calc.pl <run dir> scenario add --name <bear|base|bull> --text "<text>" --revenue <r> --multiple <m> [--facts <keys>] [--claims <ids>]
        valuation_calc.pl <run dir> ruling add --follow <1|2> --reason "<reason>"
        valuation_calc.pl <run dir> calc [--window <30d|90d|365d>]
@@ -38,6 +39,17 @@ sub usage_die { print STDERR "error: $_[0]" if @_; print STDERR $usage; exit 2 }
 sub refuse { print STDERR "REFUSED: $_[0]\n"; exit 1 }
 sub gate_fail { print STDERR "GATE: $_[0]\n"; exit 3 }
 sub has_break { return $_[0] =~ /\t/ || $_[0] =~ /\n/ }
+sub hs_tier_band { # <$tier> -> ($lo, $hi, $label) of the soft band, or empty list when outside A-D
+    my ($t) = @_;
+    return (75, 100, '合约硬约束')     if defined $t && $t eq 'A';
+    return (40, 75,  '承诺比例但可调') if defined $t && $t eq 'B';
+    return (10, 40,  '纯自由裁量')     if defined $t && $t eq 'C';
+    return (0,  0,   '无捕获路径')     if defined $t && $t eq 'D';
+    return ();
+}
+sub hs_tier_usage_msg { # single-line usage hint listing every tier label in order A B C D
+    return 'holder_share 须带 --tier A|B|C|D：A 合约硬约束 75%–100%，B 承诺比例但可调 40%–75%，C 纯自由裁量 10%–40%，D 无捕获路径 0%（数值偏离区间为软提示，不拒写；分母为已入账收入基数中流向持币人的比例）';
+}
 sub num_of { # a string -> a number, undef when it is not one
     my ($v) = @_;
     return undef if !defined $v || ref $v || $v eq '';
@@ -247,29 +259,84 @@ if ($action eq 'peer') {
     if ($subact eq 'exclude' || $subact eq 'include') {
         shift @ARGV;
         stage_gates_write();
-        my (@want, $reason, $have_reason);
-        ($reason, $have_reason) = ('', 0);
+        my (@want, $reason, $have_reason, $rc, $have_rc, $efacts, $have_efacts, $eclaims, $have_eclaims);
+        ($reason, $have_reason, $rc, $have_rc, $efacts, $have_efacts, $eclaims, $have_eclaims)
+            = ('', 0, '', 0, '', 0, '', 0);
         while (@ARGV) {
             my $a = shift @ARGV;
             my $v;
-            if ($a eq '--peer' || $a eq '--reason') {
+            if ($a eq '--peer' || $a eq '--reason' || $a eq '--reason-code' || $a eq '--facts' || $a eq '--claims') {
                 usage_die("$a needs a value\n") unless @ARGV;
                 $v = shift @ARGV;
             }
-            elsif ($a =~ /\A(--peer|--reason)=(.*)\z/s) {
+            elsif ($a =~ /\A(--peer|--reason|--reason-code|--facts|--claims)=(.*)\z/s) {
                 ($a, $v) = ($1, $2);
             }
             else {
                 usage_die("unknown option: $a\n");
             }
-            if ($a eq '--peer') { push @want, $v; }
-            else { usage_die("$a given more than once\n") if $have_reason; $reason = $v; $have_reason = 1; }
+            if ($a eq '--peer') { push @want, $v; next }
+            my $flag_seen = $a eq '--reason' ? \$have_reason : $a eq '--reason-code' ? \$have_rc
+                : $a eq '--facts' ? \$have_efacts : \$have_eclaims;
+            usage_die("$a given more than once\n") if $$flag_seen;
+            $$flag_seen = 1;
+            if ($a eq '--reason') { $reason = $v }
+            elsif ($a eq '--reason-code') { $rc = $v }
+            elsif ($a eq '--facts') { $efacts = $v }
+            else { $eclaims = $v }
         }
         usage_die('peer exclude/include 要给 --peer <p01 或 id 或 slug>\n') unless @want;
-        usage_die("peer exclude 要给 --reason \"<口径不可比原因>\"\n")
-            if $subact eq 'exclude' && !$have_reason;
-        refuse('排除原因带制表符或换行，拒绝登记') if has_break($reason);
+        if ($subact eq 'include') {
+            usage_die("--reason-code/--facts/--claims 只用于 peer exclude，include 不收\n")
+                if $have_rc || $have_efacts || $have_eclaims;
+            refuse('include --reason 带制表符或换行，拒绝登记') if has_break($reason);
+        }
+        else {
+            my $codes = 'yield_interest|gross_vs_burn|subsidy|double_count|other';
+            usage_die("peer exclude 须指定 --reason-code <$codes>\n") if !$have_rc || $rc eq '';
+            usage_die("未知 --reason-code $rc（只限 $codes）\n")
+                unless $rc =~ /\A(?:yield_interest|gross_vs_burn|subsidy|double_count|other)\z/;
+            usage_die("peer exclude 须挂证据：--facts <事实 key,...> 或 --claims <c 编号,...> 至少给一个\n")
+                if !$have_efacts && !$have_eclaims;
+            usage_die("peer exclude 要给 --reason \"<口径不可比原因>\"\n") unless $have_reason;
+        }
+        refuse('原因带制表符或换行，拒绝登记') if has_break($reason);
         refuse('peer exclude 的 --reason 不能为空') if $subact eq 'exclude' && $reason eq '';
+        my $note_prefix = '';
+        if ($subact eq 'exclude') {
+            my @refs;
+            my %seen_ref;
+            my %fact_keys = map { ($_->[0] // '') => 1 } facts_rows($run);
+            my %claim_ids = map { ($_->[0] // '') => 1 } claims_rows($run);
+            if ($have_efacts) {
+                refuse('peer exclude --facts 不能为空或含制表符/换行/分号') if $efacts eq '' || $efacts =~ /[\t\r\n;]/;
+                for my $item (split /,/, $efacts, -1) {
+                    refuse('peer exclude --facts 含空编号') if $item eq '';
+                    refuse("peer exclude --facts 引用了账本里不存在的事实：$item") unless $fact_keys{$item};
+                    push @refs, $item unless $seen_ref{$item}++;
+                }
+            }
+            if ($have_eclaims) {
+                refuse('peer exclude --claims 不能为空或含制表符/换行/分号') if $eclaims eq '' || $eclaims =~ /[\t\r\n;]/;
+                for my $item (split /,/, $eclaims, -1) {
+                    refuse('peer exclude --claims 含空编号') if $item eq '';
+                    refuse("peer exclude --claims 引用了账本里不存在的主张：$item") unless $claim_ids{$item};
+                    push @refs, $item unless $seen_ref{$item}++;
+                }
+            }
+            refuse('peer exclude 至少要有一个有效 --facts 或 --claims 证据编号') unless @refs;
+            if ($rc eq 'other') {
+                my $compact = $reason;
+                $compact =~ s/\s+//g;
+                my $chars = eval { Encode::decode('UTF-8', $compact, Encode::FB_CROAK()) };
+                $chars = $compact unless defined $chars;
+                refuse('peer exclude --reason-code other 为受控兜底码，--reason 去空白后须至少 20 字写明具体不可比原因并挂证据')
+                    if length($chars) < 20;
+            }
+            # reason_code and refs go BEFORE exclude_reason= so peer_excluded_reason's
+            # /exclude_reason=(.+)\z extraction keeps returning the verbatim reason only
+            $note_prefix = "reason_code=$rc; refs=" . join(',', @refs) . '; ';
+        }
         my @all = peers_rows($run);
         my @pids;
         for my $w (@want) {
@@ -280,11 +347,10 @@ if ($action eq 'peer') {
             my $pid = $hit->[0];
             push @pids, $pid unless grep { $_ eq $pid } @pids;
         }
-        my $fm = fact_map();
         my @rows;
         for my $pid (@pids) {
             if ($subact eq 'exclude') {
-                push @rows, ["peer_excluded_$pid", '1', '-', '测算', '-', $NOW, $NOW, "exclude_reason=$reason"];
+                push @rows, ["peer_excluded_$pid", '1', '-', '测算', '-', $NOW, $NOW, "${note_prefix}exclude_reason=$reason"];
             }
             else {
                 my $r = $reason eq '' ? '恢复纳入倍数样本' : $reason;
@@ -504,8 +570,9 @@ if ($action eq 'assumption') {
     usage_die() unless ($ARGV[0] // '') eq 'add';
     shift @ARGV;
     stage_gates_write();
-    my %o = opts_of(qw(--key --value --basis --evidence));
-    my ($key, $value, $basis, $ev) = ($o{'--key'}, $o{'--value'}, $o{'--basis'}, $o{'--evidence'});
+    my $n_tier = count_opt('--tier');
+    my %o = opts_of(qw(--key --value --basis --evidence --tier));
+    my ($key, $value, $basis, $ev, $tier) = ($o{'--key'}, $o{'--value'}, $o{'--basis'}, $o{'--evidence'}, $o{'--tier'});
     my %keys = map { $_ => 1 } qw(supply_12m revenue_growth holder_share discount_rate);
     usage_die("--key 只能是 supply_12m、revenue_growth、holder_share 或 discount_rate: $key\n")
         unless $keys{ $key };
@@ -514,6 +581,13 @@ if ($action eq 'assumption') {
     usage_die("supply_12m 要大于 0: $value\n") if $key eq 'supply_12m' && $v <= 0;
     usage_die("holder_share 要在 0 到 100 之间: $value\n") if $key eq 'holder_share' && ($v < 0 || $v > 100);
     usage_die("discount_rate 要大于 0: $value\n") if $key eq 'discount_rate' && $v <= 0;
+    if ($key eq 'holder_share') {
+        my ($hs_t) = hs_tier_band($tier);
+        usage_die(hs_tier_usage_msg() . "\n") if $n_tier != 1 || !defined $hs_t;
+    }
+    else {
+        usage_die("--tier 只用于 --key holder_share\n") if $n_tier != 0;
+    }
     refuse('缺依据，或依据带制表符/换行，拒绝登记') if $basis eq '' || has_break($basis);
     refuse('assumption basis 不得写「占位」或「数据不可用」：无依据占位值会污染目标价分母')
         if $basis =~ /占位/ || $basis =~ /数据不可用/;
@@ -535,6 +609,13 @@ if ($action eq 'assumption') {
         next unless ($r->[1] // '') eq 'assumption' && ($r->[4] // '') eq $key
                  && ($r->[11] // '') !~ /\A已被 / && ($r->[0] // '') ne $new_id;
         judgments_set_state($run, $r->[0], "已被 $new_id 取代");
+    }
+    if ($key eq 'holder_share') {
+        # Soft-band tag lives in facts.tsv so judgments.tsv assumption rows keep their exact 13-column shape.
+        # Upserted in the same step as the new assumption, sealed once together with supersede states.
+        my ($lo, $hi) = hs_tier_band($tier);
+        facts_upsert($run, ['holder_share_tier', $tier, '-', '测算', '-', $NOW, $NOW,
+            "tier=$tier; band=$lo-$hi; value=$value; hs_id=$new_id"]);
     }
     reseal($run);
     print "$new_id\n";
@@ -1154,6 +1235,32 @@ sub compute { # -> everything one calc pass books and the gate re-derives
             push @rows, ['valuation_peer_spread', '-', '-', '测算', '-', $NOW, $NOW,
                 '入样费用/收入倍数最大÷最小均未超过 10×（或入样不足 2 家）'];
         }
+
+        # holder_share soft band check (Plan-A aware: method 2 scales linearly with holder_share, so
+        # band membership is a high-impact judgment, still soft here: warn fact + report disclosure only).
+        # Note text embeds tier, band and value so gate's note comparison catches tier-only edits too.
+        my $tfm = fact_map();
+        my $hs_t_row = $tfm->{holder_share_tier};
+        my $hs_tier = ($hs_t_row && ($hs_t_row->[1] // '') =~ /\A[ABCD]\z/) ? $hs_t_row->[1] : '';
+        if (!defined $HS) {
+            push @rows, ['valuation_holder_share_tier', '-', '-', '测算', '-', $NOW, $NOW,
+                'holder_share 假设未登记，无档位区间可核对'];
+        }
+        elsif ($hs_tier eq '') {
+            push @rows, ['valuation_holder_share_tier', '-', '-', '测算', '-', $NOW, $NOW,
+                '未登记 holder_share 档位（旧账本或未走 --tier 登记），跳过档位区间提示'];
+        }
+        else {
+            my ($lo, $hi, $tlabel) = hs_tier_band($hs_tier);
+            if ($HS >= $lo && $HS <= $hi) {
+                push @rows, ['valuation_holder_share_tier', 'ok', '-', '测算', '-', $NOW, $NOW,
+                    "holder_share 档位核对：$HS% 在所选 $hs_tier 档（$tlabel）允许区间 ${lo}%–${hi}% 内（软约束，分母为已入账收入基数流向持币人的比例）"];
+            }
+            else {
+                push @rows, ['valuation_holder_share_tier', 'warn', '-', '测算', '-', $NOW, $NOW,
+                    "holder_share 档位区间偏离提示：所选 $hs_tier 档（$tlabel）允许区间 ${lo}%–${hi}%，但当前 holder_share=" . fmt($HS) . "% 超出该区间（软约束不拒写、不改公式与目标价，仅提示档位或数值不一致；分母口径为已入账收入基数流向持币人的比例）"];
+            }
+        }
     }
 
     return {
@@ -1470,7 +1577,12 @@ if ($action eq 'calc') {
     for my $r (@{ $c->{rows} }) { print "$r->[0]\t$r->[1]\t$r->[2]\n" }
     print "rating\t$c->{band}\t-\n";
     for my $k (@{ $c->{miss_ass} }) {
-        print "缺假设: $k：assumption $run_id add --key $k --value <数> --basis \"<依据>\"\n";
+        if ($k eq 'holder_share') {
+            print "缺假设: $k：assumption $run_id add --key holder_share --value <数> --basis \"<依据>\" --tier <A|B|C|D>\n";
+        }
+        else {
+            print "缺假设: $k：assumption $run_id add --key $k --value <数> --basis \"<依据>\"\n";
+        }
     }
     for my $n (@{ $c->{miss_scen} }) {
         print "缺情景: $n：scenario $run_id add --name $n --text \"<经营假设>\" --revenue <比例> --multiple <比例> --facts <事实 key,…>\n";
@@ -1536,7 +1648,7 @@ if ($action eq 'gate') {
         }
         for my $row (@{ $c->{rows} }) {
             my $key = $row->[0];
-            next unless $key =~ /\A(?:mult_|p[0-9]+_mult_|peer_median_mult_|compare_(?:30|90|365)d_|tp_selected_method\z|valuation_window_days\z|valuation_peer_flow_n\z|valuation_window_note\z|valuation_peer_spread\z|no_exclude_(?:peer_median_mult_|tp_method)|single_peer_ref_price\z)/;
+            next unless $key =~ /\A(?:mult_|p[0-9]+_mult_|peer_median_mult_|compare_(?:30|90|365)d_|tp_selected_method\z|valuation_window_days\z|valuation_peer_flow_n\z|valuation_window_note\z|valuation_peer_spread\z|valuation_holder_share_tier\z|no_exclude_(?:peer_median_mult_|tp_method)|single_peer_ref_price\z)/;
             my $stored = $fm->{$key};
             push @mismatch, $key unless $stored && $stored->[1] eq $row->[1] && ($stored->[7] // '') eq $row->[7];
         }
