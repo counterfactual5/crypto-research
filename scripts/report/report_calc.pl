@@ -149,16 +149,18 @@ sub num_unit { # <value string> <unit> -> display value and its Chinese unit wor
     return $w eq '%' ? "$shown%" : "$shown $w";
 }
 
-sub nd_disp { # <$why raw note> -> n.d.（…） flattening redundant 源不可用（…） wrapper (缺： -> 缺 )
+sub nd_disp { # <$why raw note> -> n.d.（…） flattening redundant 源不可用（…） / 检索范围内未发现（…） wrapper (缺： -> 缺 )
     my ($why) = @_;
     $why = '' unless defined $why;
     return 'n.d.（源不可用）' if $why eq '';
-    if ($why =~ /\A源不可用（(.*)）\z/s) {
-        my $inner = $1;
-        $inner =~ s/\A缺：/缺 /;
-        return 'n.d.（源不可用：' . $inner . '）';
+    for my $cat ('源不可用', '检索范围内未发现') {
+        if ($why =~ /\A\Q$cat\E（(.*)）\z/s) {
+            my $inner = $1;
+            $inner =~ s/\A缺：/缺 /;
+            return 'n.d.（' . $cat . '：' . $inner . '）';
+        }
     }
-    return 'n.d.（' . $why . '）'; # non-源不可用 notes (e.g. 检索范围内未发现（…）) stay verbatim
+    return 'n.d.（' . $why . '）'; # notes without those two outer wrappers stay verbatim
 }
 
 sub fact_cell { # a facts.tsv row -> what {{facts:key}} renders to

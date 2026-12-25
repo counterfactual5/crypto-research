@@ -896,9 +896,11 @@ cr_run bash "$ctl" report "$RUN_ID" --done
 cr_rc "report --done (with brief_gate_checks) passes when tp_target is n.d. with flattened reason" 0
 cr_eq "BRIEF 主结论目标价与空间 n.d. 均压平为 源不可用：…" "1" \
     "$(grep -cE '目标价 n\.d\.（源不可用：缺 circ_supply） · 空间 n\.d\.（源不可用：没有可采用的目标价）' "$RUN_DIR/BRIEF.md" || true)"
-cr_eq "BRIEF 两法行 plain_fact_disp 压平源不可用备注但原样保留非源不可用备注" "1" \
-    "$(grep -cF -- '- 第 1 法目标价 n.d.（源不可用：缺 fees_1y,revenue_1y） · 第 2 法目标价 n.d.（检索范围内未发现（同业持币人收入序列为空））' "$RUN_DIR/BRIEF.md" || true)"
+cr_eq "BRIEF 两法行 plain_fact_disp 同时压平源不可用与检索范围内未发现备注" "1" \
+    "$(grep -cF -- '- 第 1 法目标价 n.d.（源不可用：缺 fees_1y,revenue_1y） · 第 2 法目标价 n.d.（检索范围内未发现：同业持币人收入序列为空）' "$RUN_DIR/BRIEF.md" || true)"
 cr_eq "整份 BRIEF 不再出现 n.d.（源不可用（ 双层括号" "0" \
     "$(grep -cF -- 'n.d.（源不可用（' "$RUN_DIR/BRIEF.md" || true)"
+cr_eq "整份 BRIEF 不再出现 n.d.（检索范围内未发现（ 双层括号" "0" \
+    "$(grep -cF -- 'n.d.（检索范围内未发现（' "$RUN_DIR/BRIEF.md" || true)"
 cr_run bash "$ctl" brief "$RUN_ID"
 cr_rc "ctl brief prints flattened n.d. BRIEF without rewriting" 0

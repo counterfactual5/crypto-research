@@ -107,7 +107,7 @@ chap_has "a raw row without a source row renders the bare [披露]" 4 '9876543 �
 chap_has "a 测算 row renders display-rounded 值 单位 [测算]" 4 '55\.00 美元 \[测算\]'
 chap_has "a unitless value carries no unit word" 4 '0\.5 \[测算\]'
 chap_has "a long-decimal unitless fact renders 4 display decimals without trailing zeros" 4 'Beta 0\.2797 \[测算\]'
-chap_has "an n.d. row renders n.d.（理由）" 3 'n\.d\.（检索范围内未发现（响应无 max_supply））'
+chap_has "an n.d. row renders flattened n.d.（检索范围内未发现：理由）" 3 'n\.d\.（检索范围内未发现：响应无 max_supply）'
 chap_has "a confirmed claim short label renders （已确认）[披露][nNN]" 2 'c01（已确认）\[披露\]\[n02\]'
 chap_has "an unverified claim short label renders （未核验）[媒体][nNN]" 3 'c02（未核验）\[媒体\]\[n03\]'
 chap_has "a confirmed claim with a flag short label renders （已确认；标注）[媒体][nNN]" 3 'c03（已确认；引句未核对）\[媒体\]\[n04\]'
@@ -518,16 +518,20 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
     state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
     reseal($run);
 ' "$RUN_DIR"
-cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "占位缺数示例：{{facts:nd_burn}}；空理由示例：{{facts:nd_empty}}。"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "占位缺数示例：{{facts:nd_burn}}；空理由示例：{{facts:nd_empty}}；检索缺数示例：{{facts:tp_method2}}。"
 cr_run bash "$ctl" report "$RUN_ID"
 cr_rc "n.d. flatten fixture renders report" 0
 chap_has "chapter 1 placeholder n.d. note 源不可用（缺：burn_rate） flattens to n.d.（源不可用：缺 burn_rate）" 1 \
     'n\.d\.（源不可用：缺 burn_rate）'
 chap_has "chapter 1 placeholder n.d. with empty note renders n.d.（源不可用）" 1 \
     '空理由示例：n\.d\.（源不可用）'
+chap_has "chapter 1 placeholder n.d. note 检索范围内未发现（…） flattens to n.d.（检索范围内未发现：…）" 1 \
+    '检索缺数示例：n\.d\.（检索范围内未发现：同业持币人收入序列为空）'
 chap_has "chapter 4 fear_greed table cell flattens 源不可用 wrapper" 4 \
     'n\.d\.（源不可用：HTTP 429）'
 chap_has "chapter 9 emotion sentence flattens 源不可用 wrapper" 9 \
     '恐惧与贪婪指数n\.d\.（源不可用：HTTP 429）'
 cr_eq "整份 REPORT 不再出现 n.d.（源不可用（ 双层括号" "0" \
     "$(grep -cF -- 'n.d.（源不可用（' "$RUN_DIR/REPORT.md" || true)"
+cr_eq "整份 REPORT 不再出现 n.d.（检索范围内未发现（ 双层括号" "0" \
+    "$(grep -cF -- 'n.d.（检索范围内未发现（' "$RUN_DIR/REPORT.md" || true)"

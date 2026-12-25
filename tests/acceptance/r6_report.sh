@@ -69,8 +69,8 @@ render_num() { # <value as the ledger holds it> <unit>
 }
 fact_render() { # <run dir> <key> -> what {{facts:key}} must render to
     # Independent oracle from report.md display rule: n.d. notes keep their text inside n.d.（…）, except
-    # a redundant outer 源不可用（…） wrapper which becomes 源不可用：… (inner leading 缺： -> 缺 );
-    # an empty note defaults to 源不可用. Non-源不可用 notes like 检索范围内未发现（…） are NOT unwrapped.
+    # a redundant outer 源不可用（…） or 检索范围内未发现（…） wrapper which becomes <类别>：… (inner leading 缺： -> 缺 );
+    # an empty note defaults to 源不可用. Notes without those two outer wrappers are NOT unwrapped.
     local r v u s e id note
     r="$(awk -F'\t' -v k="$2" '$1 == k' "$1/facts.tsv" | head -n 1)"
     v="$(printf '%s\n' "$r" | cut -f2)"; u="$(printf '%s\n' "$r" | cut -f3)"
@@ -79,11 +79,12 @@ fact_render() { # <run dir> <key> -> what {{facts:key}} must render to
         note="$(printf '%s\n' "$r" | cut -f8)"
         if [[ -z "$note" ]]; then
             note="源不可用"
-        elif [[ "$note" == 源不可用（*） ]]; then
-            note="${note#源不可用（}"
-            note="${note%）}"
-            if [[ "$note" == 缺：* ]]; then note="缺 ${note#缺：}"; fi
-            note="源不可用：$note"
+        elif [[ "$note" == 源不可用（*） || "$note" == 检索范围内未发现（*） ]]; then
+            case "$note" in
+                源不可用（*）) note="${note#源不可用（}"; note="${note%）}"; note="源不可用：$note" ;;
+                *) note="${note#检索范围内未发现（}"; note="${note%）}"; note="检索范围内未发现：$note" ;;
+            esac
+            if [[ "$note" == *：缺：* ]]; then note="${note/：缺：/：缺 }"; fi
         fi
         printf 'n.d.（%s）\n' "$note"
     elif [[ "$s" == "测算" ]]; then render_num "$v" "$u"; printf ' [测算]\n'
@@ -258,7 +259,7 @@ selftest6() { # this probe's own machinery must be right before its red can mean
     printf 's01\tsignpost\tt01\t-\t近 30 天协议费用\t低于 1 亿美元\t每月 5 日公布后\t-\t-\t-\t-\tt01\t-\t%s\n' "$ts" > "$d/judgments.tsv"
     check_eq "自检：测算行的事实渲染成「值 单位 [测算]」" "55.00 美元 [测算]" "$(fact_render "$d" price)"
     check_eq "自检：原始行的事实渲染成「值 单位 [披露][n]」" "735421097 美元 [披露][n01]" "$(fact_render "$d" tvl)"
-    check_eq "自检：n.d. 的事实渲染成「n.d.（理由）」" "n.d.（检索范围内未发现（响应无 max_supply））" "$(fact_render "$d" max_supply)"
+    check_eq "自检：n.d. 的检索范围内未发现 note 压平成「n.d.（检索范围内未发现：理由）」" "n.d.（检索范围内未发现：响应无 max_supply）" "$(fact_render "$d" max_supply)"
     printf 'nd_src\tn.d.\t-\t测算\t-\t%s\t%s\t源不可用（HTTP 429）\nnd_miss\tn.d.\t-\t测算\t-\t%s\t%s\t源不可用（缺：circ_supply）\nnd_empty\tn.d.\t-\t测算\t-\t%s\t%s\t\n' "$ts" "$ts" "$ts" "$ts" "$ts" "$ts" >> "$d/facts.tsv"
     check_eq "自检：oracle 把 源不可用（HTTP 429） 压平成 n.d.（源不可用：HTTP 429）" "n.d.（源不可用：HTTP 429）" "$(fact_render "$d" nd_src)"
     check_eq "自检：oracle 把 源不可用（缺：circ_supply） 压平成 n.d.（源不可用：缺 circ_supply）" "n.d.（源不可用：缺 circ_supply）" "$(fact_render "$d" nd_miss)"
