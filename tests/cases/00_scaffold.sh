@@ -1,4 +1,5 @@
-# 00_scaffold.sh — the scaffold entry and the skill frontmatter hold. No feature logic is tested here.
+# 00_scaffold.sh — the scaffold entry, root ignore/disclaimer hygiene and the skill frontmatter hold.
+# No feature logic is tested here.
 ctl="$(cr_root)/scripts/crypto_research_ctl.sh"
 
 cr_run bash "$ctl" version
@@ -15,3 +16,12 @@ skill="$(cr_root)/SKILL.md"
 cr_file "SKILL.md exists at the skill root" "$skill"
 cr_has "frontmatter opens with a name" "$skill" '^name: crypto-research$'
 cr_has "frontmatter carries a description" "$skill" '^description: .+'
+
+# File-text checks (not git check-ignore) so exported archives without .git still verify.
+gitignore="$(cr_root)/.gitignore"
+readme="$(cr_root)/README.md"
+cr_file ".gitignore exists at the skill root" "$gitignore"
+cr_has ".gitignore ignores .env" "$gitignore" '^\.env$'
+cr_has ".gitignore ignores .env.*" "$gitignore" '^\.env\.\*$'
+cr_has ".gitignore keeps .env.example trackable" "$gitignore" '^!\.env\.example$'
+cr_has "README states that outputs are not investment advice" "$readme" '不构成投资建议'

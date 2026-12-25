@@ -1,5 +1,10 @@
 .DS_Store
 
+# local environment secrets (example templates stay trackable); never committed
+.env
+.env.*
+!.env.example
+
 # research runs written by the skill at run time (the default research home); never part of the repository
 /workspace/
 # mistaken CRYPTO_RESEARCH_HOME under the repo root; never part of the repository
