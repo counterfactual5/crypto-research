@@ -35,6 +35,7 @@
 - `holder_share`（归持有者的分配比例，%）：回购、销毁、费用分红实际进持币人口袋的比例，**不是**金库余额占比；引用价值捕获主张或费用事实。`holder_share=0` 或价值捕获主张全部为 `检索范围内未发现` 时第二法记 `源不可用（无持币人路径…）`。
 - `discount_rate`（折现率，%）：给一个数并说明为什么；按波动率缩放评级带是 `[待证据]`，折现率同理。
 - 每个假设一条 `--basis`；有账本里的事实 key 或主张编号可引就给 `--evidence`，没有就空着——账本会标 `[待证据]`，闸门完成时逐条点名。证据必须存在，引用不存在的编号是拒绝。
+- **命令位置（顶层命令，退出 2 提示）：** `peer` / `assumption` / `scenario` / `ruling` 都是 `crypto_research_ctl.sh` 的顶层命令（如 `assumption <运行编号> add --key …`），不是 `valuation` 的子命令。写成 `valuation <运行编号> assumption add …`（嵌套任一这四个动词）属于用法错误：退出 2、零写入，并在通用 usage 前打印一行该动词的顶层命令写法提示，不静默改写参数。**改规则理由**：2026-12-25 联网实测（r001-20261225）模型把阶段名当成命令前缀，连发 4 条 `valuation r001-20261225 assumption add …` 全撞通用 usage 退出 2；通用列表虽含 `assumption` 用法但没点破「它是顶层命令、不是 valuation 子命令」，多耗一轮才改对。
 - **假设依据硬闸（`assumption add` 与 `compute`）：**
   - `assumption add` 直接拒绝（退出 1、账本零写入）：`--basis` 文本含 `占位` 或 `数据不可用`；或 `--evidence` 指向的**事实 key 在 `facts.tsv` 里的值为 `n.d.`**（引用不存在的编号照旧拒绝；`--evidence` 引主张编号 `cNN` 时按主张存在性校验，不查事实值）。
   - `compute` 的「无锚供应硬闸」（`unanchored_s`）：`facts.tsv` 中 `circ_supply` 行存在但值为 `n.d.`（`[0.5, 2.0]` 比值闸无法执行，12 个月分母无法核对），或 `supply_12m` 的 `basis` 文本含 `数据不可用`/`占位` 时：`tp_method1`、`tp_method1_fdv`、`tp_method2`、`tp_target`、三情景目标价、`upside_base`、`single_peer_ref_price` 全部入账 `n.d.`，评级写 `无法评级（流通量 circ_supply 缺失，supply_12m 无法核对）`。`--evidence` 填什么都不能解除；先重跑 `market` 补流通量。**`valuation --done` 仍可完成**——「无法评级」是合法可交付结论。

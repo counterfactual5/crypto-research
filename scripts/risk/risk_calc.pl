@@ -42,7 +42,17 @@ sub num_of { # a string -> a number, undef when it is not one
     return undef unless $v =~ /\A-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?\z/;
     return $v + 0;
 }
-sub fmt { my ($x) = @_; return 'n.d.' unless defined $x; return sprintf('%.12g', $x) }
+sub fmt { # <number> <unit>: display rounding shared with report display_num (unitless ratios 4 trimmed
+    # decimals, USD >= 1000 integer and below 1000 two decimals); facts.tsv keeps full precision
+    my ($x, $unit) = @_;
+    return 'n.d.' unless defined $x;
+    if ($unit eq 'USD') { return abs($x) >= 1000 ? sprintf('%.0f', $x) : sprintf('%.2f', $x) }
+    my $s = sprintf('%.4f', $x);
+    $s =~ s/0+\z// if $s =~ /\./;
+    $s =~ s/\.\z//;
+    $s = 0 if $s eq '-0';
+    return $s;
+}
 
 sub opts_of { # <allowed names...>: the rest of @ARGV -> %opt (name -> value, '' when not given); an
     # unknown option, a repeated one or a dangling flag is a usage error
@@ -97,13 +107,13 @@ sub script_rows { # the rows the ledger's facts support right now (docs/design/p
     my ($beta, $corr) = (numeric_fact('beta_90d'), numeric_fact('corr_90d'));
     if (defined $beta && defined $corr) {
         push @rows, ['correlation', $STATE_OF{recorded},
-                     '脚本入账：beta_90d=' . fmt($beta) . '、corr_90d=' . fmt($corr) . '（近 90 天对 BTC 的日收益）',
+                     '脚本入账：beta_90d=' . fmt($beta, '-') . '、corr_90d=' . fmt($corr, '-') . '（近 90 天对 BTC 的日收益）',
                      'facts:beta_90d,corr_90d', '-', '-', $NOW];
     }
     my $vol = numeric_fact('volume_24h');
     if (defined $vol) {
         push @rows, ['liquidity', $STATE_OF{recorded},
-                     '脚本入账：只覆盖了成交额（volume_24h=' . fmt($vol) . ' 美元）；盘口深度与零成交时段没有查',
+                     '脚本入账：只覆盖了成交额（volume_24h=' . fmt($vol, 'USD') . ' 美元）；盘口深度与零成交时段没有查',
                      'facts:volume_24h', '-', '-', $NOW];
     }
     return @rows;

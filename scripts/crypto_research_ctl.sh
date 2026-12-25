@@ -47,6 +47,15 @@ usage: crypto_research_ctl.sh init "<问题>" --asset <ticker>
 EOF
 }
 die_usage() { usage >&2; exit 2; }
+# <token after run id> <next token>: valuation register verbs are top-level commands; nested calls fail
+# either in the arity precheck or in the valuation branch, so both share this one hint before usage
+valuation_usage() {
+    case "${1:-}" in
+        peer|assumption|scenario|ruling)
+            printf '用法提示：crypto_research_ctl.sh %s <运行编号> %s ...（%s 是顶层命令，不要嵌在 valuation 后面）\n' "$1" "${2:-add}" "$1" >&2 ;;
+    esac
+    die_usage
+}
 refused() { echo "REFUSED: $1" >&2; exit 1; }
 
 [[ -f "$LEDGER_PL" ]] || { echo "error: $LEDGER_PL not found next to the entry" >&2; exit 2; }
@@ -143,7 +152,7 @@ case "$sub" in
             next|wave|market|facts|verify|brief) [[ $# -eq 1 ]] || die_usage ;;
             scope) [[ $# -ge 1 && $# -le 3 ]] || die_usage ;;
             fundamentals) [[ $# -ge 1 ]] || die_usage ;;
-            valuation) [[ $# -ge 1 && $# -le 3 ]] || die_usage ;;
+            valuation) [[ $# -ge 1 && $# -le 3 ]] || valuation_usage "${2:-}" "${3:-}" ;;
             report) [[ $# -ge 1 && $# -le 2 ]] || die_usage ;;
             risk|narrative) [[ $# -ge 1 ]] || die_usage ;;
             sources) [[ $# -eq 1 ]] || die_usage ;;
@@ -646,7 +655,7 @@ case "$sub" in
                 elif [[ $# -eq 1 && "$1" == "--done" ]]; then
                     exec bash "$here/scripts/valuation/valuation.sh" "$RUN_DIR" gate
                 else
-                    die_usage
+                    valuation_usage "${1:-}" "${2:-}"
                 fi ;;
             risk)
                 # the run id is shifted off already: nothing left is the list, a --done left is the gate.

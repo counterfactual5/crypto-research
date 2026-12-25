@@ -304,3 +304,25 @@ cr_eq "refused trim/sentence risk rows left ledger and seal untouched" "$rsk_tri
 cr_run bash "$ctl" risk "$RUN_ID" add --category concentration \
     --text "[推断] 换手率或达 1.25%" --source "https://example.test/h" --severity low --thesis t01
 cr_rc "a decimal point inside its own [推断] sentence stays exempt" 0
+
+# ---- script rows carry display precision matching the report body, not 12 significant digits
+# Expected values are computed independently by the rounding rule in references/risk.md (and report display_num):
+#   0.242196484596 -> 4 decimals ("%.4f" = 0.2422, 5th digit 9 rounds up; trailing zeros trimmed -> 0.2422)
+#   0.121534122245 -> 4 decimals ("%.4f" = 0.1215, 5th digit 3 rounds down -> 0.1215)
+#   9876543 USD (>= 1000) -> integer 9876543
+seed "0.242196484596"
+perl -I"$CR_ROOT/scripts/ledger" -MLedger=facts_upsert,reseal -e '
+    my ($r) = @ARGV;
+    facts_upsert($r, ["corr_90d", 0.121534122245, "-", "测算", "-", "2026-12-07T00:00:00Z", "2026-12-07T00:00:00Z", "inputs: closes,btc_closes"]);
+    reseal($r);
+' "$RUN_DIR"
+cr_run bash "$ctl" risk "$RUN_ID" cover --category unlocks --state 检索范围内未发现 --checked "代币经济学文档"
+cr_rc "cover after 12-digit ratio facts exits 0" 0
+cr_eq "correlation script row rounds beta_90d and corr_90d to 4 trimmed decimals" \
+    "脚本入账：beta_90d=0.2422、corr_90d=0.1215（近 90 天对 BTC 的日收益）" \
+    "$(awk -F'\t' '$1 == "correlation" && $4 ~ /^facts:/ { print $3; exit }' "$RUN_DIR/risks.tsv")"
+cr_eq "liquidity script row writes volume_24h as integer dollars" \
+    "脚本入账：只覆盖了成交额（volume_24h=9876543 美元）；盘口深度与零成交时段没有查" \
+    "$(awk -F'\t' '$1 == "liquidity" && $4 ~ /^facts:/ { print $3; exit }' "$RUN_DIR/risks.tsv")"
+cr_eq "facts.tsv keeps full-precision corr_90d untouched" "0.121534122245" \
+    "$(awk -F'\t' '$1 == "corr_90d" { print $2; exit }' "$RUN_DIR/facts.tsv")"

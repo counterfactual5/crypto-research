@@ -59,3 +59,20 @@ cr_eq "init created exactly one run directory" 1 "$found"
 cr_run bash "$ctl" init "第二个问题" --asset HYPE
 run_id2="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
 cr_eq "a second init gets a different run id" "different" "$([[ "$run_id" != "$run_id2" ]] && echo different || echo same)"
+
+# valuation register verbs are top-level commands; nesting them under valuation exits 2 and names the top-level form
+j_before="$(cat "$home/$run_id2/judgments.tsv" 2>/dev/null || true)"
+p_before="$(cat "$home/$run_id2/peers.tsv" 2>/dev/null || true)"
+for verb in peer assumption scenario ruling; do
+    cr_run bash "$ctl" valuation "$run_id2" "$verb" add
+    cr_rc "valuation <run> $verb ... is a usage error (exit 2)" 2
+    cr_out "valuation <run> $verb ... names the top-level $verb command form" "用法提示：crypto_research_ctl\.sh $verb <运行编号> .*${verb} 是顶层命令"
+done
+cr_eq "nested valuation register attempts wrote no judgments" "$j_before" "$(cat "$home/$run_id2/judgments.tsv" 2>/dev/null || true)"
+cr_eq "nested valuation register attempts wrote no peers" "$p_before" "$(cat "$home/$run_id2/peers.tsv" 2>/dev/null || true)"
+cr_run bash "$ctl" valuation "$run_id2" assumption add --key supply_12m --value 51100000 --basis "解锁表推算" --evidence circ_supply
+cr_rc "long nested valuation assumption add (triggers arity precheck) exits 2" 2
+cr_out "long nested valuation assumption add also prints the top-level hint" '用法提示：crypto_research_ctl\.sh assumption <运行编号> add .*assumption 是顶层命令'
+cr_run bash "$ctl" valuation "$run_id2" --window 15d
+cr_rc "an invalid --window value still exits 2" 2
+cr_no_out "an invalid --window value does not print a top-level verb hint" '是顶层命令'
