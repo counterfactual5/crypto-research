@@ -504,7 +504,9 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
         ["peer_median_mult_revenue", 95.0923, "倍", "测算", "-", $TS, $TS,
          "inputs: p02_mult_revenue,p03_mult_revenue；同业 2 个（p02,p03）；离群: 无"],
         ["peer_median_mult_tvl", 1.02, "倍", "测算", "-", $TS, $TS,
-         "inputs: p03_mult_tvl；同业 1 个（p03）；离群: 无"]);
+         "inputs: p03_mult_tvl；同业 1 个（p03）；离群: 无"],
+        ["peer_median_mult_holders_revenue", 20, "倍", "测算", "-", $TS, $TS,
+         "inputs: p01_mult_holders_revenue,p02_mult_holders_revenue；同业 2 个（p01,p02）；离群: 无"]);
     reseal($run);
 ' "$RUN_DIR"
 cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
@@ -516,8 +518,12 @@ cr_eq "BRIEF main line gives current price next to target price" \
     "$main_prefix"
 cr_has "BRIEF names both method targets, two-method divergence and adopted method" "$RUN_DIR/BRIEF.md" \
     '^- 第 1 法目标价 66\.00 美元 · 第 2 法目标价 82\.00 美元 · 两法分歧 12\.40% · 目标价采用第 1 法$'
+cr_has "BRIEF peer table header includes holders_revenue column" "$RUN_DIR/BRIEF.md" \
+    '^\| 资产 \| 市值 \| 费用倍数 \| 收入倍数 \| 持币人收入倍数 \| TVL倍数 \|$'
+cr_has "BRIEF peer table caliber line lists holders_revenue denominator" "$RUN_DIR/BRIEF.md" \
+    '^- 口径：市值 ÷ 近一年费用 / 收入 / 持币人收入 / TVL（主窗）。$'
 cr_has "BRIEF median row carries each leg's sample count" "$RUN_DIR/BRIEF.md" \
-    '^| 同业中位 | — | 45\.4 倍（n=3） | 95\.1 倍（n=2） | 1\.0 倍（n=1） |$'
+    '^| 同业中位 | — | 45\.4 倍（n=3） | 95\.1 倍（n=2） | 20\.0 倍（n=2） | 1\.0 倍（n=1） |$'
 cr_has "BRIEF prints p01 basis verbatim" "$RUN_DIR/BRIEF.md" \
     '^- p01 AKASH-NETWORK basis：按量出售 GPU 算力租赁市场；Llama 费用记用户 lease 支出（低置信度）$'
 cr_has "BRIEF prints p02 basis verbatim" "$RUN_DIR/BRIEF.md" \
@@ -641,6 +647,9 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
         ["p01_mult_revenue", 20, "倍", "测算", "-", $TS, $TS, "inputs: x；序列陈旧，未进中位"],
         ["p02_mult_revenue", 40, "倍", "测算", "-", $TS, $TS, ""],
         ["p03_mult_revenue", 25, "倍", "测算", "-", $TS, $TS, ""],
+        ["p01_mult_holders_revenue", 20, "倍", "测算", "-", $TS, $TS, ""],
+        ["p02_mult_holders_revenue", 25, "倍", "测算", "-", $TS, $TS, ""],
+        ["p03_mult_holders_revenue", 30, "倍", "测算", "-", $TS, $TS, ""],
         ["peer_median_mult_fees", 45.3938, "倍", "测算", "-", $TS, $TS,
          "inputs: p01_mult_fees,p02_mult_fees；同业 2 个（p01,p02）；离群: 无"],
         ["peer_median_mult_revenue", 40, "倍", "测算", "-", $TS, $TS,
@@ -651,6 +660,7 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
 ' "$RUN_DIR"
 # fees aggregate (p03 excluded, p01+p02 in): mcsum=300, dsum=100/10+200/20=20 -> 300/20=15.0 (n=2).
 # revenue aggregate (p03 excluded and p01 stale on revenue): only p02 (mc 200, m 40 -> d 5) -> 40.0 (n=1).
+# holders_revenue aggregate (p03 excluded; p01, p02 valid): mcsum=300, dsum=100/20+200/25=5+8=13 -> 300/13=23.0769 -> 23.1 (n=2).
 cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
 cr_run bash "$ctl" report "$RUN_ID" --done
 cr_rc "report --done passes with excluded peer and stale leg disclosed" 0
@@ -658,8 +668,10 @@ cr_has "BRIEF excluded p03 row tags fees cell 未入样" "$RUN_DIR/BRIEF.md" \
     '\| MORPHEUSAI \| [^|]+ \| 40\.0 倍（未入样） \|'
 cr_has "BRIEF stale leg tags p01 revenue cell 陈旧未入样 only on that leg" "$RUN_DIR/BRIEF.md" \
     '\| AKASH-NETWORK \| [^|]+ \| 10\.0 倍 \| 20\.0 倍（陈旧未入样） \|'
-cr_has "BRIEF 市值加权 fees cell excludes p03 (15.0 倍, n=2)" "$RUN_DIR/BRIEF.md" \
-    '^\| 市值加权 \| — \| 15\.0 倍（n=2） \| 40\.0 倍（n=1） \|'
+cr_has "BRIEF 市值加权 cells exclude p03 and per-leg stale legs (15.0/40.0/23.1)" "$RUN_DIR/BRIEF.md" \
+    '^\| 市值加权 \| — \| 15\.0 倍（n=2） \| 40\.0 倍（n=1） \| 23\.1 倍（n=2） \| [^|]+ \|$'
+cr_has "BRIEF excluded p03 row marks holders_revenue cell 未入样 (checked by brief_gate_checks n_need)" "$RUN_DIR/BRIEF.md" \
+    '\| MORPHEUSAI \| [^|]+ \| [^|]+ \| [^|]+ \| 30\.0 倍（未入样） \|'
 cr_has "BRIEF discloses p03 exclusion with verbatim reason" "$RUN_DIR/BRIEF.md" \
     'p03.*费用为质押收益而非推理扣费，与主体口径不可比'
 cr_has "REPORT ch5 also discloses p03 exclusion reason" "$RUN_DIR/REPORT.md" \
@@ -864,3 +876,29 @@ cr_eq "other reason_code carries 兜底待人工复核 marker in BRIEF exclusion
     "$(grep -cF -- 'p03（理由码 other·兜底待人工复核：跨链结算与链下批发收入混合口径不同于链上按量付费）' "$RUN_DIR/BRIEF.md" || true)"
 cr_eq "in-band ok removes holder_share tier warning from BRIEF 结论" "0" "$(bsec_count 结论 'holder_share 档位区间偏离')"
 cr_eq "in-band ok removes holder_share tier warning from BRIEF 必须知道" "0" "$(bsec_count 必须知道 'holder_share 档位区间偏离')"
+
+# ---- BRIEF n.d. flattening (plain_fact_disp + main_conclusion_fields) passes brief_gate_checks via report --done
+seed with
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    facts_upsert($run,
+        ["tp_target", "n.d.", "USD", "测算", "-", $TS, $TS, "源不可用（缺：circ_supply）"],
+        ["upside_base", "n.d.", "%", "测算", "-", $TS, $TS, "源不可用（没有可采用的目标价）"],
+        ["tp_method1", "n.d.", "USD", "测算", "-", $TS, $TS, "源不可用（缺：fees_1y,revenue_1y）"],
+        ["tp_method2", "n.d.", "USD", "测算", "-", $TS, $TS, "检索范围内未发现（同业持币人收入序列为空）"],
+        ["tp_selected_method", "n.d.", "-", "测算", "-", $TS, $TS, "源不可用（没有可采用的目标价）"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "report --done (with brief_gate_checks) passes when tp_target is n.d. with flattened reason" 0
+cr_eq "BRIEF 主结论目标价与空间 n.d. 均压平为 源不可用：…" "1" \
+    "$(grep -cE '目标价 n\.d\.（源不可用：缺 circ_supply） · 空间 n\.d\.（源不可用：没有可采用的目标价）' "$RUN_DIR/BRIEF.md" || true)"
+cr_eq "BRIEF 两法行 plain_fact_disp 压平源不可用备注但原样保留非源不可用备注" "1" \
+    "$(grep -cF -- '- 第 1 法目标价 n.d.（源不可用：缺 fees_1y,revenue_1y） · 第 2 法目标价 n.d.（检索范围内未发现（同业持币人收入序列为空））' "$RUN_DIR/BRIEF.md" || true)"
+cr_eq "整份 BRIEF 不再出现 n.d.（源不可用（ 双层括号" "0" \
+    "$(grep -cF -- 'n.d.（源不可用（' "$RUN_DIR/BRIEF.md" || true)"
+cr_run bash "$ctl" brief "$RUN_ID"
+cr_rc "ctl brief prints flattened n.d. BRIEF without rewriting" 0

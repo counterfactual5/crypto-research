@@ -4,7 +4,7 @@
 # same twice; every placeholder spelling renders to the exact string the contract works out from the
 # ledger tables — a valued raw fact row as 值 单位 [披露][nNN] (display-rounded), one whose provider and
 # endpoint has no source row as bare [披露], a 测算 row as 值 单位 [测算] with a unitless value carrying no
-# unit word, an n.d. row as n.d.（理由）, a confirmed claim short label without a flag as cNN（已确认）[披露][nNN],
+# unit word, an n.d. row as n.d.（理由） (redundant 源不可用（…） flattened to 源不可用：…, non-源不可用 notes verbatim), a confirmed claim short label without a flag as cNN（已确认）[披露][nNN],
 # an unverified one as cNN（未核验）[媒体][nNN], a flagged one as cNN（已确认；标注）[媒体][nNN], a
 # 检索范围内未发现 claim without a source number (fixture source 闸门), and the judgment kinds thesis, signpost, scenario,
 # catalyst, assumption, ruling, rating and execution card each to the contract's shape; chapter 10
@@ -287,6 +287,12 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
         # hand-picked mcap / multiples: implied denominators are clean integers (fees: 10,10,10; rev: 5,5,16;
         # tvl: only p01=50). Aggregate fees = 700/30 = 23.33 -> 23.3 (NOT multiple-weighted 21000/700 = 30.0);
         # aggregate rev = 700/26 = 26.92 -> 26.9; aggregate tvl = 100/50 = 2.0 (p01 mcap only in both sums).
+        # holders_revenue: p01=10, p02=25, p03=40 -> median = 25 (n=3); aggregate = (100+200+400)/(100/10+200/25+400/40)
+        # = 700/(10+8+10) = 700/28 = 25.0 (n=3). Subject mult_holders_revenue = 8.5 -> 8.5 倍.
+        ["mult_holders_revenue", 8.5, "倍", "测算", "-", $TS, $TS, ""],
+        ["p01_mult_holders_revenue", 10, "倍", "测算", "-", $TS, $TS, ""],
+        ["p02_mult_holders_revenue", 25, "倍", "测算", "-", $TS, $TS, ""],
+        ["p03_mult_holders_revenue", 40, "倍", "测算", "-", $TS, $TS, ""],
         ["p01_market_cap", 100, "USD", "CoinGecko", "-", $TS, $TS, ""],
         ["p02_market_cap", 200, "USD", "CoinGecko", "-", $TS, $TS, ""],
         ["p03_market_cap", 400, "USD", "CoinGecko", "-", $TS, $TS, ""],
@@ -303,8 +309,8 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
          "inputs: p02_mult_revenue,p03_mult_revenue；同业 2 个（p02,p03）；离群: 无"],
         ["peer_median_mult_tvl", 1.02, "倍", "测算", "-", $TS, $TS,
          "inputs: p03_mult_tvl；同业 1 个（p03）；离群: 无"],
-        ["peer_median_mult_holders_revenue", 12.5, "倍", "测算", "-", $TS, $TS,
-         "inputs: p01_mult_holders_revenue；同业 1 个（p01）；离群: 无"],
+        ["peer_median_mult_holders_revenue", 25, "倍", "测算", "-", $TS, $TS,
+         "inputs: p01_mult_holders_revenue,p02_mult_holders_revenue,p03_mult_holders_revenue；同业 3 个（p01,p02,p03）；离群: 无"],
         ["mult_holders_revenue_fdv", 20.5, "倍", "测算", "-", $TS, $TS,
          "inputs: fdv,holders_revenue_30d"],
         ["valuation_window_days", 365, "天", "测算", "-", $TS, $TS, ""]);
@@ -313,14 +319,18 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
 ' "$RUN_DIR"
 cr_run bash "$ctl" report "$RUN_ID"
 cr_rc "peer-basis fixture renders" 0
-# expected cells from brief_mult (%.1f): 45.3938 -> 45.4, 95.0923 -> 95.1, 1.02 -> 1.0; n from each median's peer list (3, 2, 1)
+# expected cells from brief_mult (%.1f): 45.3938 -> 45.4, 95.0923 -> 95.1, 1.02 -> 1.0; n from each median's peer list (3, 2, 3, 1)
+chap_has "chapter 5 peer comps table header includes holders_revenue column" 5 \
+    '^\| 资产 \| 市值 \| 费用倍数 \| 收入倍数 \| 持币人收入倍数 \| TVL倍数 \|$'
+chap_has "chapter 5 p01 row shows holders_revenue cell in its own column" 5 \
+    '^\| AKASH-NETWORK \| [^|]+ \| 10\.0 倍 \| 20\.0 倍 \| 10\.0 倍 \| 2\.0 倍 \|$'
 chap_has "chapter 5 median row carries each leg's sample count" 5 \
-    '\| 同业中位 \| — \| 45\.4 倍（n=3） \| 95\.1 倍（n=2） \| 1\.0 倍（n=1） \|'
+    '\| 同业中位 \| — \| 45\.4 倍（n=3） \| 95\.1 倍（n=2） \| 25\.0 倍（n=3） \| 1\.0 倍（n=1） \|'
 # 市值加权 cells now carry their own contributing peer count n: fees has 3 peers (100/10+200/20+400/40=30,
 # 700/30 -> 23.3), revenue also sums all 3 here (100/20+200/40+400/25=26, 700/26=26.92 -> 26.9, so n=3 even
-# though this hand-seeded median note lists 2), tvl sums only p01 (m=2, others absent: n=1, 100/50=2.0).
+# though this hand-seeded median note lists 2), holders_revenue = 700/28 = 25.0 (n=3), tvl sums only p01 (m=2, others absent: n=1, 100/50=2.0).
 chap_has "chapter 5 市值加权 row is aggregate sum(mcap)/sum(denominator) with per-leg sample n" 5 \
-    '\| 市值加权 \| — \| 23\.3 倍（n=3） \| 26\.9 倍（n=3） \| 2\.0 倍（n=1） \|'
+    '\| 市值加权 \| — \| 23\.3 倍（n=3） \| 26\.9 倍（n=3） \| 25\.0 倍（n=3） \| 2\.0 倍（n=1） \|'
 chap_has "chapter 5 prints p01 basis verbatim" 5 \
     '^- p01 AKASH-NETWORK basis：按量出售 GPU 算力租赁市场；Llama 费用记用户 lease 支出（低置信度）$'
 chap_has "chapter 5 prints p02 basis verbatim" 5 \
@@ -343,21 +353,34 @@ perl -I"$CR_ROOT/scripts/ledger" -e '
         ["peer_excluded_p03", 1, "-", "测算", "-", $TS, $TS,
          "exclude_reason=费用是质押收益而非推理扣费，与主体口径不可比"],
         ["p01_mult_revenue", 20, "倍", "测算", "-", $TS, $TS,
-         "inputs: p01_market_cap,p01_revenue_1y；序列陈旧，未进中位"]);
+         "inputs: p01_market_cap,p01_revenue_1y；序列陈旧，未进中位"],
+        ["p02_mult_holders_revenue", 25, "倍", "测算", "-", $TS, $TS,
+         "inputs: p02_market_cap,p02_holders_revenue_1y；序列陈旧，未进中位"]);
     reseal($run);
 ' "$RUN_DIR"
 cr_run bash "$ctl" report "$RUN_ID"
 cr_rc "render with excluded peer and stale leg exits 0" 0
 chap_has "excluded p03 row marks fees cell 未入样 while keeping the multiple for reference" 5 \
     '\| MORPHEUSAI \| [^|]+ \| 40\.0 倍（未入样） \|'
+chap_has "excluded p03 row marks holders_revenue cell 未入样 too" 5 \
+    '\| MORPHEUSAI \| [^|]+ \| [^|]+ \| [^|]+ \| 40\.0 倍（未入样） \|'
 chap_has "stale revenue leg marks p01 revenue cell 陈旧未入样 only on that leg" 5 \
-    '\| AKASH-NETWORK \| [^|]+ \| [^|]+ \| 20\.0 倍（陈旧未入样） \|'
+    '\| AKASH-NETWORK \| [^|]+ \| 10\.0 倍 \| 20\.0 倍（陈旧未入样） \|'
+chap_has "stale holders_revenue leg marks p02 holders_revenue cell 陈旧未入样 while fees and revenue stay normal" 5 \
+    '\| RENDER-NETWORK-BME \| [^|]+ \| 20\.0 倍 \| 40\.0 倍 \| 25\.0 倍（陈旧未入样） \|'
 chap_has "p01 fees cell has no stale tag when only its revenue leg is stale" 5 \
     '\| AKASH-NETWORK \| [^|]+ \| 10\.0 倍 \|'
 chap_has "chapter 5 names excluded p03 and its verbatim reason outside basis line" 5 \
     '^- .*未入样.*p03.*费用是质押收益而非推理扣费，与主体口径不可比'
-chap_has "chapter 5 市值加权 fees aggregate drops excluded p03 and now sums p01+p02 (n=2): (100+200)/(10+10)=15" 5 \
-    '\| 市值加权 \| — \| 15\.0 倍（n=2） \|'
+# Independent hand calc after p03 excluded, p01 stale on revenue, p02 stale on holders_revenue:
+#   fees agg: p01+p02 -> mc 300, denom 10+10=20 -> 15.0 (n=2);
+#   revenue agg: p02 only (p01 stale on rev, p03 excluded) -> mc 200, denom 200/40=5 -> 40.0 (n=1);
+#   holders_revenue agg: p01 only (p03 excluded, p02 stale on hr) -> mc 100, denom 100/10=10 -> 10.0 (n=1);
+#   tvl agg: p01 only -> mc 100, denom 50 -> 2.0 (n=1).
+chap_has "chapter 5 市值加权 aggregates exclude excluded peers and each leg's stale peers" 5 \
+    '^\| 市值加权 \| — \| 15\.0 倍（n=2） \| 40\.0 倍（n=1） \| 10\.0 倍（n=1） \| 2\.0 倍（n=1） \|'
+chap_has "chapter 5 stale-leg bullet names p02 holders_revenue leg in Chinese" 5 \
+    '^- 未入样（序列陈旧）：.*p02 持币人收入腿'
 chap_has "p03 basis line itself stays verbatim" 5 \
     '^- p03 MORPHEUSAI basis：费用腿记 stETH 存款收益而非推理扣费（低置信度）$'
 
@@ -474,3 +497,37 @@ cr_has "BRIEF nd count breaks down subject vs peer direct missing" "$RUN_DIR/BRI
     '缺数或源不可用的事实 [0-9]+ 项.*主体直接取数缺 [0-9]+ 项、同业直接取数缺 [0-9]+ 项'
 cr_has "BRIEF discloses cited self+unchecked claim c01" "$RUN_DIR/BRIEF.md" \
     'self 且引句未核对.*c01'
+
+# ---- n.d. rendering flattens redundant 源不可用（…） to 源不可用：… (inner leading 缺： -> 缺 ),
+# leaves non-源不可用 notes verbatim, and defaults empty note to 源不可用 (checked across fact_cell in
+# narrative placeholders, main_conclusion_fields, plain_fact_disp and emotion/fg cells).
+cr_run bash "$ctl" init "渲染单测：n.d. 理由括号压平" --asset HYPE
+RUN_ID="$(printf '%s\n' "$CR_OUT" | tail -n 1)"; RUN_DIR="$home/$RUN_ID"
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert state_set reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    facts_upsert($run,
+        ["tp_target", "n.d.", "USD", "测算", "-", $TS, $TS, "源不可用（缺：circ_supply）"],
+        ["upside_base", "n.d.", "%", "测算", "-", $TS, $TS, "源不可用（没有可采用的目标价）"],
+        ["tp_method1", "n.d.", "USD", "测算", "-", $TS, $TS, "源不可用（缺：fees_1y,revenue_1y）"],
+        ["tp_method2", "n.d.", "USD", "测算", "-", $TS, $TS, "检索范围内未发现（同业持币人收入序列为空）"],
+        ["fear_greed", "n.d.", "点", "Alternative.me", "-", $TS, $TS, "源不可用（HTTP 429）"],
+        ["nd_empty", "n.d.", "-", "测算", "-", $TS, $TS, ""],
+        ["nd_burn", "n.d.", "-", "测算", "-", $TS, $TS, "源不可用（缺：burn_rate）"]);
+    state_set($run, $_, "done") for qw(scope market fundamentals thesis valuation risk);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "占位缺数示例：{{facts:nd_burn}}；空理由示例：{{facts:nd_empty}}。"
+cr_run bash "$ctl" report "$RUN_ID"
+cr_rc "n.d. flatten fixture renders report" 0
+chap_has "chapter 1 placeholder n.d. note 源不可用（缺：burn_rate） flattens to n.d.（源不可用：缺 burn_rate）" 1 \
+    'n\.d\.（源不可用：缺 burn_rate）'
+chap_has "chapter 1 placeholder n.d. with empty note renders n.d.（源不可用）" 1 \
+    '空理由示例：n\.d\.（源不可用）'
+chap_has "chapter 4 fear_greed table cell flattens 源不可用 wrapper" 4 \
+    'n\.d\.（源不可用：HTTP 429）'
+chap_has "chapter 9 emotion sentence flattens 源不可用 wrapper" 9 \
+    '恐惧与贪婪指数n\.d\.（源不可用：HTTP 429）'
+cr_eq "整份 REPORT 不再出现 n.d.（源不可用（ 双层括号" "0" \
+    "$(grep -cF -- 'n.d.（源不可用（' "$RUN_DIR/REPORT.md" || true)"

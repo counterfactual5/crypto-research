@@ -149,10 +149,22 @@ sub num_unit { # <value string> <unit> -> display value and its Chinese unit wor
     return $w eq '%' ? "$shown%" : "$shown $w";
 }
 
+sub nd_disp { # <$why raw note> -> n.d.（…） flattening redundant 源不可用（…） wrapper (缺： -> 缺 )
+    my ($why) = @_;
+    $why = '' unless defined $why;
+    return 'n.d.（源不可用）' if $why eq '';
+    if ($why =~ /\A源不可用（(.*)）\z/s) {
+        my $inner = $1;
+        $inner =~ s/\A缺：/缺 /;
+        return 'n.d.（源不可用：' . $inner . '）';
+    }
+    return 'n.d.（' . $why . '）'; # non-源不可用 notes (e.g. 检索范围内未发现（…）) stay verbatim
+}
+
 sub fact_cell { # a facts.tsv row -> what {{facts:key}} renders to
     my ($r) = @_;
     my ($v, $u, $s, $e, $note) = @{$r}[1, 2, 3, 4, 7];
-    return 'n.d.（' . ($note // '') . '）' if $v eq 'n.d.';
+    return nd_disp($note) if $v eq 'n.d.';
     $v = $FG_BAND{$v} // $v if ($u // '') eq '档';
     my $base = num_unit($v, $u);
     return "$base [测算]" if $s eq '测算';
@@ -294,12 +306,12 @@ sub peer_excluded_reason { # <$pid> -> verbatim exclude reason from facts row pe
 
 sub peer_leg_stale { # <$pid> <$leg> -> 1 when this leg's booked multiple was flagged stale by valuation
     my ($pid, $leg) = @_;
-    return 0 unless $leg eq 'fees' || $leg eq 'revenue';
+    return 0 unless $leg eq 'fees' || $leg eq 'revenue' || $leg eq 'holders_revenue';
     my $r = $FACT{"${pid}_mult_$leg"};
     return ($r && ($r->[7] // '') =~ /序列陈旧，未进中位/) ? 1 : 0;
 }
 
-sub peer_aggregate_mult { # <fees|revenue|tvl> -> ($value, $n) of sum(mcap)/sum(denominator) over valid peers
+sub peer_aggregate_mult { # <fees|revenue|holders_revenue|tvl> -> ($value, $n) of sum(mcap)/sum(denominator) over valid peers
     # Each peer with valid mcap and multiple m has leg denominator mcap/m (annual flow or TVL). Dividing
     # summed mcap by summed denominators over the SAME peer set gives the group aggregate multiple for
     # that leg without touching window-specific flow keys. A mcap-weighted mean of multiples (old formula)
@@ -349,9 +361,10 @@ sub peer_exclusion_bullets { # script bullets naming excluded peers (with reason
             }
         }
         next if $why ne '';
-        for my $leg (qw(fees revenue)) {
+        for my $leg (qw(fees revenue holders_revenue)) {
             next unless peer_leg_stale($pid, $leg);
-            push @st, "$pid " . ($leg eq 'fees' ? '费用' : '收入') . '腿';
+            my %lbl = (fees => '费用', revenue => '收入', holders_revenue => '持币人收入');
+            push @st, "$pid $lbl{$leg}腿";
         }
     }
     my @out;
@@ -360,7 +373,7 @@ sub peer_exclusion_bullets { # script bullets naming excluded peers (with reason
     return @out;
 }
 
-sub leg_peer_n { # <fees|revenue|tvl> -> peers behind peer_median_mult_<leg> (its note's peer list; else non-n.d. non-stale rows)
+sub leg_peer_n { # <fees|revenue|holders_revenue|tvl> -> peers behind peer_median_mult_<leg> (its note's peer list; else non-n.d. non-stale rows)
     my ($leg) = @_;
     my $r = $FACT{"peer_median_mult_$leg"} or return undef;
     my $note = $r->[7] // '';
@@ -416,6 +429,7 @@ sub peer_comps_table { # subject + peers + median (with leg sample counts) + agg
         brief_num('market_cap'),
         brief_num('mult_fees'),
         brief_num('mult_revenue'),
+        brief_num('mult_holders_revenue'),
         brief_num('mult_tvl'),
     ]);
     for my $p (@peers) {
@@ -434,6 +448,7 @@ sub peer_comps_table { # subject + peers + median (with leg sample counts) + agg
             brief_num("${pid}_market_cap"),
             $cell_for->('fees'),
             $cell_for->('revenue'),
+            $cell_for->('holders_revenue'),
             $cell_for->('tvl'),
         ];
     }
@@ -443,10 +458,12 @@ sub peer_comps_table { # subject + peers + median (with leg sample counts) + agg
             '—',
             brief_leg_median('fees'),
             brief_leg_median('revenue'),
+            brief_leg_median('holders_revenue'),
             brief_leg_median('tvl'),
         ];
         my ($wf, $nf) = peer_aggregate_mult('fees');
         my ($wr, $nr) = peer_aggregate_mult('revenue');
+        my ($wh, $nh) = peer_aggregate_mult('holders_revenue');
         my ($wt, $nt) = peer_aggregate_mult('tvl');
         my $agg = sub { my ($v, $n) = @_; defined $v ? brief_mult($v) . "（n=$n）" : 'n.d.' };
         push @rows, [
@@ -454,10 +471,11 @@ sub peer_comps_table { # subject + peers + median (with leg sample counts) + agg
             '—',
             $agg->($wf, $nf),
             $agg->($wr, $nr),
+            $agg->($wh, $nh),
             $agg->($wt, $nt),
         ];
     }
-    return kv_table(['资产', '市值', '费用倍数', '收入倍数', 'TVL倍数'], @rows);
+    return kv_table(['资产', '市值', '费用倍数', '收入倍数', '持币人收入倍数', 'TVL倍数'], @rows);
 }
 
 sub peer_noninclusion_bullets { # per-peer reasons a peer is absent from window fees samples (main + short windows)
@@ -525,7 +543,7 @@ sub peer_comps_brief_section { # BRIEF ## 同业对照
         # no hardcoded 「同赛道可比」: shortlist peers can differ in fee caliber (lease fees vs burn vs staking yield)
         push @out,
             "- 对照集：$names（$n 家，按短名单登记，非市值榜）。",
-            "- 口径：市值 ÷ 近一年费用 / 收入 / TVL（主窗）。",
+            "- 口径：市值 ÷ 近一年费用 / 收入 / 持币人收入 / TVL（主窗）。",
             "- 主结论第一法用同业中位；市值加权是该腿有效同业「市值合计 ÷ 分母合计」的整体倍数（非各倍数的加权平均）；括号 n 为该格实际入样同业数，未入样与陈旧腿不计入。";
         push @out, "- 样本偏少（登记 $n 家）：以个股倍数与实际入样 n 为准，聚合行只作摘要。" if $n < 5;
     }
@@ -639,7 +657,7 @@ sub fg_cell { # <key> [with band]: the reading cell of the sentiment table. A ro
     my ($k, $with_band) = @_;
     my $r = $FACT{$k};
     return 'n.d.（未入账）' unless $r;
-    return 'n.d.（' . ($r->[7] // '') . '）' if $r->[1] eq 'n.d.';
+    return nd_disp($r->[7]) if $r->[1] eq 'n.d.';
     my $v = display_num($r->[1], $r->[2] // '点');
     if ($with_band) {
         my $c = $FACT{fear_greed_class};
@@ -776,7 +794,7 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
             for my $k (@DERIVED_KEYS) {
                 my $r = $FACT{$k} or next;
                 my $unit = $UNIT_WORD{ $r->[2] } // $r->[2];
-                if ($r->[1] eq 'n.d.') { push @rows, [$k, 'n.d.（' . ($r->[7] // '') . '）', $unit, '-'] }
+                if ($r->[1] eq 'n.d.') { push @rows, [$k, nd_disp($r->[7]), $unit, '-'] }
                 else { push @rows, [$k, display_num($r->[1], $r->[2] // ''), $unit, '[测算]'] }
             }
             push @lines, '', kv_table(['项', '值', '单位', '出处'], @rows) if @rows;
@@ -1152,7 +1170,7 @@ sub emotion_coverage_sentence { # the one ch9 emotion/position line, shared with
         return '情绪与仓位：情绪只取全市场的恐惧与贪婪指数（最新读数 ' . $shown . $band . '，截至 '
             . fg_day('fear_greed') . '；Alternative.me 口径，不是本资产的情绪）；资金费率与未平仓量未取，仓位未覆盖。';
     }
-    my $why = $fg ? 'n.d.（' . ($fg->[7] // '') . '）' : '未入账';
+    my $why = $fg ? nd_disp($fg->[7]) : '未入账';
     return '情绪与仓位：未覆盖（恐惧与贪婪指数' . $why . '）；未取资金费率、未平仓量；不以价格强弱替代。';
 }
 
@@ -1288,9 +1306,9 @@ sub horizon_row_cells { # <30d|90d|365d> -> (tp_cell, upside_cell, band_cell)
         my $tp_r = $FACT{tp_target};
         my $up_r = $FACT{upside_base};
         my $tp_cell = !$tp_r ? 'n.d.（未入账）'
-            : ($tp_r->[1] eq 'n.d.' ? 'n.d.（' . ($tp_r->[7] // '') . '）' : (plain_money($tp_r) // 'n.d.（未入账）'));
+            : ($tp_r->[1] eq 'n.d.' ? nd_disp($tp_r->[7]) : (plain_money($tp_r) // 'n.d.（未入账）'));
         my $up_cell = !$up_r ? 'n.d.（未入账）'
-            : ($up_r->[1] eq 'n.d.' ? 'n.d.（' . ($up_r->[7] // '') . '）' : (plain_pct($up_r) // 'n.d.（未入账）'));
+            : ($up_r->[1] eq 'n.d.' ? nd_disp($up_r->[7]) : (plain_pct($up_r) // 'n.d.（未入账）'));
         my $band = rating_short_label();
         $band = 'n.d.' if $band eq '-' && (!$up_r || $up_r->[1] eq 'n.d.');
         return ($tp_cell, $up_cell, $band);
@@ -1303,7 +1321,7 @@ sub horizon_row_cells { # <30d|90d|365d> -> (tp_cell, upside_cell, band_cell)
     }
     my ($tpn, $why) = compare_prefix_tp($prefix);
     if (!defined $tpn) {
-        my $nd = 'n.d.（' . ($why // '源不可用') . '）';
+        my $nd = nd_disp($why);
         return ($nd, $nd, 'n.d.');
     }
     my $tp_cell = plain_money($tpn) // 'n.d.（源不可用）';
@@ -1326,12 +1344,12 @@ sub main_conclusion_fields { # (band, tp_display, up_display) for the default wi
     my $band = rating_short_label();
     my $tp = $FACT{tp_target}
         ? (($FACT{tp_target}[1] eq 'n.d.')
-            ? 'n.d.（' . ($FACT{tp_target}[7] // '') . '）'
+            ? nd_disp($FACT{tp_target}[7])
             : (plain_money($FACT{tp_target}) // '-'))
         : '-';
     my $up = $FACT{upside_base}
         ? (($FACT{upside_base}[1] eq 'n.d.')
-            ? 'n.d.（' . ($FACT{upside_base}[7] // '') . '）'
+            ? nd_disp($FACT{upside_base}[7])
             : (plain_pct($FACT{upside_base}) // '-'))
         : '-';
     return ($band, $tp, $up);
@@ -1388,9 +1406,7 @@ sub plain_fact_disp { # <fact key> <money|pct> -> plain_money / plain_pct displa
     my ($k, $kind) = @_;
     my $r = $FACT{$k} or return 'n.d.';
     if (($r->[1] // '') eq 'n.d.') {
-        my $why = $r->[7] // '';
-        $why = '源不可用' if $why eq '';
-        return 'n.d.（' . $why . '）';
+        return nd_disp($r->[7]);
     }
     return ($kind eq 'money' ? plain_money($r) : plain_pct($r)) // 'n.d.';
 }
@@ -1651,7 +1667,7 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
         if @peers_bg && index($content, '市值加权') < 0;
     push @out, 'BRIEF 同业对照的市值加权每格须带样本数 n=...（无有效同业样本时为 n.d.）'
         if @peers_bg
-        && $content !~ /^\| 市值加权 \| — \| (?:[^|\n]*（n=\d+）|n\.d\.) \| (?:[^|\n]*（n=\d+）|n\.d\.) \| (?:[^|\n]*（n=\d+）|n\.d\.) \|$/m;
+        && $content !~ /^\| 市值加权 \| — \| (?:[^|\n]*（n=\d+）|n\.d\.) \| (?:[^|\n]*（n=\d+）|n\.d\.) \| (?:[^|\n]*（n=\d+）|n\.d\.) \| (?:[^|\n]*（n=\d+）|n\.d\.) \|$/m;
     push @out, 'BRIEF 主结论行缺现价'
         if $content !~ /^- 主结论（默认窗[^\n]*· 现价 [^\n]+· 目标价 /m;
     my $sel_for_gate = selected_method_num();
@@ -1676,7 +1692,7 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
         if ($med_row) {
             my @cells = split /\|/, $med_row;
             my $idx = 2;
-            for my $leg (qw(fees revenue tvl)) {
+            for my $leg (qw(fees revenue holders_revenue tvl)) {
                 $idx++;
                 my $cell = $cells[$idx] // '';
                 next if $cell =~ /n\.d\.|—/;
@@ -1710,7 +1726,7 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
             if $rcode ne '' && index($content, $rcode) < 0;
         my $disp = peer_display_name($p->[1]);
         my $n_need = 0;
-        for my $leg (qw(fees revenue tvl)) {
+        for my $leg (qw(fees revenue holders_revenue tvl)) {
             my $v = brief_num("${pid}_mult_$leg");
             $n_need++ if $v ne '—' && $v ne 'n.d.';
         }

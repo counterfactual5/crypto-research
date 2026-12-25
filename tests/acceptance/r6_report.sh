@@ -68,11 +68,24 @@ render_num() { # <value as the ledger holds it> <unit>
     else printf '%s' "$shown"; fi
 }
 fact_render() { # <run dir> <key> -> what {{facts:key}} must render to
-    local r v u s e id
+    # Independent oracle from report.md display rule: n.d. notes keep their text inside n.d.（…）, except
+    # a redundant outer 源不可用（…） wrapper which becomes 源不可用：… (inner leading 缺： -> 缺 );
+    # an empty note defaults to 源不可用. Non-源不可用 notes like 检索范围内未发现（…） are NOT unwrapped.
+    local r v u s e id note
     r="$(awk -F'\t' -v k="$2" '$1 == k' "$1/facts.tsv" | head -n 1)"
     v="$(printf '%s\n' "$r" | cut -f2)"; u="$(printf '%s\n' "$r" | cut -f3)"
     s="$(printf '%s\n' "$r" | cut -f4)"; e="$(printf '%s\n' "$r" | cut -f5)"
-    if [[ "$v" == "n.d." ]]; then printf 'n.d.（%s）\n' "$(printf '%s\n' "$r" | cut -f8)"
+    if [[ "$v" == "n.d." ]]; then
+        note="$(printf '%s\n' "$r" | cut -f8)"
+        if [[ -z "$note" ]]; then
+            note="源不可用"
+        elif [[ "$note" == 源不可用（*） ]]; then
+            note="${note#源不可用（}"
+            note="${note%）}"
+            if [[ "$note" == 缺：* ]]; then note="缺 ${note#缺：}"; fi
+            note="源不可用：$note"
+        fi
+        printf 'n.d.（%s）\n' "$note"
     elif [[ "$s" == "测算" ]]; then render_num "$v" "$u"; printf ' [测算]\n'
     else
         id="$(awk -F'\t' -v s="$s" -v e="$e" '$2 == "一手" && $3 == s && $4 == e { print $1; exit }' "$1/sources.tsv")"
@@ -246,6 +259,10 @@ selftest6() { # this probe's own machinery must be right before its red can mean
     check_eq "自检：测算行的事实渲染成「值 单位 [测算]」" "55.00 美元 [测算]" "$(fact_render "$d" price)"
     check_eq "自检：原始行的事实渲染成「值 单位 [披露][n]」" "735421097 美元 [披露][n01]" "$(fact_render "$d" tvl)"
     check_eq "自检：n.d. 的事实渲染成「n.d.（理由）」" "n.d.（检索范围内未发现（响应无 max_supply））" "$(fact_render "$d" max_supply)"
+    printf 'nd_src\tn.d.\t-\t测算\t-\t%s\t%s\t源不可用（HTTP 429）\nnd_miss\tn.d.\t-\t测算\t-\t%s\t%s\t源不可用（缺：circ_supply）\nnd_empty\tn.d.\t-\t测算\t-\t%s\t%s\t\n' "$ts" "$ts" "$ts" "$ts" "$ts" "$ts" >> "$d/facts.tsv"
+    check_eq "自检：oracle 把 源不可用（HTTP 429） 压平成 n.d.（源不可用：HTTP 429）" "n.d.（源不可用：HTTP 429）" "$(fact_render "$d" nd_src)"
+    check_eq "自检：oracle 把 源不可用（缺：circ_supply） 压平成 n.d.（源不可用：缺 circ_supply）" "n.d.（源不可用：缺 circ_supply）" "$(fact_render "$d" nd_miss)"
+    check_eq "自检：oracle 把空 n.d. note 写成 n.d.（源不可用）" "n.d.（源不可用）" "$(fact_render "$d" nd_empty)"
     check_eq "自检：已确认且无标注的主张短标签带 [披露]" "c01（已确认）[披露][n02]" "$(claim_render "$d" c01)"
     check_eq "自检：未核验的主张短标签带 [媒体]" "c02（未核验）[媒体][n03]" "$(claim_render "$d" c02)"
     check_eq "自检：路标渲染成「观测量 → 阈值（时点）」" "近 30 天协议费用 → 低于 1 亿美元（每月 5 日公布后）" "$(sign_render "$d" s01)"
@@ -392,6 +409,8 @@ p1_main() {
     check_has "P1 BRIEF 有结论节" '## 结论' "$(cat "$f/BRIEF.md")"
     check_has "P1 BRIEF 有为何如此节" '## 为何如此' "$(cat "$f/BRIEF.md")"
     check_has "P1 BRIEF 有同业对照节" '## 同业对照' "$(cat "$f/BRIEF.md")"
+    check_has "P1 BRIEF 同业对照表含持币人收入倍数列" '| 资产 | 市值 | 费用倍数 | 收入倍数 | 持币人收入倍数 | TVL倍数 |' "$(cat "$f/BRIEF.md")"
+    check_has "P1 BRIEF 同业对照口径行含持币人收入分母" '- 口径：市值 ÷ 近一年费用 / 收入 / 持币人收入 / TVL（主窗）。' "$(cat "$f/BRIEF.md")"
     check_has "P1 BRIEF 同业表有费用倍数列" '费用倍数' "$(cat "$f/BRIEF.md")"
     check_has "P1 BRIEF 有情景敏感度节" '## 情景敏感度' "$(cat "$f/BRIEF.md")"
     check_has "P1 BRIEF 情景表有隐含目标价" '隐含目标价' "$(cat "$f/BRIEF.md")"
