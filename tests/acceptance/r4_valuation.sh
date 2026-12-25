@@ -766,6 +766,26 @@ v1_main() {
     check_has "V1 十倍的同业留在表里并标了离群" "离群: p03" "$(ff "$f" peer_median_mult_fees 8)"
     check_num "V1 中位「市值 / 年化费用」是其余两个同业里较大的那个" "$(perl -e 'my ($a, $b) = @ARGV; print $a > $b ? $a : $b' "$(ff "$f" p01_mult_fees 2)" "$(ff "$f" p02_mult_fees 2)")" "$(ff "$f" peer_median_mult_fees 2)"
     check_num "V1 中位数离均值很远（均值会被离群值拉动）" 0 "$(perl -e 'my ($x, @v) = @ARGV; my $m = 0; $m += $_ for @v; $m /= @v; print abs(($x - $m) / $m) > 0.5 ? 0 : 1' "$(ff "$f" peer_median_mult_fees 2)" "$(ff "$f" p01_mult_fees 2)" "$(ff "$f" p02_mult_fees 2)" "$(ff "$f" p03_mult_fees 2)")"
+    # spread expectation computed independently here from booked per-peer fee multiples that entered the median
+    # (non-n.d., note lacks 未进中位, peer not marked peer_excluded_<pid>=1): warn iff n>=2 and max/min > 10, else '-'.
+    check_eq "V1 valuation_peer_spread 与入样费用倍数独立最大最小比一致" \
+        "$(perl -e '
+            my ($f) = @ARGV;
+            open my $fh, "<", $f or die $!;
+            my (%ex, @v);
+            while (my $l = <$fh>) {
+                chomp $l;
+                my @c = split /\t/, $l, -1;
+                $ex{$1} = 1 if $c[0] =~ /\Apeer_excluded_(p\d+)\z/ && ($c[1] // "") eq "1";
+                push @v, [$1, 0 + $c[1], $c[7] // ""] if $c[0] =~ /\A(p\d+)_mult_fees\z/ && $c[1] ne "n.d.";
+            }
+            close $fh;
+            my @s = sort { $a->[1] <=> $b->[1] } grep { !$ex{$_->[0]} && $_->[2] !~ /未进中位/ } @v;
+            print (@s >= 2 && $s[0][1] > 0 && $s[-1][1] / $s[0][1] > 10 ? "warn" : "-");
+        ' "$f/facts.tsv")" "$(ff "$f" valuation_peer_spread 2)"
+    check_eq "V1 无 peer exclude 时 no_exclude_tp_method1 记 '-'（不显示对照、不占 n.d.）" "-" "$(ff "$f" no_exclude_tp_method1 2)"
+    check_eq "V1 无 peer exclude 时 5 个 no_exclude_* 键全部在账本且都为 '-'" 5 \
+        "$(awk -F'\t' '$1 ~ /^no_exclude_/ && $2 == "-" {n++} END {print n+0}' "$f/facts.tsv")"
     rating_check "V1" "$f"
     check_judgments4 "V1 完成" "$f"
     stop_check "V1"

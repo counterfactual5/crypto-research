@@ -361,6 +361,41 @@ chap_has "chapter 5 市值加权 fees aggregate drops excluded p03 and now sums 
 chap_has "p03 basis line itself stays verbatim" 5 \
     '^- p03 MORPHEUSAI basis：费用腿记 stETH 存款收益而非推理扣费（低置信度）$'
 
+# ---- spread warning and exclude counterfactual disclosures on REPORT ch5 (script-rendered from facts)
+cr_eq "chapter 5 omits counterfactual table when no_exclude facts are absent" "0" \
+    "$(chap "$RUN_DIR/REPORT.md" 5 | awk '/排除前后对照/{n++} END {print n+0}')"
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    my $nt = "；未排除口径对照（假设 peer exclude 未生效，仅披露不作正式目标价）";
+    facts_upsert($run,
+        ["valuation_peer_spread", "warn", "-", "测算", "-", $TS, $TS,
+         "入样同业倍数跨度 >10×（中位数代表性提示，不改样本与公式）：费用腿 8.00×（p01）～90.00×（p03），跨度 11.25×（n=2，中位数只是两家均值，n<3 离群检验不启用）"],
+        ["no_exclude_peer_median_mult_fees", 20, "倍", "测算", "-", $TS, $TS, "inputs: p01_mult_fees,p03_mult_fees" . $nt],
+        ["no_exclude_peer_median_mult_revenue", 16, "倍", "测算", "-", $TS, $TS, "inputs: p01_mult_revenue,p03_mult_revenue" . $nt],
+        ["no_exclude_peer_median_mult_holders_revenue", 20, "倍", "测算", "-", $TS, $TS, "inputs: p01_mult_holders_revenue,p03_mult_holders_revenue" . $nt],
+        ["no_exclude_tp_method1", 400, "USD", "测算", "-", $TS, $TS, "inputs: peer_median_mult_fees" . $nt],
+        ["no_exclude_tp_method2", 420, "USD", "测算", "-", $TS, $TS, "inputs: peer_median_mult_holders_revenue" . $nt]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" report "$RUN_ID"
+cr_rc "chapter 5 renders spread warning and counterfactual without error" 0
+chap_has "chapter 5 prints spread warning line with n=2 explanation" 5 \
+    '^- 入样同业倍数跨度 >10×.*两家均值.*n<3 离群检验不启用'
+chap_has "chapter 5 counterfactual table has three-column header" 5 \
+    '^\| 项目 \| 正式（排除后） \| 假设不排除 \|'
+chap_has "chapter 5 counterfactual row gives unexcluded fees median 20.00 倍" 5 \
+    '^\| 同业费用中位倍数 \| [^|]+ \| 20\.00 倍 \[测算\] \|'
+chap_has "chapter 5 counterfactual row gives unexcluded revenue median 16.00 倍" 5 \
+    '^\| 同业收入中位倍数 \| [^|]+ \| 16\.00 倍 \[测算\] \|'
+chap_has "chapter 5 counterfactual row gives unexcluded holders median 20.00 倍" 5 \
+    '^\| 同业持币人收入中位倍数 \| [^|]+ \| 20\.00 倍 \[测算\] \|'
+chap_has "chapter 5 counterfactual row gives unexcluded method 1 price 400.00 美元" 5 \
+    '^\| 第 1 法目标价 \| [^|]+ \| 400\.00 美元 \[测算\] \|'
+chap_has "chapter 5 counterfactual row gives unexcluded method 2 price 420.00 美元" 5 \
+    '^\| 第 2 法目标价 \| [^|]+ \| 420\.00 美元 \[测算\] \|'
+
 # ---- n.d. main target + single-peer ref price + non-inclusion reasons + self/unchecked + nd split
 b_no_line() { # <assertion> <file> <ERE>: no line of the file matches
     if grep -Eq -- "$3" "$2"; then cr_fail "$1" "unexpected match: $3" "in $2"; fi

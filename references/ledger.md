@@ -26,7 +26,7 @@
 
 没有表头，制表符分隔。时刻都是 `YYYY-MM-DDTHH:MM:SSZ`。`n.d.` 行的 value 写 `n.d.`，source 与 endpoint 写试过的来源与端点，理由在 note。测算行 source=`测算`、endpoint=`-`、note=`inputs:` 加用到的 key。
 
-`facts.tsv` 中由估值脚本维护、供报告核对的专用 key（不手改）：`peer_excluded_<pid>`（`peer exclude` 写 `1` 并在 note 记 `exclude_reason=<原因>`，`peer include` 写 `0`；被排除同业不进中位/市值加权/`peer_flow_n`/`--done` 极端检查，报告标「未入样」）与 `valuation_primary_deviation`（短窗主窗相对 365d 中位偏离 >5× 时：365d 有效同业 `n365>=2` 记 `n.d.` 并把目标价与评级改为 `n.d.`/无法评级；`n365<2` 记 `warn` 保留目标价但 BRIEF 强制披露「不宜作强结论」；无偏离记 `-`）。
+`facts.tsv` 中由估值脚本维护、供报告核对的专用 key（不手改）：`peer_excluded_<pid>`（`peer exclude` 写 `1` 并在 note 记 `exclude_reason=<原因>`，`peer include` 写 `0`；被排除同业不进中位/市值加权/`peer_flow_n`/`--done` 极端检查，报告标「未入样」）、`valuation_primary_deviation`（短窗主窗相对 365d 中位偏离 >5× 时：365d 有效同业 `n365>=2` 记 `n.d.` 并把目标价与评级改为 `n.d.`/无法评级；`n365<2` 记 `warn` 保留目标价但 BRIEF 强制披露「不宜作强结论」；无偏离记 `-`）、`valuation_peer_spread`（主窗实际入样费用或收入倍数 `max/min > 10×` 记 `warn` 并在 note 写明跨度与样本数，未触发或不足 2 家记 `-`；单位 `-`，纯展示提示不改样本与目标价）与 5 个排除前后对照键（`no_exclude_peer_median_mult_fees`、`no_exclude_peer_median_mult_revenue`、`no_exclude_peer_median_mult_holders_revenue`、`no_exclude_tp_method1`、`no_exclude_tp_method2`：存在被 `peer exclude` 排除同业时写「假设未排除」口径的同业中位与第 1/2 法目标价供对照展示；无被排除同业时统一写 `-` 表示不适用，不计缺数统计）。
 
 ## judgments.tsv 的行形
 

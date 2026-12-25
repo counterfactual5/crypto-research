@@ -518,6 +518,9 @@ sub peer_comps_brief_section { # BRIEF ## 同业对照
     push @out, '', @basis if @basis;
     push @out, @exb if @exb;
     push @out, peer_noninclusion_bullets();
+    my $spw = peer_spread_warning();
+    push @out, "- $spw" if $spw ne '';
+    push @out, exclusion_counterfactual_bullets();
     return @out;
 }
 
@@ -830,6 +833,13 @@ sub chapter_lines { # the lines of chapters 1 to 9, the blocks of the report bef
                 push @lines, '', '同业对照（主窗市值口径）：', peer_comps_table(),
                     '', '各家口径与可比依据（peers.tsv basis 原文）：', peer_basis_bullets();
                 push @lines, @exb if @exb;
+            }
+            my $spw = peer_spread_warning();
+            push @lines, "- $spw" if $spw ne '';
+            my @cf = exclusion_counterfactual_table_rows();
+            if (@cf) {
+                push @lines, '', '排除前后对照（假设 peer exclude 未生效，仅披露排除裁量影响，不作正式目标价）：',
+                    kv_table(['项目', '正式（排除后）', '假设不排除'], @cf);
             }
             my @mults;
             for my $r (facts_rows($run)) {
@@ -1400,6 +1410,54 @@ sub primary_deviation_warning { # -> mandatory BRIEF line for valuation_primary_
     return '';
 }
 
+sub peer_spread_warning { # -> mandatory spread warning text when valuation_peer_spread is warn, else ''
+    my $r = $FACT{valuation_peer_spread};
+    return '' unless $r && ($r->[1] // '') eq 'warn';
+    return $r->[7] // '';
+}
+
+sub counter_active { # -> 1 when no_exclude_* holds a real counterfactual (a peer is excluded), else 0
+    my $r = $FACT{no_exclude_tp_method1};
+    return ($r && ($r->[1] // '') ne '-') ? 1 : 0;
+}
+
+sub counter_disp { # <$fact key> -> plain value+unit without source tag, identical format on both sides
+    my ($k) = @_;
+    my $r = $FACT{$k};
+    return 'n.d.' unless $r;
+    return 'n.d.' if ($r->[1] // '') eq 'n.d.';
+    return '—' if ($r->[1] // '') eq '-';
+    return num_unit($r->[1], $r->[2] // '-');
+}
+
+sub exclusion_counterfactual_bullets { # -> the two BRIEF 排除前后对照 lines (with '- '), or empty list
+    return () unless counter_active();
+    return (
+        '- 排除前后对照·目标价（假设 peer exclude 未生效，仅披露排除裁量影响，不作正式目标价）：'
+            . '第 1 法 正式 ' . counter_disp('tp_method1') . ' / 不排除 ' . counter_disp('no_exclude_tp_method1')
+            . '；第 2 法 正式 ' . counter_disp('tp_method2') . ' / 不排除 ' . counter_disp('no_exclude_tp_method2') . '。',
+        '- 排除前后对照·同业中位（正式 / 不排除）：费用 ' . counter_disp('peer_median_mult_fees') . ' / ' . counter_disp('no_exclude_peer_median_mult_fees')
+            . '；收入 ' . counter_disp('peer_median_mult_revenue') . ' / ' . counter_disp('no_exclude_peer_median_mult_revenue')
+            . '；持币人收入 ' . counter_disp('peer_median_mult_holders_revenue') . ' / ' . counter_disp('no_exclude_peer_median_mult_holders_revenue') . '。',
+    );
+}
+
+sub exclusion_counterfactual_table_rows { # -> REPORT ch5 rows [label, formal fact_cell, counter fact_cell]
+    return () unless counter_active();
+    my $cell = sub {
+        my ($k) = @_;
+        my $r = $FACT{$k};
+        return $r ? fact_cell($r) : 'n.d.';
+    };
+    return (
+        ['同业费用中位倍数', $cell->('peer_median_mult_fees'), $cell->('no_exclude_peer_median_mult_fees')],
+        ['同业收入中位倍数', $cell->('peer_median_mult_revenue'), $cell->('no_exclude_peer_median_mult_revenue')],
+        ['同业持币人收入中位倍数', $cell->('peer_median_mult_holders_revenue'), $cell->('no_exclude_peer_median_mult_holders_revenue')],
+        ['第 1 法目标价', $cell->('tp_method1'), $cell->('no_exclude_tp_method1')],
+        ['第 2 法目标价', $cell->('tp_method2'), $cell->('no_exclude_tp_method2')],
+    );
+}
+
 sub single_peer_line { # BRIEF's yardstick when one peer is all there is: multiples, never a converted price
     return '' unless $FACT{single_peer_ref_price} && defined num_of($FACT{single_peer_ref_price}[1]);
     my $mult = sub { my $r = $FACT{ $_[0] }; my $v = $r ? num_of($r->[1]) : undef;
@@ -1449,6 +1507,7 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
         : "- 第 1 法目标价 $tp1_disp · 第 2 法目标价 $tp2_disp · 两法分歧 $div_disp · 正式目标价 n.d.（未采用第 1 法或第 2 法）";
     my $sp_line = single_peer_line();
     my $pdw = primary_deviation_warning();
+    my $spw = peer_spread_warning();
     my @must = ('核验：' . $tv);
     push @must, $NON_INDEP_LINE if $tv =~ /\A源不可用/ || $tv eq 'ok（非独立）';
     push @must, verify_dispute_bullets();
@@ -1464,6 +1523,7 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
     push @must, '「为何如此」引用主张中有 ' . scalar(@su_claims) . ' 条为 self 且引句未核对（unchecked）的主张：'
         . join('、', @su_claims) . '（不充当论点「已确认」支撑，明细见 REPORT 第 3 章）' if @su_claims;
     push @must, $pdw if $pdw ne '';
+    push @must, $spw if $spw ne '';
     push @must, $forced if $forced ne '';
     push @must, unsuitable_compare_bullets();
     {
@@ -1512,6 +1572,7 @@ sub render_brief { # BRIEF.md: fixed headings only — delivery artifact, not pr
         '',
         "- 主结论跟默认窗 $def；表内其它窗口只作对照（窗口为业绩统计口径，非持有期），不作主结论。",
         ($pdw ne '' ? "- $pdw" : ()),
+        ($spw ne '' ? "- $spw" : ()),
         '',
         peer_comps_brief_section(),
         '',
@@ -1627,6 +1688,22 @@ sub brief_gate_checks { # <brief content> -> failing items; format is normative 
         my ($must_sec) = $content =~ /## 必须知道\n(.*?)(?:\n## |\z)/s;
         push @out, 'BRIEF 必须知道缺短窗主窗偏离过大的「不宜作强结论」披露'
             if !defined $must_sec || index($must_sec, '不宜作强结论') < 0;
+    }
+    if (defined $FACT{valuation_peer_spread} && ($FACT{valuation_peer_spread}->[1] // '') eq 'warn') {
+        my ($conc_sec) = $content =~ /## 结论\n(.*?)(?:\n## |\z)/s;
+        my ($comp_sec) = $content =~ /## 同业对照\n(.*?)(?:\n## |\z)/s;
+        my ($must_sec) = $content =~ /## 必须知道\n(.*?)(?:\n## |\z)/s;
+        push @out, 'BRIEF 结论漏了同业倍数跨度 >10× 提示'
+            if !defined $conc_sec || index($conc_sec, '倍数跨度') < 0;
+        push @out, 'BRIEF 同业对照漏了同业倍数跨度 >10× 提示'
+            if !defined $comp_sec || index($comp_sec, '倍数跨度') < 0;
+        push @out, 'BRIEF 必须知道缺同业倍数跨度 >10× 提示'
+            if !defined $must_sec || index($must_sec, '倍数跨度') < 0;
+    }
+    if ($FACT{no_exclude_tp_method1} && ($FACT{no_exclude_tp_method1}->[1] // '') ne '-') {
+        my ($comp_sec) = $content =~ /## 同业对照\n(.*?)(?:\n## |\z)/s;
+        push @out, 'BRIEF 同业对照漏了排除前后对照披露'
+            if !defined $comp_sec || index($comp_sec, '排除前后对照') < 0;
     }
     push @out, 'BRIEF 不得再用旧节名「翻盘条件」' if index($content, '## 翻盘条件') >= 0;
     my $tv = state_get($run, 'thesis_verify') // '';

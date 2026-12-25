@@ -513,6 +513,9 @@ cr_eq "baseline fees median is 20" "20" "$(fcol peer_median_mult_fees)"
 cr_eq "baseline method 1 target is 400" "400" "$(fcol tp_method1)"
 cr_eq "baseline holders_revenue median is 20 (mults 20, 20, 30)" "20" "$(fcol peer_median_mult_holders_revenue)"
 cr_eq "baseline method 2 = hrev12×(1+20)/1.1/5 = 110×21/5.5 = 420" "420" "$(fcol tp_method2)"
+cr_eq "J baseline valuation_peer_spread is '-' when fee spread 30/10=3 (<10x)" "-" "$(fcol valuation_peer_spread)"
+cr_eq "J baseline books all 5 no_exclude keys as inactive '-'" "5" \
+    "$(awk -F'\t' '$1 ~ /^no_exclude_/ && $2 == "-" {n++} END {print n+0}' "$RUN_DIR/facts.tsv")"
 
 cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p01 --reason "同业费用为毛服务费，与主体回购销毁口径不可比"
 cr_rc "peer exclude p01 exits 0" 0
@@ -534,6 +537,17 @@ cr_eq "holders_revenue median recomputes over remaining p02,p03 to 25" "25" "$(f
 cr_eq "excluded peer keeps its per-peer holders_revenue multiple for disclosure" "20" "$(fcol p01_mult_holders_revenue)"
 cr_eq "method 2 recomputes with holder median 25 to 110×26/5.5 = 520" "520" "$(fcol tp_method2)"
 cr_eq "target price is min(500,520)=500" "500" "$(fcol tp_target)"
+# counterfactual = no peer excluded = Run J baseline (hand arithmetic above):
+# fees med of (10,20,30)=20, rev med of (5,10,15)=10, holder med of (20,20,30)=20;
+# tp1 = median(20*100,10*200,2*250)/5 = 2000/5 = 400; tp2 = 110*(1+20)/1.1/5 = 420.
+cr_eq "J counterfactual fees median without exclusion is baseline 20" "20" "$(fcol no_exclude_peer_median_mult_fees)"
+cr_eq "J counterfactual revenue median without exclusion is baseline 10" "10" "$(fcol no_exclude_peer_median_mult_revenue)"
+cr_eq "J counterfactual holders_revenue median without exclusion is baseline 20" "20" "$(fcol no_exclude_peer_median_mult_holders_revenue)"
+cr_eq "J counterfactual method 1 without exclusion is baseline 400 (vs formal 500)" "400" "$(fcol no_exclude_tp_method1)"
+cr_eq "J counterfactual method 2 without exclusion is baseline 420 (vs formal 520)" "420" "$(fcol no_exclude_tp_method2)"
+cr_eq "J no_exclude median note cites p01 back in sample and labels counterfactual" "1" \
+    "$(awk -F'\t' '$1=="no_exclude_peer_median_mult_fees" && $8 ~ /p01_mult_fees/ && $8 ~ /未排除口径对照/ {n++} END {print n+0}' "$RUN_DIR/facts.tsv")"
+cr_eq "J valuation_peer_spread stays '-' when in-sample fee ratio is 30/20=1.5" "-" "$(fcol valuation_peer_spread)"
 
 cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "下滑两成" --revenue 0.8 --multiple 0.8 --facts fees_1y
 b_id="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
@@ -565,10 +579,142 @@ cr_rc "J2 calc with only one remaining peer exits 0" 0
 cr_eq "J2 peer_flow_n is 1" "1" "$(fcol valuation_peer_flow_n)"
 cr_eq "J2 method 1 is n.d. under n=1" "n.d." "$(fcol tp_method1)"
 cr_has "J2 method 1 note names n=1" "$RUN_DIR/facts.tsv" '^tp_method1\t.*n=1'
+cr_eq "J2 counterfactual method 1 stays numeric 400 even when formal method 1 is n.d." "400" "$(fcol no_exclude_tp_method1)"
+cr_eq "J2 counterfactual fees median stays 20 while formal thin sample has no median" "20" "$(fcol no_exclude_peer_median_mult_fees)"
 cr_run bash "$ctl" peer "$RUN_ID" include --peer p02
 cr_run bash "$ctl" valuation "$RUN_ID"
 cr_eq "after peer include p02 flow_n returns to 2" "2" "$(fcol valuation_peer_flow_n)"
 cr_eq "after peer include p02 method 1 recomputes to 500 over p02,p03" "500" "$(fcol tp_method1)"
+cr_run bash "$ctl" peer "$RUN_ID" include --peer p01
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_eq "J2 after peer include p01 all 5 no_exclude keys reset to '-' without stale numbers" "5" \
+    "$(awk -F'\t' '$1 ~ /^no_exclude_/ && $2 == "-" {n++} END {print n+0}' "$RUN_DIR/facts.tsv")"
+
+# ---- run Jspread: peer multiple spread >10x warning (n=3 and n=2) + exclude/include counterfactual lifecycle
+# Hand arithmetic (365d window, subject fees_1y=100, revenue_1y=200, tvl=250, supply_12m=5, G=10, HS=50, R=10):
+# peer fees mults: p01=80/10=8, p02=200/10=20, p03=900/10=90 -> max/min = 90/8 = 11.25 (>10x); med(8,20,90)=20;
+#   without p02: n=2 over (8,90), mean = (8+90)/2 = 49.
+# peer revenue mults: p01=80/5=16, p02=200/20=10, p03=900/45=20 -> max/min = 20/10 = 2 (<10x); med=16; without p02 med(16,20)=18.
+# peer tvl mults: p01=80/50=1.6, p02=200/100=2, p03=900/150=6 -> med=2; without p02 med(1.6,6)=3.8.
+# peer holders_revenue mults: p01=80/4=20, p02=200/10=20, p03=900/30=30 -> med=20; without p02 med(20,30)=25.
+# all 3 in sample: tp1 = median(20*100=2000, 16*200=3200, 2*250=500)/5 = 2000/5 = 400; tp2 = 20*(1+20) = 420.
+# exclude p02: formal tp1 = median(49*100=4900, 18*200=3600, 3.8*250=950)/5 = 3600/5 = 720; formal tp2 = 20*(1+25) = 520.
+cat > "$tmp/seedJspread.pl" <<'SEED'
+my $ts = "2026-12-07T00:00:00Z";
+my @peers = (
+    ['spa', 'spa-s', 80, 120, 50, 10, 5, 4],
+    ['spb', 'spb-s', 200, 300, 100, 10, 20, 10],
+    ['spc', 'spc-s', 900, 1200, 150, 10, 45, 30],
+);
+my (@rows, $i);
+for my $p (@peers) {
+    my ($cg, $slug, $mc, $fd, $tvl, $f, $r, $hr) = @$p;
+    my $id = sprintf('p%02d', ++$i);
+    push @rows,
+        ["${id}_market_cap", $mc, "USD", "CoinGecko", "/api/v3/coins/markets", $ts, $ts, ""],
+        ["${id}_fdv", $fd, "USD", "CoinGecko", "-", $ts, $ts, ""],
+        ["${id}_tvl", $tvl, "USD", "DefiLlama", "/tvl/$slug", $ts, $ts, ""],
+        ["${id}_fees_1y", $f, "USD", "DefiLlama", "-", $ts, $ts, ""],
+        ["${id}_revenue_1y", $r, "USD", "DefiLlama", "-", $ts, $ts, ""],
+        ["${id}_holders_revenue_1y", $hr, "USD", "DefiLlama", "-", $ts, $ts, ""];
+}
+push @rows,
+    ["price", 10, "USD", "测算", "-", $ts, $ts, "inputs: price_binance"],
+    ["market_cap", 1000, "USD", "CoinGecko", "-", $ts, $ts, ""],
+    ["fdv", 1500, "USD", "CoinGecko", "-", $ts, $ts, ""],
+    ["circ_supply", 3, "枚", "CoinGecko", "-", $ts, $ts, ""],
+    ["tvl", 250, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["fees_1y", 100, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["revenue_1y", 200, "USD", "DefiLlama", "-", $ts, $ts, ""];
+facts_upsert($run, @rows);
+peers_append($run, map { [$_->[0], $_->[1], '同赛道费用'] } @peers);
+state_set($run, $_, 'done') for qw(scope market fundamentals);
+reseal($run);
+SEED
+
+seed_thesis_done "估值算术单测 JspreadA：n=3 入样倍数跨度超十倍纯警示" "$tmp/seedJspread.pl"
+add_j_assumptions
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "JspreadA calc with fee spread 11.25x exits 0" 0
+cr_eq "JspreadA valuation_peer_spread is warn at fee max/min 11.25 (>10x)" "warn" "$(fcol valuation_peer_spread)"
+cr_has "JspreadA spread note names fee range endpoints, ids and 11.25x" "$RUN_DIR/facts.tsv" \
+    '^valuation_peer_spread.*费用腿 8\.00×（p01）～90\.00×（p03），跨度 11\.25×（n=3'
+cr_eq "JspreadA n=3 spread note omits n=2 two-mean wording" "0" \
+    "$(printf '%s\n' "$(fcol valuation_peer_spread 8)" | awk '/两家均值/{n++} END {print n+0}')"
+cr_eq "JspreadA spread note does not flag revenue leg whose max/min is only 2" "0" \
+    "$(printf '%s\n' "$(fcol valuation_peer_spread 8)" | awk '/收入腿/{n++} END {print n+0}')"
+cr_eq "JspreadA fee median is 20 (outlier tagged but not removed)" "20" "$(fcol peer_median_mult_fees)"
+cr_eq "JspreadA method 1 is hand-derived 400" "400" "$(fcol tp_method1)"
+cr_eq "JspreadA method 2 is hand-derived 420" "420" "$(fcol tp_method2)"
+
+cr_run bash "$ctl" scenario "$RUN_ID" add --name bear --text "下滑两成" --revenue 0.8 --multiple 0.8 --facts fees_1y
+b_id="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+cr_run bash "$ctl" scenario "$RUN_ID" add --name base --text "延续现状" --revenue 1 --multiple 1 --facts fees_1y
+ba_id="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+cr_run bash "$ctl" scenario "$RUN_ID" add --name bull --text "各增两成" --revenue 1.25 --multiple 1.2 --facts fees_1y
+bu_id="$(printf '%s\n' "$CR_OUT" | tail -n 1)"
+for sid in "$b_id" "$ba_id" "$bu_id"; do
+    cr_run bash "$ctl" signpost "$RUN_ID" add --scenario "$sid" --observe "费用" --threshold "跌破 80" --at "季后"
+done
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_run bash "$ctl" valuation "$RUN_ID" --done
+cr_rc "JspreadA valuation --done passes despite >10x spread warning (pure warning)" 0
+
+seed_thesis_done "估值算术单测 JspreadB：排除 p02 后 n=2 跨度与排除前后对照" "$tmp/seedJspread.pl"
+add_j_assumptions
+cr_run bash "$ctl" peer "$RUN_ID" exclude --peer p02 --reason "测试排除中间倍数同业后的均值退化与对照"
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_rc "JspreadB recalc after excluding p02 exits 0" 0
+cr_eq "JspreadB formal fees median over (8,90) degenerates to mean 49" "49" "$(fcol peer_median_mult_fees)"
+cr_eq "JspreadB formal method 1 is hand-derived 720" "720" "$(fcol tp_method1)"
+cr_eq "JspreadB formal method 2 is hand-derived 520" "520" "$(fcol tp_method2)"
+cr_eq "JspreadB spread warns on n=2 sample" "warn" "$(fcol valuation_peer_spread)"
+cr_has "JspreadB n=2 note states 两家均值 and n<3 离群检验不启用" "$RUN_DIR/facts.tsv" \
+    '^valuation_peer_spread.*两家均值.*n<3 离群检验不启用'
+cr_eq "JspreadB counterfactual fees median (unexcluded 20) differs from formal 49" "20" "$(fcol no_exclude_peer_median_mult_fees)"
+cr_eq "JspreadB counterfactual revenue median (unexcluded 16) differs from formal 18" "16" "$(fcol no_exclude_peer_median_mult_revenue)"
+cr_eq "JspreadB counterfactual holders median (unexcluded 20) differs from formal 25" "20" "$(fcol no_exclude_peer_median_mult_holders_revenue)"
+cr_eq "JspreadB counterfactual method 1 (unexcluded 400) differs from formal 720" "400" "$(fcol no_exclude_tp_method1)"
+cr_eq "JspreadB counterfactual method 2 (unexcluded 420) differs from formal 520" "420" "$(fcol no_exclude_tp_method2)"
+cr_eq "JspreadB formal method 1 stays 720 (counterfactual never leaks into formal target)" "720" "$(fcol tp_method1)"
+
+# ---- JspreadC: exact boundary 10x is NOT >10x
+cat > "$tmp/seedJedge.pl" <<'SEED'
+my $ts = "2026-12-07T00:00:00Z";
+my @peers = (
+    ['edgea', 'edgea-s', 80, 100, 40, 10, 8, 8],
+    ['edgeb', 'edgeb-s', 800, 1000, 400, 10, 80, 80],
+);
+my (@rows, $i);
+for my $p (@peers) {
+    my ($cg, $slug, $mc, $fd, $tvl, $f, $r, $hr) = @$p;
+    my $id = sprintf('p%02d', ++$i);
+    push @rows,
+        ["${id}_market_cap", $mc, "USD", "CoinGecko", "/api/v3/coins/markets", $ts, $ts, ""],
+        ["${id}_fdv", $fd, "USD", "CoinGecko", "-", $ts, $ts, ""],
+        ["${id}_tvl", $tvl, "USD", "DefiLlama", "/tvl/$slug", $ts, $ts, ""],
+        ["${id}_fees_1y", $f, "USD", "DefiLlama", "-", $ts, $ts, ""],
+        ["${id}_revenue_1y", $r, "USD", "DefiLlama", "-", $ts, $ts, ""],
+        ["${id}_holders_revenue_1y", $hr, "USD", "DefiLlama", "-", $ts, $ts, ""];
+}
+push @rows,
+    ["price", 10, "USD", "测算", "-", $ts, $ts, "inputs: price_binance"],
+    ["market_cap", 1000, "USD", "CoinGecko", "-", $ts, $ts, ""],
+    ["fdv", 1500, "USD", "CoinGecko", "-", $ts, $ts, ""],
+    ["circ_supply", 3, "枚", "CoinGecko", "-", $ts, $ts, ""],
+    ["tvl", 250, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["fees_1y", 100, "USD", "DefiLlama", "-", $ts, $ts, ""],
+    ["revenue_1y", 200, "USD", "DefiLlama", "-", $ts, $ts, ""];
+facts_upsert($run, @rows);
+peers_append($run, map { [$_->[0], $_->[1], '同赛道费用'] } @peers);
+state_set($run, $_, 'done') for qw(scope market fundamentals);
+reseal($run);
+SEED
+seed_thesis_done "估值算术单测 JspreadC：恰好十倍边界不触发跨度警示" "$tmp/seedJedge.pl"
+add_j_assumptions
+cr_run bash "$ctl" valuation "$RUN_ID"
+cr_eq "JspreadC exact 10x (80/8) does not trigger strict >10x warning" "-" "$(fcol valuation_peer_spread)"
+cr_eq "JspreadC fees median over (8,80) is mean 44" "44" "$(fcol peer_median_mult_fees)"
 
 # ---- run K: real short-window main deviation with 365d anchor n=1 -> warn, keep numeric target
 # p01 mc=7300, fees_90d=22.5 -> annual 22.5*365/90=91.25 -> mult 80; fees_1y=730 -> 365d mult 10.

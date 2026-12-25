@@ -717,7 +717,7 @@ sub holder_path_missing_reason {
 }
 
 sub compute { # -> everything one calc pass books and the gate re-derives
-    my ($window, $comparison) = @_;
+    my ($window, $comparison, $ignore_excl) = @_;
     my ($suffix, $days) = @{ $WINDOW{$window} };
     my $fee = "fees_$suffix";
     my $revenue = "revenue_$suffix";
@@ -767,7 +767,7 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     # each peer's multiples
     for my $p (@peers) {
         my $id = $p->[0];
-        my $excl_why = peer_excluded_reason($fm, $id);
+        my $excl_why = $ignore_excl ? '' : peer_excluded_reason($fm, $id);
         for my $k (@MKEYS) {
             my ($v, $why) = mult_of($fm, $id, $k, $days);
             my $d = $MDEF{ $k };
@@ -790,12 +790,13 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     # fewer than three values or a MAD of zero flags nobody. Stale flow series (as_of too old vs subject)
     # and peers excluded via peer exclude stay out of the median — they keep per-peer rows for disclosure.
     my %med; my %sample; my %outliers; my %stale; my %excluded;
+    my %medv; my %medid; # in-sample values and peer ids per leg (exact median input set, for spread check)
     for my $k (@MKEYS) {
         my (@v, @have, @stale_ids, @excl_ids, @miss_why);
         my $d = $MDEF{ $k };
         for my $p (@peers) {
             my $pid = $p->[0];
-            my $excl_why = peer_excluded_reason($fm, $pid);
+            my $excl_why = $ignore_excl ? '' : peer_excluded_reason($fm, $pid);
             if ($excl_why ne '') { push @excl_ids, $pid; next }
             my ($pv, $pwhy) = mult_of($fm, $pid, $k, $days);
             if (!defined $pv) { push @miss_why, $pwhy // ''; next }
@@ -806,6 +807,7 @@ sub compute { # -> everything one calc pass books and the gate re-derives
             push @v, $pv;
             push @have, $pid;
         }
+        $medv{ $k } = [@v]; $medid{ $k } = [@have];
         $stale{ $k } = @stale_ids ? join(',', @stale_ids) : '';
         $excluded{ $k } = @excl_ids ? join(',', @excl_ids) : '';
         $sample{ $k } = scalar @v;
@@ -858,7 +860,7 @@ sub compute { # -> everything one calc pass books and the gate re-derives
     my @stale_flow;
     for my $p (@peers) {
         my $id = $p->[0];
-        next if peer_excluded_reason($fm, $id) ne '';
+        next if !$ignore_excl && peer_excluded_reason($fm, $id) ne '';
         my ($fv) = mult_of($fm, $id, 'fees', $days);
         my ($rv) = mult_of($fm, $id, 'revenue', $days);
         my $fees_ok = defined $fv && !peer_metric_stale_p($fm, $id, $MDEF{fees}[1]);
@@ -1119,6 +1121,41 @@ sub compute { # -> everything one calc pass books and the gate re-derives
         my $r = peer_excluded_reason($fm, $p->[0]);
         $peer_excluded{ $p->[0] } = $r if $r ne '';
     }
+
+    # Pure spread disclosure on the main pass: uses only the legs' actual median input sets (unexcluded,
+    # non-stale, non-n.d.). Never alters samples, medians, target prices or stage pass/fail.
+    if (!$comparison) {
+        my @sp_parts;
+        for my $leg (qw(fees revenue)) {
+            my @v = @{ $medv{$leg} // [] };
+            my @ids = @{ $medid{$leg} // [] };
+            my $n = scalar @v;
+            next unless $n >= 2;
+            my ($minv, $maxv, $mini, $maxi) = ($v[0], $v[0], 0, 0);
+            for my $i (1 .. $#v) {
+                if ($v[$i] < $minv) { $minv = $v[$i]; $mini = $i }
+                if ($v[$i] > $maxv) { $maxv = $v[$i]; $maxi = $i }
+            }
+            next unless $minv > 0;
+            my $ratio = $maxv / $minv;
+            next unless $ratio > 10;
+            my $lbl = $leg eq 'fees' ? '费用' : '收入';
+            my $n_txt = $n == 2
+                ? 'n=2，中位数只是两家均值，n<3 离群检验不启用'
+                : "n=$n，统计离群仅标注不移出样本";
+            push @sp_parts, sprintf('%s腿 %.2f×（%s）～%.2f×（%s），跨度 %.2f×（%s）',
+                $lbl, $minv, $ids[$mini], $maxv, $ids[$maxi], $ratio, $n_txt);
+        }
+        if (@sp_parts) {
+            push @rows, ['valuation_peer_spread', 'warn', '-', '测算', '-', $NOW, $NOW,
+                '入样同业倍数跨度 >10×（中位数代表性提示，不改样本与公式）：' . join('；', @sp_parts)];
+        }
+        else {
+            push @rows, ['valuation_peer_spread', '-', '-', '测算', '-', $NOW, $NOW,
+                '入样费用/收入倍数最大÷最小均未超过 10×（或入样不足 2 家）'];
+        }
+    }
+
     return {
         rows => \@rows, mult => \%mult, med => \%med, sample => \%sample, outliers => \%outliers,
         stale => \%stale, stale_flow => \@stale_flow, excluded => \%excluded, peer_excluded => \%peer_excluded,
@@ -1275,8 +1312,10 @@ sub compute_with_comparison {
         });
     }
     my $pact = primary_deviation_action($window, $n365_ref, $main_detail);
+    my $pact_nd_why = '';
     if ($pact eq 'nd') {
         my $why = "源不可用（主窗 $window 同业倍数偏离结构窗过大：$main_detail；阈值 >${COMPARE_MEDIAN_RATIO_MAX}×）";
+        $pact_nd_why = $why;
         apply_primary_deviation_nd($c, $why);
         push @{ $c->{rows} }, ['valuation_primary_deviation', 'n.d.', '-', '测算', '-', $NOW, $NOW, $why];
     }
@@ -1287,6 +1326,40 @@ sub compute_with_comparison {
     }
     else {
         push @{ $c->{rows} }, ['valuation_primary_deviation', '-', '-', '测算', '-', $NOW, $NOW, '无短窗主窗偏离异常'];
+    }
+    # Before/after peer exclude disclosure: all 5 keys are always booked so an exclude -> include -> recalc
+    # cycle overwrites old counterfactual values with '-' instead of leaving stale numbers behind.
+    my @no_ex_map = (
+        ['peer_median_mult_fees', 'no_exclude_peer_median_mult_fees', '倍'],
+        ['peer_median_mult_revenue', 'no_exclude_peer_median_mult_revenue', '倍'],
+        ['peer_median_mult_holders_revenue', 'no_exclude_peer_median_mult_holders_revenue', '倍'],
+        ['tp_method1', 'no_exclude_tp_method1', 'USD'],
+        ['tp_method2', 'no_exclude_tp_method2', 'USD'],
+    );
+    if (!%{$c->{peer_excluded} || {}}) {
+        for my $m (@no_ex_map) {
+            push @{ $c->{rows} }, [$m->[1], '-', '-', '测算', '-', $NOW, $NOW,
+                '当前没有 peer exclude 口径排除的同业，无需排除前后对照'];
+        }
+    }
+    else {
+        # comparison=1 ignores ruling prose (tp_method1/2 do not read rulings anyway); ignore_excl=1 puts
+        # every excluded peer back into the sample for the counterfactual pass only.
+        my $u = compute($window, 1, 1);
+        apply_primary_deviation_nd($u, $pact_nd_why) if $pact_nd_why ne '';
+        my %urow;
+        for my $r (@{ $u->{rows} }) { $urow{ $r->[0] } = $r }
+        my $suffix = '；未排除口径对照（假设 peer exclude 未生效，仅披露不作正式目标价）';
+        for my $m (@no_ex_map) {
+            my $r = $urow{ $m->[0] };
+            if ($r) {
+                push @{ $c->{rows} }, [$m->[1], $r->[1], $r->[2], '测算', '-', $NOW, $NOW, ($r->[7] // '') . $suffix];
+            }
+            else {
+                push @{ $c->{rows} }, [$m->[1], 'n.d.', $m->[2], '测算', '-', $NOW, $NOW,
+                    '源不可用（未排除对照测算未产出该行）'];
+            }
+        }
     }
     return $c;
 }
@@ -1463,7 +1536,7 @@ if ($action eq 'gate') {
         }
         for my $row (@{ $c->{rows} }) {
             my $key = $row->[0];
-            next unless $key =~ /\A(?:mult_|p[0-9]+_mult_|peer_median_mult_|compare_(?:30|90|365)d_|tp_selected_method\z|valuation_window_days\z|valuation_peer_flow_n\z|valuation_window_note\z|single_peer_ref_price\z)/;
+            next unless $key =~ /\A(?:mult_|p[0-9]+_mult_|peer_median_mult_|compare_(?:30|90|365)d_|tp_selected_method\z|valuation_window_days\z|valuation_peer_flow_n\z|valuation_window_note\z|valuation_peer_spread\z|no_exclude_(?:peer_median_mult_|tp_method)|single_peer_ref_price\z)/;
             my $stored = $fm->{$key};
             push @mismatch, $key unless $stored && $stored->[1] eq $row->[1] && ($stored->[7] // '') eq $row->[7];
         }

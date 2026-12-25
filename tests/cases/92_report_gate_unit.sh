@@ -748,3 +748,59 @@ cr_out "max_supply n.d. overclaim gate names max_supply and the fix" 'max_supply
 cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 3 --text "代币经济学：上限 {{facts:max_supply}}（未取到上限数值，不能据此断定无固定上限）。"
 cr_run bash "$ctl" report "$RUN_ID" --done
 cr_rc "hedged max_supply n.d. wording passes report --done (positive control)" 0
+
+# ---- spread warning and exclude counterfactual are mandatory BRIEF disclosures when their facts trigger them
+seed with
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    facts_upsert($run,
+        ["valuation_peer_spread", "-", "-", "测算", "-", $TS, $TS, "入样费用/收入倍数最大÷最小均未超过 10×（或入样不足 2 家）"],
+        ["no_exclude_tp_method1", "-", "-", "测算", "-", $TS, $TS, "当前没有 peer exclude 口径排除的同业，无需排除前后对照"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "BRIEF with explicit inactive '-' spread/counterfactual facts passes report --done" 0
+cr_eq "BRIEF omits spread warning when valuation_peer_spread is '-' (present row)" "0" \
+    "$(awk '/入样同业倍数跨度/{n++} END {print n+0}' "$RUN_DIR/BRIEF.md")"
+cr_eq "BRIEF omits counterfactual lines when no_exclude_tp_method1 is '-' (present row)" "0" \
+    "$(awk '/排除前后对照/{n++} END {print n+0}' "$RUN_DIR/BRIEF.md")"
+
+seed with
+perl -I"$CR_ROOT/scripts/ledger" -e '
+    use Ledger qw(facts_upsert reseal);
+    my ($run) = @ARGV;
+    my $TS = "2026-12-09T00:00:00Z";
+    my $nt = "；未排除口径对照（假设 peer exclude 未生效，仅披露不作正式目标价）";
+    facts_upsert($run,
+        ["valuation_peer_spread", "warn", "-", "测算", "-", $TS, $TS,
+         "入样同业倍数跨度 >10×（中位数代表性提示，不改样本与公式）：费用腿 8.00×（p01）～90.00×（p03），跨度 11.25×（n=2，中位数只是两家均值，n<3 离群检验不启用）"],
+        ["no_exclude_peer_median_mult_fees", 20, "倍", "测算", "-", $TS, $TS, "inputs: p01_mult_fees,p03_mult_fees" . $nt],
+        ["no_exclude_peer_median_mult_revenue", 16, "倍", "测算", "-", $TS, $TS, "inputs: p01_mult_revenue,p03_mult_revenue" . $nt],
+        ["no_exclude_peer_median_mult_holders_revenue", 20, "倍", "测算", "-", $TS, $TS, "inputs: p01_mult_holders_revenue,p03_mult_holders_revenue" . $nt],
+        ["no_exclude_tp_method1", 400, "USD", "测算", "-", $TS, $TS, "inputs: peer_median_mult_fees" . $nt],
+        ["no_exclude_tp_method2", 420, "USD", "测算", "-", $TS, $TS, "inputs: peer_median_mult_holders_revenue" . $nt],
+        ["revenue_1y", 10000000, "USD", "DefiLlama", "-", $TS, $TS, "fixture: annual revenue base"]);
+    reseal($run);
+' "$RUN_DIR"
+cr_run bash "$ctl" narrative "$RUN_ID" set --chapter 1 --text "核心逻辑：{{judgments:v01}}；{{claims:c01}}。"
+cr_run bash "$ctl" report "$RUN_ID" --done
+cr_rc "spread warn and counterfactual facts pass report --done when BRIEF discloses them" 0
+for sec in 结论 同业对照 必须知道; do
+    cr_eq "BRIEF $sec section carries mandatory spread warning when warn" "1" \
+        "$(awk -v s="## $sec" '$0 == s {on=1; next} /^## /{on=0} on && /入样同业倍数跨度/ {n++} END {print n+0}' "$RUN_DIR/BRIEF.md")"
+done
+cr_eq "BRIEF 同业对照 carries 排除前后对照·目标价 with unexcluded 400/420 美元" "1" \
+    "$(awk '/^## 同业对照/{on=1;next} /^## /{on=0} on && /^- 排除前后对照·目标价.*不排除 400\.00 美元.*不排除 420\.00 美元/{n++} END {print n+0}' "$RUN_DIR/BRIEF.md")"
+cr_eq "BRIEF 同业对照 carries 排除前后对照·同业中位 with unexcluded 20/16/20 倍" "1" \
+    "$(awk '/^## 同业对照/{on=1;next} /^## /{on=0} on && /^- 排除前后对照·同业中位.*\/ 20\.00 倍；收入 .* \/ 16\.00 倍；持币人收入 .* \/ 20\.00 倍。/{n++} END {print n+0}' "$RUN_DIR/BRIEF.md")"
+cr_has "REPORT ch5 rendered by report --done also shows spread warning" "$RUN_DIR/REPORT.md" \
+    '^- 入样同业倍数跨度 >10×.*两家均值'
+cr_has "REPORT ch5 rendered by report --done also shows counterfactual table" "$RUN_DIR/REPORT.md" \
+    '^\| 第 1 法目标价 \| [^|]+ \| 400\.00 美元 \[测算\] \|'
+cr_run bash "$ctl" brief "$RUN_ID"
+cr_rc "ctl brief passes and prints BRIEF carrying spread and counterfactual disclosures" 0
+cr_out "ctl brief stdout carries the spread warning" '入样同业倍数跨度 >10×'
+cr_out "ctl brief stdout carries the counterfactual target line" '排除前后对照·目标价'
